@@ -16,7 +16,9 @@
 </p>
 
 <p>
-  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>立即下载便携包</strong></a>
+  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face 便携包（支持国内镜像）</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Google Drive</strong></a>
   &nbsp;·&nbsp;
   <a href="#-实机压测数据一览"><strong>实机压测</strong></a>
   &nbsp;·&nbsp;
@@ -58,7 +60,7 @@
 > **🚀 `v1.1.1-turbo`（2026-12-17）完整源代码、混合 DDR5 百万上下文无损 `q8_0` KV 引擎与硬件带宽极限优化版已正式发布！**
 >
 > - **完整源码现已合入本仓库**：包含 OpenAI 兼容服务端（`serve.py` / `qwen_local/`）、本地运维脚手架（`local.py` / `desktop.py`）、完整 C++/CUDA 引擎补丁（`native/qwen4-sm89.patch` + `native/build-info.json`）、打包流水线（`setup_tools/`）与 39 项单元测试（`tests/`）。
-> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)** 或原 Google Drive 分享目录，仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28.9 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
+> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)**、**[Hugging Face 仓库](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)**（国内免代理可用 [`hf-mirror.com`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)）或原 Google Drive 分享目录，仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28.9 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
 > - **本次 v1.1.1 核心升级**：
 >   - **混合 DDR5 镜像（`STRATA_POLY_MIRROR_PIN_GIB`）— 32 GB Windows 跑满 1M 无损 `q8_0` KV 零 503/502 零掉速**：100% 全部 7,477 个冷专家（`12.5 GiB`）仍常驻连续 DDR5 内存以保证满血 CPU MoE 速度（首跑即 `119.2–120.1 tok/s`），仅对最热 `~3.0 GiB` 做 GPU 锁页注册，将 32 GB Windows WDDM 下 GPU 可写 `HOST_NUMA` KV 上限从 `3.25 GiB`（~350K）跃升至 **`11.00 GiB`**（完全覆盖 1M 无损 `q8_0` KV 所需的 `10.29 GiB`，实测 `198K` 大海捞针 100% 召回、`270K` 预填充 `934 tok/s`；建议 32 GB Windows 确保虚拟内存页面文件 ≥ 32 GB）；
 >   - **超 128K 上下文提速 `1.96×`**：新增单遍 `window=6/8` QSA 评分核 + 原生 **BF16 QSA `idx_pool`**（1M 全程 100% 常驻显存零 PCIe 溢出）+ `64 MiB` CUDA Q8 Prefill Staging + `STRATA_POLY_READ_MIB=256` 消除 2 GiB 锁页 OOM；`143.6K` 冷 Prefill 从 `260.0s`（`552 tok/s`）加速至 **`133.0s`（`1,080 tok/s`）**，热 TTFT 从 `378.2ms` 降至 **`155.5ms`**，Decode **`+17.5%`**；
@@ -137,21 +139,31 @@ flowchart LR
 
 ## 🚀 开箱即用快速上手
 
-### 1. 获取完整离线便携包（单链接全含）
+### 1. 获取完整离线便携包（推荐 Hugging Face + 国内镜像）
 
 > [!TIP]
-> 以下 Google Drive 公开分享目录已包含 **离线便携包全套分卷、一键校验解压脚本、SHA-256 校验清单** 以及 **详尽的中文部署与配置指南**：
+> **方式一（推荐 · 支持国内免代理高速下载 & 后续单文件增量升级）：Hugging Face Hub + `hf-mirror.com`**
+>
+> - 👉 **Hugging Face 官方仓库**：[`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)
+> - 👉 **国内镜像直达（免代理）**：[`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)
+>
+> 下载本仓库或 HF 仓库中的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 中一行命令自动优先走国内镜像、断点续传、SHA-256 校验并解压内置 Python 运行时（以后出新版只需重跑同一条命令，只下载改动的小文件）：
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
+> ```
+>
+> **方式二（备用分卷包）：Google Drive 公开分享目录**（包含全套 9 分卷、一键校验解压脚本与 SHA-256 清单）：
 >
 > 👉 **[点击获取 Qwen4-8G-Turbo 完整便携包（Google Drive）](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
 
 ### 2. 三步极速启动（Windows 10 / 11 + NVIDIA GPU）
 
 ```powershell
-# 第一步：将云盘目录中的所有文件下载至同一文件夹
-# 第二步：右键运行一键校验与解压脚本（自动校验 SHA-256 并无损组装）
+# 若使用 Hugging Face 一键脚本：运行 Install-From-HuggingFace.ps1 后直接进入目标目录执行 .\Qwen4.cmd start
+# 若使用 Google Drive 9 分卷包：将所有分卷下载至同一文件夹后运行一键校验与解压脚本
 .\Extract-Portable.ps1
 
-# 第三步：双击桌面生成的「启动 Qwen4 推理服务」快捷方式即可投入使用！
+# 完成后双击桌面生成的「启动 Qwen4 推理服务」快捷方式，或在目录内运行 .\Qwen4.cmd start 即可投入使用！
 ```
 
 ### 3. 标准 OpenAI API 无缝接入
