@@ -1,0 +1,27 @@
+# Runtime state, logs, caches, and private keys
+runtime/
+backup-pre-*/
+*.log
+
+# Model weights, binaries, and large archives (hosted on Google Drive / Releases)
+lowbit/
+python/
+Qwen4-35B-A3B/
+*.gguf
+*.safetensors
+*.exe
+*.dll
+*.bin
+*.prof
+*.zip
+*.zip.*
+*.7z
+*.tar*
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
+.DS_Store
+Thumbs.db

@@ -31,9 +31,9 @@
 
 <p>
   <a href="https://github.com/appergb/Qwen4-8G-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/Qwen4-8G-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><img src="https://img.shields.io/badge/release-v1.0.0--portable-2563eb?style=flat-square" alt="Release" /></a>
+  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.0--turbo-2563eb?style=flat-square" alt="Release v1.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/source%20code-Coming%20Soon-f97316?style=flat-square" alt="Source Code Coming Soon" />
+  <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
 </p>
 
 <p>
@@ -55,9 +55,11 @@
 ---
 
 > [!IMPORTANT]
-> **⭐ Star this repository to get notified the moment full source code drops!**
+> **🚀 `v1.1.0-turbo` (2026-12-17) Full Source Code & Hardware-Bandwidth Optimization Release is LIVE!**
 >
-> Right now, this repository hosts the **complete project overview, verified live benchmarks**, and the **zero-dependency portable release**. Our core runtime engine, benchmark suite, and build scripts are being cleaned up for public release and will be pushed here soon. Click **Star / Watch** to stay tuned!
+> - **Full source code is now live in this repository**: OpenAI-compatible gateway (`serve.py`, `qwen_local/`), local service CLI (`local.py`, `desktop.py`), complete SM89 C++/CUDA patch (`native/qwen4-sm89.patch` + `native/build-info.json`), packaging pipeline (`setup_tools/`), and 39 unit tests (`tests/`).
+> - **Already extracted v1.0.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.0-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.0-turbo)** or Google Drive and upgrade in place in 10 seconds!
+> - **Key v1.1.0 upgrades**: BF16 VRAM-resident QSA `idx_pool` to 1M + single-pass `window=6/8` scorer + `64 MiB` Q8 prefill staging (**`1.96×` faster `143.6K` prefill**, **`2.43×` lower warm TTFT**, `0` pinned OOM via `STRATA_POLY_READ_MIB=256`); `STRATA_POLY_WIDE_MMA=1` (**`+20.3%` Code decode**); L1/L2 SHA-256 vision cache + resident `strata-vision.exe` (**`405×` faster 3-image repeat TTFT: `79.4s → 196ms`**); **Plan B adaptive historical image downsampling** (keeps newest turns full-res, scales older screenshots smoothly down to `224px` floor — **zero HTTP 400 on `>4 × 1080p` multi-turn chats**, `5 × 1080p` replay in **`392 ms`**).
 
 ---
 
@@ -127,7 +129,7 @@ flowchart LR
 ## 🗺️ Open-Source Roadmap
 
 - [x] **Phase 1**: Verified 8GB VRAM flagship benchmarks & zero-dependency Windows portable package release
-- [ ] **Phase 2**: Full source code drop — runtime scheduler, prefix cache engine, benchmark harness & packaging pipeline *(Coming Soon)*
+- [x] **Phase 2**: Full source code drop (`v1.1.0-turbo`) — runtime scheduler, BF16 QSA & Plan B multimodal engine, unit tests, and 28 MB in-place updater pipeline
 - [ ] **Phase 3**: Linux / Docker support, multi-GPU presets & live telemetry Web UI
 
 ---

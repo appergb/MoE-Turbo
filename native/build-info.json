@@ -1,0 +1,28 @@
+{
+  "upstream": "5d1dc8a09b4fb8dacd18886c2c6e1a72d9dd0c30",
+  "upstream_repo": "https://github.com/simplexai-labs/PolyStrata",
+  "target_arch": "sm_89",
+  "cuda_version": "12.8.61",
+  "msvc_version": "14.44",
+  "built_at": "2026-12-17T14:01:57+0800",
+  "installed_path": "lowbit/poly/qwen4-sm89.exe",
+  "installed_sha256": "0792aa31e47d208d2cb6f535e1ebb01bbb8c101904731df7ad3fc761c4471677",
+  "patch_path": "native/qwen4-sm89.patch",
+  "patch_sha256": "e14bbd283e29b1479469c18765c0cd9471ae8f9ab81b84358a54c1b2531b7321",
+  "optimizations": [
+    "Hybrid 8P+16E CPU Turbo (24-thread AVX2 + AVX-VNNI IQ8 1-row and x4 kernels)",
+    "Partial priority-sorted pinned cold-expert mirror (STRATA_POLY_MIRROR_MAX_GIB)",
+    "Null-skipping fused GPU MoE dispatch (STRATA_POLY_MOE_SKIP_NULL)",
+    "Zero-VRAM UVA DFlash2 codebooks (STRATA_POLY_DF2_CB_UVA)",
+    "Zero-VRAM UVA output.weight + exact 2-bit shortlist rescore (STRATA_POLY_OUTPUT_UVA, STRATA_POLY_TARGET_SCREEN)",
+    "Sub-vocab 96K + Qwen4 special-token DFlash2 shortlist screen (STRATA_POLY_DF2_SCREEN_VOCAB=98304)",
+    "Exact top-128 sparse logits + O(128) grammar-aware Sampler + lazy dense XGrammar fallback",
+    "Vectorized float4 PCIe bell_ring/bell_add + STRATA_POLY_SKIP_COUNT_PICKS + STRATA_POLY_PROFILE_RO",
+    "Solo exact dual-tier CUDA VMM 1M context (32K GPU GDDR6 tier + 1M host pinned tier, KV q8_0)",
+    "Dense Q6_K attention/SSM requantization + FP8 E4M3 HC + whole-pass CUDA graphs (PASS_GRAPHS=16)",
+    "Single-pass window=6/8 register-tiled QSA scorer (block_scores_rg_kernel<6/8>, 2x less idx_pool bandwidth)",
+    "Native BF16 QSA idx_pool (QWEN_KV_INDEX_BF16=1: 256 B/block, uint2 vectorized loads, 100% VRAM-resident to 1M via dual-tier VMM)",
+    "Configurable pinned prompt residual buffer cap (STRATA_POLY_READ_MIB=256, eliminates 2 GiB pinned OOM fallback on 32 GiB Windows hosts)",
+    "Wide masked-MMA decode MMVQ (STRATA_POLY_WIDE_MMA=1) + Tensor-Core DFlash2 prefill/decode tuning"
+  ]
+}

@@ -31,9 +31,9 @@
 
 <p>
   <a href="https://github.com/appergb/Qwen4-8G-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/Qwen4-8G-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><img src="https://img.shields.io/badge/release-v1.0.0--portable-2563eb?style=flat-square" alt="Release" /></a>
+  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.0--turbo-2563eb?style=flat-square" alt="Release v1.1.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/source%20code-Coming%20Soon-f97316?style=flat-square" alt="Source Code Coming Soon" />
+  <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
 </p>
 
 <p>
@@ -55,9 +55,14 @@
 ---
 
 > [!IMPORTANT]
-> **⭐ 点亮右上角 Star，第一时间获取完整源代码开源推送！**
+> **🚀 `v1.1.0-turbo`（2026-12-17）完整源代码与硬件带宽极限优化版已正式发布！**
 >
-> 当前仓库已率先开放 **完整项目说明、全维度实机压测报告** 与 **零依赖一键离线便携包下载**；核心推理调度引擎、构建脚本与全套工程源代码正在整理规范化中，**将于近期完整开源提交至本仓库**。现在点亮 **Star / Watch**，代码上线即刻收到通知！
+> - **完整源码现已合入本仓库**：包含 OpenAI 兼容服务端（`serve.py` / `qwen_local/`）、本地运维脚手架（`local.py` / `desktop.py`）、完整 C++/CUDA 引擎补丁（`native/qwen4-sm89.patch` + `native/build-info.json`）、打包流水线（`setup_tools/`）与 39 项单元测试（`tests/`）。
+> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.0-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.0-turbo)** 或原 Google Drive 分享目录，仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
+> - **本次 v1.1.0 核心升级**：
+>   - **超 128K 上下文提速 `1.96×`**：新增单遍 `window=6/8` QSA 评分核 + 原生 **BF16 QSA `idx_pool`**（1M 全程 100% 常驻显存零 PCIe 溢出）+ `64 MiB` CUDA Q8 Prefill Staging + `STRATA_POLY_READ_MIB=256` 消除 2 GiB 锁页 OOM；`143.6K` 冷 Prefill 从 `260.0s`（`552 tok/s`）加速至 **`133.0s`（`1,080 tok/s`）**，热 TTFT 从 `378.2ms` 降至 **`155.5ms`**，Decode **`+17.5%`**；
+>   - **Decode 带宽再提 `+20.3%`**：开启 `STRATA_POLY_WIDE_MMA=1` + `DF2_GEMM_TC=1`，Code Decode `111.4 → 134.0 tok/s`，短上下文热 TTFT **`76.0 ms`**；
+>   - **多模态历史重放提速 `405×` + 方案 B 自适应历史图降采样**：新增 L1/L2 SHA-256 视觉缓存与常驻 `strata-vision.exe`（`--threads 16`），3 图重复轮次 TTFT 从 `79.41s` 降至 **`196 ms`**；新增**方案 B**，多轮超 `8,388,608` 像素时保留最新图片原分辨率并按从旧到新等比降采样历史旧图（下限 `224px`），实测 `5 × 1080p` 多轮对话 HTTP 200（彻底告别 HTTP 400），复放仅 **`392 ms`**（`99.71%` 缓存命中）！
 
 ---
 
@@ -190,10 +195,10 @@ for chunk in stream:
   - [x] 8GB 显存端侧 35B 无审查模型 186.67 tok/s 极限调优落地
   - [x] 1,048,576 上下文窗口与 99.80% Agent 前缀缓存生产验证
   - [x] Windows 一键离线便携包与中文部署配置指南公开发布
-- [ ] **Phase 2 — 完整工程源代码正式开源（🚧 整理中，即将提交）**
-  - [ ] 开源高性能推理调度层、前缀缓存管理器与 OpenAI 网关源码
-  - [ ] 开源全自动实机压测套件（Decode / Prefill / NIAH / Agent 实战）
-  - [ ] 开源一键构建与便携包打包流水线脚本
+- [x] **Phase 2 — 完整工程源代码正式开源（✅ v1.1.0 已合入）**
+  - [x] 开源高性能推理调度层、前缀缓存管理器、方案 B 多模态降采样与 OpenAI 网关源码（`serve.py`, `qwen_local/`）
+  - [x] 开源完整 C++/CUDA 原生引擎优化补丁（`native/qwen4-sm89.patch`）与 39 项单元测试（`tests/`）
+  - [x] 开源便携包构建、校验与老用户 28 MB 原地热更新流水线脚本（`setup_tools/`, `Extract-Portable.ps1`, `Apply-Update.ps1`）
 - [ ] **Phase 3 — 跨平台生态扩展（📋 规划中）**
   - [ ] Linux / Docker 一键生产部署支持
   - [ ] 多卡并行与 12GB / 16GB / 24GB 显存自适应档位预设
