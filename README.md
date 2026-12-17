@@ -31,7 +31,7 @@
 
 <p>
   <a href="https://github.com/appergb/Qwen4-8G-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/Qwen4-8G-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.0--turbo-2563eb?style=flat-square" alt="Release v1.1.0" /></a>
+  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.1--turbo-2563eb?style=flat-square" alt="Release v1.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
 </p>
@@ -55,11 +55,12 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 `v1.1.0-turbo`（2026-12-17）完整源代码与硬件带宽极限优化版已正式发布！**
+> **🚀 `v1.1.1-turbo`（2026-12-17）完整源代码、混合 DDR5 百万上下文无损 `q8_0` KV 引擎与硬件带宽极限优化版已正式发布！**
 >
 > - **完整源码现已合入本仓库**：包含 OpenAI 兼容服务端（`serve.py` / `qwen_local/`）、本地运维脚手架（`local.py` / `desktop.py`）、完整 C++/CUDA 引擎补丁（`native/qwen4-sm89.patch` + `native/build-info.json`）、打包流水线（`setup_tools/`）与 39 项单元测试（`tests/`）。
-> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.0-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.0-turbo)** 或原 Google Drive 分享目录，仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
-> - **本次 v1.1.0 核心升级**：
+> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)** 或原 Google Drive 分享目录，仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28.9 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
+> - **本次 v1.1.1 核心升级**：
+>   - **混合 DDR5 镜像（`STRATA_POLY_MIRROR_PIN_GIB`）— 32 GB Windows 跑满 1M 无损 `q8_0` KV 零 503/502 零掉速**：100% 全部 7,477 个冷专家（`12.5 GiB`）仍常驻连续 DDR5 内存以保证满血 CPU MoE 速度（首跑即 `119.2–120.1 tok/s`），仅对最热 `~3.0 GiB` 做 GPU 锁页注册，将 32 GB Windows WDDM 下 GPU 可写 `HOST_NUMA` KV 上限从 `3.25 GiB`（~350K）跃升至 **`11.00 GiB`**（完全覆盖 1M 无损 `q8_0` KV 所需的 `10.29 GiB`，实测 `198K` 大海捞针 100% 召回、`270K` 预填充 `934 tok/s`；建议 32 GB Windows 确保虚拟内存页面文件 ≥ 32 GB）；
 >   - **超 128K 上下文提速 `1.96×`**：新增单遍 `window=6/8` QSA 评分核 + 原生 **BF16 QSA `idx_pool`**（1M 全程 100% 常驻显存零 PCIe 溢出）+ `64 MiB` CUDA Q8 Prefill Staging + `STRATA_POLY_READ_MIB=256` 消除 2 GiB 锁页 OOM；`143.6K` 冷 Prefill 从 `260.0s`（`552 tok/s`）加速至 **`133.0s`（`1,080 tok/s`）**，热 TTFT 从 `378.2ms` 降至 **`155.5ms`**，Decode **`+17.5%`**；
 >   - **Decode 带宽再提 `+20.3%`**：开启 `STRATA_POLY_WIDE_MMA=1` + `DF2_GEMM_TC=1`，Code Decode `111.4 → 134.0 tok/s`，短上下文热 TTFT **`76.0 ms`**；
 >   - **多模态历史重放提速 `405×` + 方案 B 自适应历史图降采样**：新增 L1/L2 SHA-256 视觉缓存与常驻 `strata-vision.exe`（`--threads 16`），3 图重复轮次 TTFT 从 `79.41s` 降至 **`196 ms`**；新增**方案 B**，多轮超 `8,388,608` 像素时保留最新图片原分辨率并按从旧到新等比降采样历史旧图（下限 `224px`），实测 `5 × 1080p` 多轮对话 HTTP 200（彻底告别 HTTP 400），复放仅 **`392 ms`**（`99.71%` 缓存命中）！

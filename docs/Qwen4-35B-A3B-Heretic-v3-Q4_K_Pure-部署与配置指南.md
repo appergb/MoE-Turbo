@@ -23,15 +23,18 @@
 - **全新下载的用户**：直接按原有链接下载 `.zip.001` ～ `.zip.009` + `Extract-Portable.ps1` + `SHA256SUMS.txt` 即自动获取 2026-12-17 最新版。
 
 **本次核心升级亮点（RTX 4070 Laptop 8 GB 实测对比旧版）：**
-1. **原生 CUDA / C++ 引擎（`qwen4-sm89.exe` SHA-256 `0792aa31...`）**：
+1. **原生 CUDA / C++ 引擎（`qwen4-sm89.exe` v1.1.1 SHA-256 `686c2931...`）**：
+   - **混合 DDR5 冷专家镜像（`STRATA_POLY_MIRROR_PIN_GIB`）— 32 GB Windows 跑满 1M 无损 `q8_0` KV 且零掉速**：全部 `7,477` 个冷专家（`12.5 GiB`）依然完整驻留连续 DDR5 内存以保证 CPU MoE 满速（冷启动首次即达 `119.2–120.1 tok/s`，零 SSD 缺页）；在 32 GB Windows WDDM 宿主上仅对最热 `~3.0 GiB` 做 GPU 锁页注册，将剩余 `~9.5 GiB` 从 WDDM 50% 锁页配额中解放，使 GPU 可写 `HOST_NUMA` Host KV 上限从 `3.25 GiB`（~350K）跃升至 **`11.00 GiB`**（完全覆盖 **1,048,576 百万上下文无损 `q8_0` KV 所需的 `10.29 GiB`**，彻底解决超大上下文 `host KV backing allocation failed` / 503 / 502 错误）；实测 `198K` 大海捞针 100% 召回、`270K` 预填充稳持 `934 tok/s`；
    - 新增单遍 `window=6/8` 寄存器分块 QSA 评分核（`block_scores_rg_kernel<6/8>`）与原生 **BF16 QSA `idx_pool`**（`QWEN_KV_INDEX_BF16=1`，`256 B/block`，体积减半，通过双层 VMM 懒分配至 **1M 全程 100% 常驻显存、零 PCIe 溢出**）；
-   - 开启 `64 MiB` CUDA 精确 Q8 Prefill Gather 暂存（`QWEN_QSA_STAGE_MIB=64`），**`143.6K` 超 128K 上下文冷 Prefill 从 `260.0 s`（`552 tok/s`）加速至 `133.0 s`（`1,080 tok/s`，快 `1.96×`）**，热轮次 TTFT 从 `378.2 ms` 降至 **`155.5 ms`（快 `2.43×`）**，超 128K Decode 从 `65.6` 提升至 **`77.1 tok/s`（`+17.5%`）**，143.6K 针海捞针 `100%` 原样召回；
+   - 开启 `64 MiB` CUDA 精确 Q8 Prefill Gather 暂存（`QWEN_QSA_STAGE_MIB=64`），**`143.6K` 超 128K 上下文冷 Prefill 从 `260.0 s`（`552 tok/s`）加速至 `133.0 s`（`1,080 tok/s`，快 `1.96×`）**，热轮次 TTFT 从 `378.2 ms` 降至 **`155.5 ms`（快 `2.43×`）**，超 128K Decode 从 `65.6` 提升至 **`77.1 tok/s`（`+17.5%`）**；
    - 新增可配置锁页残差缓冲上限（`STRATA_POLY_READ_MIB=256`，取代原固定 `2048 MiB`），彻底消除 32 GB Windows 宿主在大上下文下触发 `pinned memory unavailable` 回退可分页内存导致的百秒级卡顿；
    - 开启宽掩码 MMA Decode 核（`STRATA_POLY_WIDE_MMA=1`）与 Tensor-Core DFlash2（`STRATA_POLY_DF2_GEMM_TC=1`），短上下文 Code Decode 从 `111.4` 提升至 **`134.0 tok/s`（`+20.3%`）**，热轮次引擎 TTFT 降至 **`76.0 ms`**。
 2. **Python 服务层与多模态（`qwen_local/`）**：
-   - 新增 **L1 内存（256 MiB）+ L2 磁盘（`runtime/vision-cache/`，1 GiB）SHA-256 视觉投影缓存**与**常驻 `strata-vision.exe` 守护进程（`--threads 16`）**，并开启多模态轮次 KV 前缀复用：Live HTTP 3 图历史重放 TTFT 从 **`79.41 s` 骤降至 `196 ms`（快 `405×`）**，全新未见图片单张编码从 `26.0 s` 提速至 **`10.9 s`（快 `2.4×`）**；
+   - 新增 **L1 内存（256 MiB）+ L2 磁盘（`runtime/vision-cache/`，1 GiB）SHA-256 视觉投影缓存**与**常驻 `strata-vision.exe` 守护进程（`--threads 16`）**，并开启多模态轮次 KV 前缀复用：Live HTTP 3 图历史重放 TTFT 从 **`79.41 s` 骤降至 `196 ms`（快 `405×`）**；新增**方案 B 自适应历史图降采样**，多轮超 `8,388,608` 像素预算时保留最新轮次原图并从旧到新等比降采样历史旧图（最小边 `224px`），`5 × 1080p` 多轮对话稳定返回 HTTP 200（复放 `392 ms`、`99.71%` 缓存命中）；
    - 新增有界 BLAKE2b 分段分词缓存（`store=False` 长对话重放分词提速 `2.5×`）与文档解析 LRU 缓存；
-   - 对话缓存扩容至 **`2048 MiB` 内存 + `24 GiB`（`24576 MiB`）磁盘溢出**，彻底消除多会话频繁淘汰。
+   - 对话缓存配置为 **`1024 MiB` 内存 + `24 GiB`（`24576 MiB`）NVMe 磁盘异步溢出**，兼顾多会话零淘汰与 1M Host KV 内存余量。
+
+> **32 GB 内存 Windows 跑 >200K～1M 超长上下文必备系统配置**：由于 Windows WDDM 会为 8 GB 显存分配 1:1 虚拟提交背书，若系统 `pagefile.sys` 过小（默认仅 ~3 GB），会在 150K–200K 撞上 Commit Limit 报错。建议确保虚拟内存页面文件初始大小 **≥ 32 GB**（可在管理员 PowerShell 中给空闲 NVMe 盘增加页面文件，无需重启即时生效）。
 
 ---
 

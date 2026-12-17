@@ -184,14 +184,26 @@ def env():
     variables.pop("QWEN_LOCAL_ADMIN", None)
     cuda = Path(variables.get("CUDA_PATH_V12_8", variables.get("CUDA_PATH", ""))) / "bin"
     variables["PATH"] = os.pathsep.join([str(cuda), str(TN), variables["PATH"]])
-    # Compute dynamic RAM-safe cold-expert pinned mirror cap (max 14 GiB on 32 GiB hosts).
+    # Compute dynamic RAM-safe cold-expert DDR5 mirror cap + GPU-pinning cap.
+    # Keep 100% of cold experts (12.5 GiB) in contiguous DDR5 RAM for full-speed CPU MoE
+    # and zero SSD page faults. On 32 GiB Windows WDDM hosts (shared GPU pinned RAM cap
+    # ~50% of RAM = ~15.8 GiB), pin only the hottest ~3.0 GiB via cudaHostRegister so
+    # >10.5 GiB of WDDM pinned headroom remains free for full 1M-context lossless Q8_0 KV.
     try:
         import psutil
-        avail_gib = psutil.virtual_memory().available / (1024 ** 3)
-        mirror_gib = max(6, min(14, int(avail_gib - 9)))
+        vm = psutil.virtual_memory()
+        total_gib = vm.total / (1024 ** 3)
+        avail_gib = vm.available / (1024 ** 3)
+        mirror_gib = max(6, min(14, int(max(avail_gib - 6.0, 14.0 if total_gib >= 30.0 else 6.0))))
+        if os.name == "nt" and total_gib <= 36.0:
+            # Reserve ~10.5 GiB for 1M Q8_0 host KV + ~2.2 GiB fixed UVA/DWM/staging overhead
+            pin_gib = round(max(2.5, min(14.0, total_gib * 0.48 - 12.2)), 1)
+            variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", str(pin_gib))
     except Exception:
         mirror_gib = 14
-    variables["STRATA_POLY_MIRROR_MAX_GIB"] = str(mirror_gib)
+        if os.name == "nt":
+            variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", "3.0")
+    variables.setdefault("STRATA_POLY_MIRROR_MAX_GIB", str(mirror_gib))
     variables.setdefault("STRATA_POLY_DF2_CB_UVA", "1")
     variables.setdefault("STRATA_POLY_OUTPUT_UVA", "1")
     variables.setdefault("STRATA_POLY_MOE_SKIP_NULL", "1")
@@ -328,7 +340,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--shared-prefix-mib",
         "512",
         "--conversation-cache-mib",
-        "2048",
+        "1024",
         "--conversation-cache-slots",
         str(max(8, slots * 2)),
         "--conversation-cache-min-tokens",
