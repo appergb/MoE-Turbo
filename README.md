@@ -16,7 +16,9 @@
 </p>
 
 <p>
-  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face 便携包（支持国内镜像）</strong></a>
+  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face 便携包</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://pan.quark.cn/s/e633f08abe26"><strong>夸克网盘（国内直下）</strong></a>
   &nbsp;·&nbsp;
   <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Google Drive</strong></a>
   &nbsp;·&nbsp;
@@ -139,10 +141,16 @@ flowchart LR
 
 ## 🚀 开箱即用快速上手
 
-### 1. 获取完整离线便携包（推荐 Hugging Face + 国内镜像）
+### 1. 获取完整离线便携包（国内推荐夸克网盘 / Hugging Face 镜像）
 
 > [!TIP]
-> **方式一（推荐 · 支持国内免代理高速下载 & 后续单文件增量升级）：Hugging Face Hub + `hf-mirror.com`**
+> **方式一（国内网盘整包直下）：夸克网盘**
+>
+> - 👉 **[点击打开夸克网盘下载整包（`Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip`）](https://pan.quark.cn/s/e633f08abe26)**
+> - 夸克网盘 APP 口令：`/~78533d406h~:/`
+> - ⚠️ 解压提示：压缩包为超过 4 GB 的 ZIP64 格式，请使用 **7-Zip**（推荐）或在 PowerShell 中运行 `tar -xf Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip` 解压，**切勿**使用 Windows 资源管理器自带的“全部解压缩”。
+>
+> **方式二（推荐 · 支持国内免代理高速下载 & 后续单文件增量升级）：Hugging Face Hub + `hf-mirror.com`**
 >
 > - 👉 **Hugging Face 官方仓库**：[`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)
 > - 👉 **国内镜像直达（免代理）**：[`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)
@@ -152,15 +160,16 @@ flowchart LR
 > powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
 > ```
 >
-> **方式二（备用分卷包）：Google Drive 公开分享目录**（包含全套 9 分卷、一键校验解压脚本与 SHA-256 清单）：
+> **方式三（海外备用分卷包）：Google Drive 公开分享目录**（包含全套 9 分卷、一键校验解压脚本与 SHA-256 清单）：
 >
 > 👉 **[点击获取 Qwen4-8G-Turbo 完整便携包（Google Drive）](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
 
 ### 2. 三步极速启动（Windows 10 / 11 + NVIDIA GPU）
 
 ```powershell
-# 若使用 Hugging Face 一键脚本：运行 Install-From-HuggingFace.ps1 后直接进入目标目录执行 .\Qwen4.cmd start
-# 若使用 Google Drive 9 分卷包：将所有分卷下载至同一文件夹后运行一键校验与解压脚本
+# 夸克网盘整包：用 7-Zip 或 tar -xf 解压后进入目录执行 .\Qwen4.cmd start
+# Hugging Face 一键脚本：运行 Install-From-HuggingFace.ps1 后进入目标目录执行 .\Qwen4.cmd start
+# Google Drive 9 分卷包：将所有分卷下载至同一文件夹后运行一键校验与解压脚本
 .\Extract-Portable.ps1
 
 # 完成后双击桌面生成的「启动 Qwen4 推理服务」快捷方式，或在目录内运行 .\Qwen4.cmd start 即可投入使用！

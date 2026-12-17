@@ -2,6 +2,7 @@
 
 > 本便携包为 **开箱即用的离线生产推理服务**，内置精简版 Python 3.12.10 运行时、CUDA 12.8/13 运行库、定制编译的高性能 SM89 原生引擎、完整无审查 `Q4_K_Pure` 模型权重、DFlash2 投机解码草稿模型、多模态视觉投影器及预热缓存。**目标 Windows 电脑无需安装 Python，也无需安装 CUDA Toolkit，只需装好 NVIDIA 显卡驱动即可直接拉取部署。**
 
+- **夸克网盘（国内单文件整包直下）**：`https://pan.quark.cn/s/e633f08abe26`（夸克网盘 APP 口令：`/~78533d406h~:/`）
 - **Hugging Face 官方高速仓库（推荐，支持单文件增量同步与 Xet 加速）**：`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`
 - **国内免代理镜像站（`hf-mirror.com`）**：`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`
 - **Google 云端硬盘备用分卷目录**：`https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL`
@@ -94,9 +95,11 @@ Google 云端硬盘目录 `Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64-Portable` �
 
 ## 四、快速部署步骤（约 5 分钟上手）
 
-### 第 0 步（推荐）：通过 Hugging Face / 国内镜像一键安装与增量同步
+### 第 0 步（国内推荐）：夸克网盘整包直下 或 Hugging Face 一键增量安装
 
-无需安装 Python、无需手动解压 9 分卷！下载仓库里的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 运行：
+- **方式 A（夸克网盘单文件整包）**：打开 `https://pan.quark.cn/s/e633f08abe26`（或复制口令 `/~78533d406h~:/` 打开夸克网盘 APP）下载整包 `Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip`。
+  > ⚠️ 因压缩包超过 4 GB（ZIP64 格式），请使用 **7-Zip** 或在 PowerShell 中运行 `tar -xf Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip` 解压，切勿使用 Windows 资源管理器右键“全部解压缩”。
+- **方式 B（Hugging Face / `hf-mirror.com` 一键安装 & 后续增量更新）**：无需安装 Python、无需手动解压 9 分卷！下载仓库里的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"

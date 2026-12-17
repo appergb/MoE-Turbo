@@ -18,6 +18,8 @@
 <p>
   <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face Portable</strong></a>
   &nbsp;·&nbsp;
+  <a href="https://pan.quark.cn/s/e633f08abe26"><strong>Quark Drive (CN)</strong></a>
+  &nbsp;·&nbsp;
   <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Google Drive</strong></a>
   &nbsp;·&nbsp;
   <a href="#-verified-benchmarks"><strong>Benchmarks</strong></a>
@@ -124,13 +126,16 @@ flowchart LR
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
      ```
-2. **Option B — All-in-One Split Archive from Google Drive** (includes split archives, SHA-256 manifest, one-click extractor, and setup guide):
+2. **Option B — Single-Archive Direct Download via Quark Cloud Drive (China Fast Mirror)**:
+   - 👉 **[Download from Quark Cloud Drive](https://pan.quark.cn/s/e633f08abe26)** (App share code: `/~78533d406h~:/`)
+   - Extract the ZIP64 archive using **7-Zip** or built-in Windows `tar -xf` (do not use Windows Explorer's built-in "Extract All" for >4 GB ZIP64 files).
+3. **Option C — All-in-One Split Archive from Google Drive** (includes split archives, SHA-256 manifest, one-click extractor, and setup guide):
    - 👉 **[Download from Google Drive](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
    - Verify & extract in one click:
      ```powershell
      .\Extract-Portable.ps1
      ```
-3. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
+4. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
 
 ---
 
