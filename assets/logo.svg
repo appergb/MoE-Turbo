@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="cardBg" x1="20" y1="20" x2="236" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F8FAFC"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="56" y1="48" x2="196" y2="208" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B1120"/>
+      <stop offset="55%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="barGrad" x1="142" y1="120" x2="210" y2="136" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="55%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="tailGrad" x1="152" y1="154" x2="198" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <radialGradient id="softGlow" cx="174" cy="128" r="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="cardShadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.09"/>
+    </filter>
+  </defs>
+
+  <!-- Rounded App Icon Tile -->
+  <rect x="18" y="18" width="220" height="220" rx="52" fill="url(#cardBg)" stroke="#E2E8F0" stroke-width="2" filter="url(#cardShadow)"/>
+
+  <!-- Subtle Radial Accent Glow -->
+  <circle cx="174" cy="128" r="52" fill="url(#softGlow)"/>
+
+  <!-- Open Geometric Ring (OpenLess-inspired crisp obsidian aperture) -->
+  <path
+    d="M 190.8 104.2 A 66 66 0 1 0 190.8 151.8"
+    stroke="url(#ringGrad)"
+    stroke-width="21"
+    stroke-linecap="round"
+  />
+
+  <!-- Electric Speed Bar in Aperture (Rounded Rect avoids zero-height stroke filter issues) -->
+  <rect x="144" y="120.5" width="60" height="15" rx="7.5" fill="url(#barGrad)"/>
+
+  <!-- Crisp Q-Tail Slash -->
+  <path
+    d="M 156 158 L 194 196"
+    stroke="url(#tailGrad)"
+    stroke-width="15"
+    stroke-linecap="round"
+  />
+</svg>
