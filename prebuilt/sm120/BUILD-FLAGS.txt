@@ -1,0 +1,39 @@
+Qwen4-8G-Turbo sm_120 (RTX 5060 Laptop 8 GB, Blackwell) engine rebuild - exact build flags
+==========================================================================================
+Upstream     : https://github.com/simplexai-labs/PolyStrata
+Commit       : 5d1dc8a09b4fb8dacd18886c2c6e1a72d9dd0c30
+Package patch: native/qwen4-sm89.patch (applied with `git apply`, 23 files, +2645 lines)
+CUDA Toolkit : portable redistribs 13.2.86 (cuda_nvcc, cuda_crt, cuda_cudart, cuda_cccl, libnvvm, libcublas 13.4.1.3, cuda_nvrtc)
+Host MSVC    : Visual Studio 2022 Build Tools, MSVC 14.44.35207 (cl 19.44.35229), Windows SDK 10.0.26100
+CMake        : 4.4.4    Generator: Ninja 1.13.2
+Build type   : Release (CMAKE_BUILD_TYPE=Release)
+
+Configure (run from an x64 MSVC developer environment with nvcc 13.2 on PATH):
+  cmake -S engine -B build -G Ninja ^
+    -DCMAKE_BUILD_TYPE=Release ^
+    -DSTRATA_ENABLE_CUDA=ON ^
+    -DCMAKE_CUDA_ARCHITECTURES=120 ^
+    -DSTRATA_PORTABLE=ON ^
+    -DSTRATA_NATIVE_EXPERTS=ON ^
+    -DSTRATA_BUILD_TESTS=OFF ^
+    -DCMAKE_CUDA_RUNTIME_LIBRARY=Shared
+
+Build:
+  cmake --build build --target strata-poly -j
+
+Output:
+  build/strata-poly.exe  ->  renamed/copied to lowbit/poly/qwen4-sm89.exe (local.py hardcodes that filename)
+
+Verification of the produced PE:
+  - size           : 102,152,192 bytes (97.42 MiB)
+  - sha256         : 0fff4317e3c3e1f50abde4dec12a7e0921ece44bff3b61a57528340cb5bf17bd
+  - PE sections    : .text .rdata .data .pdata .nv_fatb .nvFatBi .fptable .rsrc .reloc
+  - .nv_fatb       : 91,699,712 bytes; 29 EM_CUDA ELF64 cubins, ALL sm_120 (CUDA 13.2 e_flags 0x06007802, SM=0x78)
+  - imported DLLs  : cublas64_13.dll, KERNEL32.dll (static MSVC runtime, like the official sm_89 binary)
+  - runtime DLLs   : package already ships CUDA 13 cublas64_13.dll / cublasLt64_13.dll (v6.14.11.13110)
+                     in lowbit/tn/llama.cpp/build/bin (prepended to PATH by qwen_local/lowbit_engine.py)
+  - build-info.json updated: target_arch=sm_120, cuda_version=13.2.86, msvc_version=14.44, installed_sha256=<above>
+  - original sm_89 binary backed up as lowbit/poly/qwen4-sm89.exe.orig-sm89.bak
+    (sha256 686c2931284b9655037d41b2b0b3f6a2a1155c1b8d20e976e1dce16b77405457)
+
+This bundle contains NO model weights; it is safe to share as a build/PR artifact.
