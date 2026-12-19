@@ -1,0 +1,11 @@
+[Unit]
+Description=Qwen4 host tuning (CPU governor, NVIDIA persistence)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/qwen4/tune-host.sh
+
+[Install]
+WantedBy=multi-user.target

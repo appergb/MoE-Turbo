@@ -16,7 +16,10 @@ from setup_tools.fetch_lowbit import BASE, FILES, HERETIC_DIR, HERETIC_REVISION
 
 POLY = BASE / "poly"
 TN = BASE / "tn" / "llama.cpp" / "build" / "bin"
-LOCAL_ENGINE = POLY / "qwen4-sm89.exe"
+IS_WINDOWS = os.name == "nt"
+EXE = ".exe" if IS_WINDOWS else ""
+LOCAL_ENGINE = POLY / f"qwen4-sm89{EXE}"
+VISION_ENGINE = POLY / f"strata-vision{EXE}"
 MAX_CONTEXT = 1048576
 DEFAULT_CONTEXT = 262144
 CONTEXT_CONFIG_FILE = Path(__file__).resolve().parents[1] / "config" / "context.txt"
@@ -115,6 +118,7 @@ def setup_production():
         "QWEN_PARALLEL",
         "QWEN_THREADS",
         "QWEN_CONTEXT",
+        "QWEN_VRAM_RESERVE_MIB",
         "QWEN_ALLOW_ANONYMOUS",
     }
     for key in list(os.environ):
@@ -132,9 +136,10 @@ def setup_production():
 
 def production_files():
     yield BASE / "mmproj-BF16.gguf", FILES["vision"][2]
-    yield POLY / "strata-vision.exe", "7e32d7816b834981498c4a998d1794182295470f9d1ef404da76d17da0281d4b"
-    yield TN / "cublas64_13.dll", "5add17ca3a604bc2ab87dae529bfeee92d03ff02d080356a8a063c8cda59d935"
-    yield TN / "cublasLt64_13.dll", "b956f770feb0005a087a7c8f7becf0c2f51496997dc4bbc3080f4a4feee16a03"
+    if IS_WINDOWS:
+        yield VISION_ENGINE, "7e32d7816b834981498c4a998d1794182295470f9d1ef404da76d17da0281d4b"
+        yield TN / "cublas64_13.dll", "5add17ca3a604bc2ab87dae529bfeee92d03ff02d080356a8a063c8cda59d935"
+        yield TN / "cublasLt64_13.dll", "b956f770feb0005a087a7c8f7becf0c2f51496997dc4bbc3080f4a4feee16a03"
     for key in ("q4", "q4-ple"):
         yield model_path(key), FILES[key.replace("q4", WEIGHT_SOURCE)][2]
     yield model_path("ple"), FILES["ple"][2]
@@ -155,8 +160,10 @@ def production_files():
         ),
     ):
         yield path, local[path.name]
-    info = json.loads((BASE.parent / "native/build-info.json").read_bytes())
-    yield LOCAL_ENGINE, info["installed_sha256"]
+    info_name = "build-info.json" if IS_WINDOWS else "build-info-linux.json"
+    info_path = BASE.parent / "native" / info_name
+    if info_path.is_file():
+        yield LOCAL_ENGINE, json.loads(info_path.read_bytes())["installed_sha256"]
 
 
 def verify_package(*, full=False):
@@ -193,7 +200,7 @@ def verify_package(*, full=False):
 
 
 def executable():
-    default = LOCAL_ENGINE if LOCAL_ENGINE.is_file() else POLY / "strata-poly.exe"
+    default = LOCAL_ENGINE if LOCAL_ENGINE.is_file() else POLY / f"strata-poly{EXE}"
     return Path(os.environ.get("QWEN_POLY_EXE", str(default)))
 
 
@@ -207,7 +214,7 @@ def model_path(key):
 
 def available(key, draft):
     paths = [executable(), DEFAULT_PROFILE, model_path(key), model_path("q4-ple" if key == "q4" else "ple")]
-    if executable().name == "strata-poly.exe":
+    if executable().name == f"strata-poly{EXE}" and IS_WINDOWS:
         paths.extend(TN / dll for dll in ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll"))
     if draft != "none":
         paths.append(POLY / "draft_vocab.bin")
@@ -234,8 +241,9 @@ def env(context=262144, slots=1):
     variables = os.environ.copy()
     for secret in ("QWEN_LOCAL_KEY", "QWEN_LOCAL_ADMIN", "QWEN_API_KEY", "QWEN_API_KEYS"):
         variables.pop(secret, None)
-    cuda = Path(variables.get("CUDA_PATH_V12_8", variables.get("CUDA_PATH", ""))) / "bin"
-    variables["PATH"] = os.pathsep.join([str(cuda), str(TN), variables.get("PATH", "")])
+    if IS_WINDOWS:
+        cuda = Path(variables.get("CUDA_PATH_V12_8", variables.get("CUDA_PATH", ""))) / "bin"
+        variables["PATH"] = os.pathsep.join([str(cuda), str(TN), variables.get("PATH", "")])
     # Compute dynamic RAM-safe cold-expert DDR5 mirror cap + context/slots-aware GPU-pinning cap.
     # On 32 GiB Windows WDDM hosts (shared GPU pinned RAM cap ~50% of RAM), reserve exact
     # worst-case Q8_0 host KV for (context, slots) plus ~3.0 GiB fixed UVA/DWM/staging overhead.
@@ -294,6 +302,21 @@ def env(context=262144, slots=1):
     return variables
 
 
+def vram_reserve_mib(context, multi_batch):
+    """VRAM margin left outside the engine's pool.
+
+    Windows (WDDM) needs 384-512 MiB for DWM/DXGI. On a headless Linux host nothing else
+    owns the GPU, so the margin shrinks to CUDA-context slack and the freed VRAM goes to
+    hot experts. QWEN_VRAM_RESERVE_MIB overrides either default.
+    """
+    override = os.environ.get("QWEN_VRAM_RESERVE_MIB", "").strip()
+    if override.isdigit() and int(override) >= 64:
+        return override
+    if not IS_WINDOWS:
+        return "192"
+    return ("384" if context <= 262144 else "512") if multi_batch else ("448" if context <= 262144 else "512")
+
+
 def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slots=0):
     if ple is None:
         ple = SERVING_PLE if key == "q4" else "q8"
@@ -322,7 +345,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         kv,
         "--vram-pool",
         "--vram-reserve-mib",
-        ("384" if context <= 262144 else "512") if multi_batch else ("448" if context <= 262144 else "512"),
+        vram_reserve_mib(context, multi_batch),
         "--dense-requant",
         "q6_k",
         "--snap-dtype",

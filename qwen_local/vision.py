@@ -13,7 +13,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from qwen_local.lowbit_engine import BASE, POLY, env
+from qwen_local.lowbit_engine import BASE, POLY, VISION_ENGINE, env
 
 PAD = 248056
 MAX_IMAGES = 16
@@ -169,7 +169,7 @@ class _VisionWorker:
     def _spawn_locked(self):
         self._close_locked()
         cmd = [
-            str(POLY / "strata-vision.exe"),
+            str(VISION_ENGINE),
             "--mmproj",
             "lowbit/mmproj-BF16.gguf",
             "--threads",

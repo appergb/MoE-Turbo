@@ -159,3 +159,19 @@ print(r2.output_text)
 | 重启生产守护服务（NSSM 模式） | `Restart-Service Qwen4ResponsesAPI` |
 | 触发守护进程热拉起（Watchdog 模式） | `.\deploy\Manage-ApiKeys.ps1 -Action list -ReloadService` |
 | 停止后台守护进程进行停机维护 | `Set-Content .\runtime\watchdog.stop "1"; Stop-ScheduledTask -TaskName Qwen4ResponsesAPI` |
+
+---
+
+## 附录 A：Ubuntu / Linux 部署（CUDA SM89，已在 RTX 4070 Laptop 上实测）
+
+同一套 Responses API 网关可直接运行在 Linux 上，无需 Windows 专用组件：
+
+1. **构建引擎**（需要 CUDA 12.x、`cmake`、`ninja`、`gcc-13/g++-13`；nvcc 12.4 不接受 gcc ≥ 14）：
+   `deploy/linux/build-engine.sh <PolyStrata-main 源码目录>` → 生成 `lowbit/poly/qwen4-sm89`、`lowbit/poly/strata-vision` 与 `native/build-info-linux.json`（引擎 SHA-256 自动校验）。
+2. **准备权重**：与 Windows 相同的 `lowbit/` 目录（`Heretic-v3-Q4_K_Pure`、`Qwen4-35B-A3B-ngram-Q8_0.gguf`、`mmproj-BF16.gguf`、`poly/ple-cache-q8.bin`、`poly/draft_vocab.bin`、`poly/profiles`、`df2/`）。权重文件 Windows / Linux 通用，不需要重新量化。
+3. **Python 依赖**：`python3 -m venv venv && venv/bin/pip install jsonschema olefile striprtf xlrd cryptography python-multipart defusedxml pypdfium2 av pillow tiktoken regex psutil numpy`。
+4. **安装服务**：`sudo deploy/linux/install-service.sh <repo> <venv/bin/python>` —— 注册 `qwen4-responses.service`（开机自启、崩溃自动拉起）与 `qwen4-tune.service`（CPU 性能调度器 + NVIDIA 持久模式），并把系统默认目标切到 `multi-user.target`（无桌面，独显 VRAM 占用从约 490 MiB 降到约 18 MiB）。恢复桌面：`sudo systemctl set-default graphical.target`。
+5. **Linux 下与 Windows 不同的默认值**：
+   - `--vram-reserve-mib` 默认 `192`（Windows WDDM 为 448），可用环境变量 `QWEN_VRAM_RESERVE_MIB` 覆盖；释放的显存全部分给热专家。
+   - 没有 WDDM 的 ~50% 固定内存上限：全部 7,610 个冷专家都在固定内存（pinned）镜像中。
+   - 上下文长度同样读取 `config/context.txt`，API Key 同样读取 `config/api_keys.txt`。
