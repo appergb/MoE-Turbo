@@ -59,13 +59,22 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 `v1.1.1-turbo` (2026-12-17) Full Source Code, Hybrid DDR5 1M Lossless `q8_0` KV & Hardware-Bandwidth Release is LIVE!**
+> **🚀 Latest Update (2026-12-19): Pure OpenAI Responses API Gateway, Phase 8 Precision & Long-Context Upgrades, and `config/context.txt` are LIVE on `main`!**
 >
-> - **Full source code is now live in this repository**: OpenAI-compatible gateway (`serve.py`, `qwen_local/`), local service CLI (`local.py`, `desktop.py`), complete SM89 C++/CUDA patch (`native/qwen4-sm89.patch` + `native/build-info.json`), packaging pipeline (`setup_tools/`), and 39 unit tests (`tests/`).
-> - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)**, **[Hugging Face Hub](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)**, or Google Drive and upgrade in place in 10 seconds!
-> - **Key v1.1.1 upgrades**: **Hybrid Pinned+Pageable DDR5 Cold-Expert Mirror (`STRATA_POLY_MIRROR_PIN_GIB`)** keeps 100% of all 7,477 offloaded experts (`12.5 GiB`) in contiguous DDR5 RAM for full-speed CPU MoE (`119.2–120.1 tok/s` cold/warm, zero SSD page faults) while pinning only the hottest `~3.0 GiB` for GPU DMA — lifting 32 GiB Windows WDDM GPU-mappable `HOST_NUMA` KV headroom from `3.25 GiB` (~350K) to **`11.00 GiB`** (covering full **1M-context lossless `q8_0` KV = `10.29 GiB`**, verified `100%` needle recall at `198K` and `934 tok/s` prefill at `270K`; ensure Windows `pagefile.sys >= 32 GB` on 32 GiB hosts); BF16 VRAM-resident QSA `idx_pool` to 1M + single-pass `window=6/8` scorer + `64 MiB` Q8 prefill staging (**`1.96×` faster `143.6K` prefill**, **`2.43×` lower warm TTFT**, `0` pinned OOM via `STRATA_POLY_READ_MIB=256`); `STRATA_POLY_WIDE_MMA=1` (**`+20.3%` Code decode**); L1/L2 SHA-256 vision cache + resident `strata-vision.exe` (**`405×` faster 3-image repeat TTFT: `79.4s → 196ms`**); **Plan B adaptive historical image downsampling** (zero HTTP 400 on `>4 × 1080p` multi-turn chats, `5 × 1080p` replay in **`392 ms`**).
->
-> **⚙️ Configurable Context Length (`config/context.txt`)**: The server now runs as a pure OpenAI **Responses API (`/v1/responses`)** production gateway (see [DEPLOYMENT.md](DEPLOYMENT.md)). Context length lives in **`config/context.txt`** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m` shorthand). Edit it anytime and restart the service to apply—no script or daemon task changes required.
+> - **Pure OpenAI Responses API Gateway**: Refactored to `/v1/responses` & `/openai/v1/*` (`/v1/chat/completions` and legacy desktop/LAN scripts removed) with constant-time SHA-256 multi-key Bearer auth & tenant isolation, `/v1/conversations`, plaintext reasoning replay (no encrypted reasoning), and 16-image active vision sliding window. See [DEPLOYMENT.md](DEPLOYMENT.md).
+> - **Precision Upgrades (`all` Top-1 vs BF16 ref, 3,591 positions: `89.17% → 90.09%`, Code `100.00%`)**:
+>   - **PLE n-gram table**: `IQ4_NL` → **`Q8_0`** (`7.58% → 0.53%` row error vs BF16, `14×` lower)
+>   - **Hyper-Connections (HC)**: `--hc-fp8` removed, native **`Q8_0`** (`STRATA_POLY_HC_NATIVE=1`)
+>   - **Dense trunk**: kept **`Q6_K`** (`--dense-requant q6_k`)
+>   - **KV / Index / Snap / Checkpoint**: KV **`Q8_0`** · QSA `idx_pool` **`BF16`** · `--snap-dtype bf16` · `--checkpoint-dtype q8_0`
+> - **Long-Context & VRAM Budget Upgrades (180K clean benchmark)**:
+>   - **Bit-exact block cache**: single-slot `>= 64K` auto-enables **`--kv-block-cache 4096 --kv-block-stage-above 0`** (keeps CUDA graphs & DFlash2; `+60%` bulk at 100K, `+61%` at 160K, `+43%` bulk & `+21%` decode at 180.3K)
+>   - **WDDM DXGI protection**: removed `--vram-physical`, dynamic `--vram-reserve-mib` (`448`/`384`/`512`) prevents WDDM spillover to system RAM
+>   - **Dynamic cold-expert mirror**: `STRATA_POLY_MIRROR_PIN_GIB` auto-sizes pinned RAM from `(context, slots)` (`~7.98 GiB` / `4,832` experts at 256K single-slot)
+> - **Editable Context Config & Effort Passthrough**:
+>   - Context length lives in **[`config/context.txt`](config/context.txt)** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m`), re-read automatically on every restart.
+>   - **`DEFAULT_EFFORT = None`** (passes through client `reasoning.effort` instead of forcing server-side `xhigh`).
+> - **Note**: Cloud mirrors (Quark Drive, Hugging Face, Google Drive) still host the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is still the 2026-12-17 snapshot pending re-export from the native source tree.
 
 ---
 
@@ -79,7 +88,7 @@
 | 🎯 **Agent Prefix Cache** | **`99.80%` Hit Rate** | **`192.4 ms`** warm resume on 15.7K turns (**`17.7×`** TTFT speedup, **7.60M+** cached tokens reused) |
 | 🏆 **Intelligence & Agent Readiness** | **`100%` Pass** | HumanEval **`12/12`** · Autonomous Agent **`32/32`** · Tool Calling **`30/30`** |
 | 💻 **Hardware Requirement** | **`8GB VRAM`** | Runs smoothly on a standard **RTX 4070 Laptop 8GB** (`7,799 / 8,188 MiB`, **`48°C`**) |
-| 🔓 **Uncensored · `xhigh` · Multimodal** | **Out of the Box** | Uncensored model · Default **`xhigh`** deep reasoning · Native Vision / PDF / Video |
+| 🔓 **Uncensored · Reasoning · Multimodal** | **Out of the Box** | Uncensored model · Client-passthrough `reasoning.effort` · Native Vision / PDF / Video |
 
 ---
 
@@ -109,7 +118,7 @@
 
 ```mermaid
 flowchart LR
-    A["AI Clients & Agents<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI Responses API<br/>POST /v1/responses"| B["Qwen4-8G-Turbo Gateway<br/>Default xhigh Reasoning<br/>Uncensored · Multimodal"]
+    A["AI Clients & Agents<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI Responses API<br/>POST /v1/responses"| B["Qwen4-8G-Turbo Gateway<br/>Client Effort Passthrough<br/>16-Image Vision Window"]
     B --> C{"Prefix Cache Hit?<br/>99.80% Hit"}
     C -->|"Warm Hit · 192.4 ms"| D["Zero-Recompute Resume<br/>17.7× TTFT Speedup"]
     C -->|"Cold Start · 2,989 tok/s"| E["High-Throughput Prefill"]
@@ -144,7 +153,7 @@ flowchart LR
 ## 🗺️ Open-Source Roadmap
 
 - [x] **Phase 1**: Verified 8GB VRAM flagship benchmarks & zero-dependency Windows portable package release
-- [x] **Phase 2**: Full source code drop (`v1.1.0-turbo`) — runtime scheduler, BF16 QSA & Plan B multimodal engine, unit tests, and 28 MB in-place updater pipeline
+- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, `Q6_K` trunk, `--kv-block-cache 4096`, `config/context.txt`) and pure Responses API gateway
 - [ ] **Phase 3**: Linux / Docker support, multi-GPU presets & live telemetry Web UI
 
 ---

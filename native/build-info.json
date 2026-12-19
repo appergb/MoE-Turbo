@@ -19,7 +19,7 @@
     "Exact top-128 sparse logits + O(128) grammar-aware Sampler + lazy dense XGrammar fallback",
     "Vectorized float4 PCIe bell_ring/bell_add + STRATA_POLY_SKIP_COUNT_PICKS + STRATA_POLY_PROFILE_RO",
     "Solo exact dual-tier CUDA VMM 1M context (32K GPU GDDR6 tier + 1M host pinned tier, KV q8_0)",
-    "Dense Q6_K attention/SSM requantization + FP8 E4M3 HC + whole-pass CUDA graphs (PASS_GRAPHS=16)",
+    "Dense Q6_K attention/SSM requantization + whole-pass CUDA graphs (PASS_GRAPHS=16); legacy --hc-fp8 disabled in production",
     "Single-pass window=6/8 register-tiled QSA scorer (block_scores_rg_kernel<6/8>, 2x less idx_pool bandwidth)",
     "Native BF16 QSA idx_pool (QWEN_KV_INDEX_BF16=1: 256 B/block, uint2 vectorized loads, 100% VRAM-resident to 1M via dual-tier VMM)",
     "Configurable pinned prompt residual buffer cap (STRATA_POLY_READ_MIB=256, eliminates 2 GiB pinned OOM fallback on 32 GiB Windows hosts)",
