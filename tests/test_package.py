@@ -18,7 +18,15 @@ class TestPackage(unittest.TestCase):
                     engine.poly_command("q4", "df2", 32768, 7, "x", False, ple)
             for cap in (32768, 851968, 1048576):
                 cmd = engine.poly_command("q4", "df2", cap, 8, "x", False)
-                self.assertNotIn("--ple-gguf", cmd)
+                # Serving reads the same n-gram table at Q8_0 through one pinned file.
+                self.assertEqual(cmd.count("--ple-gguf"), 1)
+                self.assertEqual(cmd[cmd.index("--ple-gguf") + 1], str(engine.model_path("ple")))
+                self.assertNotIn("--hc-fp8", cmd)
+                self.assertNotIn("--vram-physical", cmd)
+                if cap >= 65536:
+                    self.assertIn("--kv-block-cache", cmd)
+                    self.assertIn("--kv-block-stage-above", cmd)
+                self.assertNotIn("--ple-gguf", engine.poly_command("q4", "df2", cap, 8, "x", False, "iq4_nl"))
                 self.assertIn("--ple-direct", cmd)
                 self.assertNotIn("--skip-weight", cmd)
                 self.assertNotIn("--cache-bias", cmd)

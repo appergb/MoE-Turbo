@@ -1,4 +1,4 @@
-"""Bounded, process-local Responses resources. A response ID is never shared across client scopes."""
+"""Bounded, process-local Responses resources scoped strictly per authenticated tenant."""
 
 import threading
 import time
@@ -28,7 +28,7 @@ def inputs(body):
 
 def weight(x):
     if isinstance(x, Picture):
-        return len(x.record)
+        return len(x.record) + len(x.source_png or b"")
     if isinstance(x, list):
         return sum(map(weight, x))
     if isinstance(x, dict):

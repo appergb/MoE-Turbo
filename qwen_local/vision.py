@@ -9,7 +9,6 @@ import struct
 import subprocess
 import tempfile
 import threading
-import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +40,27 @@ class Picture:
     record: bytes
     rows: int
     key: str
+    source_png: bytes | None = None
+    width: int = 0
+    height: int = 0
+    current_dims: tuple[int, int] = (0, 0)
+
+    def with_source(
+        self,
+        source_png: bytes,
+        width: int,
+        height: int,
+        current_dims: tuple[int, int] | None = None,
+    ) -> "Picture":
+        dims = current_dims or (width, height)
+        if (
+            self.source_png is not None
+            and self.width == width
+            and self.height == height
+            and self.current_dims == dims
+        ):
+            return self
+        return Picture(self.record, self.rows, self.key, source_png, width, height, dims)
 
     @classmethod
     def from_bytes(cls, raw: bytes):
@@ -116,7 +136,6 @@ def _disk_put(key: str, pic: Picture) -> None:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp)
                 raise
-        # Prune oldest entries if disk cache exceeds limits
         files = []
         total = 0
         for entry in _DISK_CACHE_DIR.iterdir():
@@ -141,8 +160,6 @@ def _disk_put(key: str, pic: Picture) -> None:
 
 
 class _VisionWorker:
-    """Persistent resident strata-vision.exe worker (eliminates 902.8 MiB mmproj cold reload)."""
-
     def __init__(self):
         self._lock = threading.Lock()
         self._proc = None
@@ -264,10 +281,6 @@ def close_worker():
 
 
 def project(images):
-    """The sidecar accepts only normalized images with server-assigned names.
-    Results are content-addressed by SHA-256 in RAM + disk cache and encoded by a
-    persistent resident strata-vision.exe daemon on cache misses.
-    """
     if not images:
         return []
     if len(images) > MAX_IMAGES:

@@ -81,12 +81,17 @@ class MediaTests(unittest.TestCase):
     def test_tool_images_and_expansion(self):
         pic = Picture(b"x", 3, "abc")
         req, _ = to_chat(
-            dict(input=[dict(type="function_call_output", call_id="abc", output=[])]),
+            dict(
+                input=[
+                    dict(type="function_call", call_id="abc", name="inspect", arguments="{}"),
+                    dict(type="function_call_output", call_id="abc", output=[]),
+                ]
+            ),
             None,
             lambda v: ["A", pic, "B"],
         )
         pictures = []
-        msg = normalize_messages(req["messages"], pictures)[0]
+        msg = normalize_messages(req["messages"], pictures)[1]
         self.assertEqual(msg["tool_call_id"], "abc")
         self.assertEqual(pictures, [pic])
         self.assertEqual(expand([23, PAD, 4], pictures), [23, PAD, PAD, PAD, 4])
@@ -138,66 +143,148 @@ class MediaTests(unittest.TestCase):
             im.save(buf, "PNG", compress_level=1)
             return buf.getvalue()
 
-        # 6 x 1080p images with detail="original" (~1.96M px each -> ~11.8M px > 8_388_608)
         raw_urls = [
             "data:image/png;base64," + base64.b64encode(make_png(i)).decode("ascii")
             for i in range(6)
         ]
         captured = []
 
+        def fake_parse(mode, ext, detail, blob):
+            return [{"png": base64.b64encode(blob).decode("ascii")}]
+
         def fake_project(imgs):
             captured.extend(imgs)
-            return [Picture(b"p", qin._visual_tokens(*struct.unpack_from(">II", b, 16)), f"h{idx}") for idx, b in enumerate(imgs)]
+            return [
+                Picture(b"p", qin._visual_tokens(*struct.unpack_from(">II", b, 16)), f"h{idx}")
+                for idx, b in enumerate(imgs)
+            ]
 
         media = Inputs(Uploads(), ("local", ""), defer_projection=True)
         msgs = [
-            {"role": "user", "content": [{"type": "text", "text": f"turn {i}"}, {"type": "image_url", "image_url": {"url": u, "detail": "original"}}]}
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": f"turn {i}"},
+                    {"type": "input_image", "image_url": u, "detail": "original"},
+                ],
+            }
             for i, u in enumerate(raw_urls)
         ]
-        with patch.object(qin, "project", side_effect=fake_project):
+        with patch.object(qin, "parse", side_effect=fake_parse), patch.object(qin, "project", side_effect=fake_project):
             for m in msgs:
                 m["content"] = media.parts(m["content"])
             media.resolve()
 
         self.assertEqual(len(captured), 6)
         dims = [struct.unpack_from(">II", b, 16) for b in captured]
-        # Total pixels & visual tokens stay strictly within budget
         self.assertLessEqual(sum(w * h for w, h in dims), qin.MAX_PIXELS)
         self.assertLessEqual(sum(qin._visual_tokens(w, h) for w, h in dims), qin.MAX_VISUAL_TOKENS)
-        # Newest 4 screenshots remain full original resolution (> 1800px wide)
-        for w, h in dims[2:]:
+        # 6x 1080p = 12.44M px > 8.39M px budget; keeping 4 newest leaves < 2*min_px,
+        # so Plan B keeps the 3 newest full-res (6.22M px) and downsamples the 3 oldest cleanly.
+        for w, h in dims[3:]:
             self.assertGreater(w, 1800)
             self.assertGreater(h, 1000)
-        # Oldest 2 screenshots are proportionally downsampled with min side >= 224
-        for w, h in dims[:2]:
+        for w, h in dims[:3]:
             self.assertLess(w, 1800)
             self.assertGreaterEqual(min(w, h), qin.MIN_IMAGE_SIDE)
-        # All message slots hold resolved Picture instances
         for m in msgs:
             self.assertIsInstance(m["content"][1], Picture)
 
-    def test_plan_b_16_fullhd_and_extreme_limits(self):
+    def test_unlimited_screenshots_stateless_and_stateful_previous_response_id(self):
+        import base64
         import struct
         from PIL import Image
         import qwen_local.inputs as qin
 
-        im = Image.new("RGB", (1869, 1051), (10, 20, 30))
-        buf = io.BytesIO()
-        im.save(buf, "PNG", compress_level=1)
-        big_png = buf.getvalue()
+        def make_png(seed, w=1920, h=1080):
+            im = Image.new("RGB", (w, h), ((seed * 41) % 256, (seed * 89) % 256, (seed * 13) % 256))
+            buf = io.BytesIO()
+            im.save(buf, "PNG", compress_level=1)
+            return buf.getvalue()
 
-        # 16 x full-HD images must succeed without HTTP 400
-        fitted, total_px = qin._fit_visual_budget([(big_png, 1869, 1051)] * 16)
-        self.assertEqual(len(fitted), 16)
-        self.assertLessEqual(total_px, qin.MAX_PIXELS)
-        dims = [struct.unpack_from(">II", b, 16) for b in fitted]
-        self.assertLessEqual(sum(qin._visual_tokens(w, h) for w, h in dims), qin.MAX_VISUAL_TOKENS)
-        # Newest 3 remain completely untouched (identical bytes -> 100% SHA-256 cache hit)
-        for b in fitted[-3:]:
-            self.assertEqual(b, big_png)
-        # 17 images (> MAX_IMAGES) must still fail cleanly
-        with self.assertRaises(ValueError):
-            qin._fit_visual_budget([(big_png, 1869, 1051)] * 17)
-        # Extreme impossibility (almost no remaining token budget) must still fail cleanly
-        with self.assertRaises(ValueError):
-            qin._fit_visual_budget([(big_png, 1869, 1051)], prior_frames=4, prior_tokens=8160)
+        def fake_parse(mode, ext, detail, blob):
+            self.assertEqual(mode, "image")
+            return [{"png": base64.b64encode(blob).decode("ascii")}]
+
+        def fake_project(imgs):
+            out = []
+            for idx, b in enumerate(imgs):
+                w, h = struct.unpack_from(">II", b, 16)
+                out.append(Picture(b"p", qin._visual_tokens(w, h), f"k_{w}x{h}_{idx}"))
+            return out
+
+        raw_urls = [
+            "data:image/png;base64," + base64.b64encode(make_png(i)).decode("ascii")
+            for i in range(25)
+        ]
+
+        # 1) Stateless 25-screenshot replay (> 16 MAX_IMAGES): oldest 9 evicted, newest 16 active & budgeted
+        media = Inputs(Uploads(), ("local", ""), defer_projection=True)
+        items = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": f"shot {i}"},
+                    {"type": "input_image", "image_url": u, "detail": "original"},
+                ],
+            }
+            for i, u in enumerate(raw_urls)
+        ]
+        with patch.object(qin, "parse", side_effect=fake_parse), patch.object(qin, "project", side_effect=fake_project):
+            req, visible = to_chat({"input": items}, None, media.parts)
+            media.resolve()
+
+        pictures = []
+        norm = normalize_messages(req["messages"], pictures)
+        self.assertEqual(len(pictures), qin.MAX_IMAGES)
+        self.assertLessEqual(sum(p.rows for p in pictures), qin.MAX_VISUAL_TOKENS)
+        for i in range(9):
+            self.assertIsInstance(norm[i]["content"], str)
+            self.assertIn("Earlier image omitted", norm[i]["content"])
+        for p in pictures[-3:]:
+            self.assertEqual(p.current_dims, (1920, 1080))
+
+        # 2) Stateful 20-turn previous_response_id chain: never fails at turn 5 or turn 17+
+        saved = None
+        turn4_snapshot = None
+        with patch.object(qin, "parse", side_effect=fake_parse), patch.object(qin, "project", side_effect=fake_project):
+            for turn_idx in range(20):
+                m_turn = Inputs(Uploads(), ("local", ""), defer_projection=True)
+                body = {
+                    "input": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": f"live turn {turn_idx}"},
+                                {"type": "input_image", "image_url": raw_urls[turn_idx], "detail": "original"},
+                            ],
+                        }
+                    ],
+                    **({"previous_response_id": f"resp_{turn_idx - 1}"} if saved else {}),
+                }
+                req_t, vis_t = to_chat(body, saved, m_turn.parts)
+                prior_n = len(saved["messages"]) if saved else 0
+                m_turn.resolve(prior_messages=vis_t[:prior_n] if prior_n else None)
+                active_pics = []
+                normalize_messages(req_t["messages"], active_pics)
+                self.assertEqual(len(active_pics), min(turn_idx + 1, qin.MAX_IMAGES))
+                self.assertLessEqual(sum(p.rows for p in active_pics), qin.MAX_VISUAL_TOKENS)
+                self.assertEqual(active_pics[-1].current_dims, (1920, 1080))
+                saved = {"id": f"resp_{turn_idx}", "messages": vis_t + [{"role": "assistant", "content": "ok"}]}
+                if turn_idx == 3:
+                    turn4_snapshot = list(saved["messages"][0]["content"])
+
+        # Branch immutability: turn 4's stored Record was not mutated when turns 5..20 shrank/evicted turn 0
+        self.assertIsInstance(turn4_snapshot[1], Picture)
+        self.assertEqual(turn4_snapshot[1].current_dims, (1920, 1080))
+
+    def test_uploads_lru_eviction_never_errors_on_continuous_screenshots(self):
+        store = Uploads()
+        ids = []
+        for i in range(140):
+            info = store.add(("local", ""), f"shot_{i}.png", "vision", b"x" * 1024)
+            ids.append(info["id"])
+        self.assertLessEqual(len(store.items), 128)
+        with self.assertRaises(LookupError):
+            store.get(("local", ""), ids[0])
+        self.assertEqual(store.get(("local", ""), ids[-1])[0]["filename"], "shot_139.png")

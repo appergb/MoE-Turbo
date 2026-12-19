@@ -1,4 +1,4 @@
-"""Stage and activate checked files in the existing Windows installation at an idle boundary."""
+"""Atomic hot-swap deployer for the live Windows RTX 4070 production directory with automatic rollback."""
 
 import hashlib
 import json
@@ -6,18 +6,22 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 from local import get
 from qwen_local.lowbit_engine import (
     COMMUNITY,
+    CONTEXT_CONFIG_FILE,
     EDITION,
     MAX_CONTEXT,
     model_path,
+    resolve_context,
     verify_package,
 )
-from setup_tools.portable import NAME, ROOT
 
-LIVE = ROOT / "release" / NAME
+ROOT = Path(__file__).resolve().parents[1]
+NAME = "Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64" if COMMUNITY else "Qwen4-35B-A3B-UD-Q4_K_M-Win64"
+LIVE = Path(os.getenv("QWEN_LIVE_DIR", str(ROOT / "release" / NAME)))
 CONTROL = LIVE / "Qwen4.cmd"
 REPORT = ROOT / "results" / "deployment.json"
 FILES = (
@@ -26,27 +30,30 @@ FILES = (
     "lowbit/poly/ple-cache-q4k.bin",
     "native/build-info.json",
     "native/qwen4-sm89.patch",
+    "Qwen4.cmd",
     "local.py",
     "serve.py",
-    "desktop.py",
     "client_example.py",
     "DEPLOYMENT.md",
+    "qwen_local/__init__.py",
     "qwen_local/edition.json",
     "qwen_local/package.json",
     "qwen_local/api_protocol.py",
+    "qwen_local/conversations.py",
     "qwen_local/dispatch.py",
     "qwen_local/streaming.py",
     "qwen_local/lowbit_engine.py",
     "qwen_local/response_store.py",
     "qwen_local/inputs.py",
+    "qwen_local/vision.py",
+    "qwen_local/extract.py",
     "qwen_local/session.py",
     "qwen_local/chat.py",
-    "qwen_local/subagent.py",
     "setup_tools/fetch_lowbit.py",
 )
 
 
-def replace(src, dst):
+def replace(src: Path, dst: Path):
     tmp = dst.with_suffix(dst.suffix + ".incoming")
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, tmp)
@@ -60,22 +67,17 @@ def start():
     subprocess.run(
         [str(CONTROL), "start", "--parallel", "1", "--idle-seconds", "0"], cwd=LIVE, check=True, timeout=420
     )
-    state = get()
-    if (
-        not state
-        or not state["loaded"]
-        or state["native_fault"]
-        or not state["lan"]["url"].startswith("http://")
-    ):
-        raise RuntimeError("LAN service failed to start")
+    state = get("/health")
+    if not state or not state.get("loaded") or state.get("native_fault"):
+        raise RuntimeError("Production Responses API service failed to start")
     return state
 
 
 def stop():
-    status = get()
+    status = get("/health")
     if not status:
         return
-    if status["inference"]["in_use"] or status["native_active"] or status["native_queue"]:
+    if (status.get("inference") or {}).get("in_use") or status.get("native_active") or status.get("native_queue"):
         raise RuntimeError("Busy, keep live traffic uninterrupted and defer deployment")
     subprocess.run([str(CONTROL), "stop"], cwd=LIVE, check=True, timeout=60)
 
@@ -97,7 +99,7 @@ def deploy():
         elif not path.samefile(src) and path.stat().st_size != src.stat().st_size:
             raise RuntimeError("Conflicting weight in live folder")
     archive = LIVE.with_name(LIVE.name + ".previous") / time.strftime("engine-%Y%m%d-%H%M%S")
-    archive.mkdir()
+    archive.mkdir(parents=True, exist_ok=True)
     for file in FILES:
         if (LIVE / file).is_file():
             replace(LIVE / file, archive / file)
@@ -105,14 +107,17 @@ def deploy():
     try:
         for file in FILES:
             replace(ROOT / file, LIVE / file)
+        live_ctx_cfg = LIVE / "config" / "context.txt"
+        if not live_ctx_cfg.is_file() and CONTEXT_CONFIG_FILE.is_file():
+            replace(CONTEXT_CONFIG_FILE, live_ctx_cfg)
         state = start()
         digest = json.loads((ROOT / "native/build-info.json").read_bytes())["installed_sha256"]
+        expected_ctx = resolve_context(path=live_ctx_cfg)[0] or MAX_CONTEXT
         if (
             state["edition"] != EDITION
             or state["engine_sha256"] != digest
-            or state["context"] != MAX_CONTEXT
+            or state["context"] != expected_ctx
             or state["parallel"] != 1
-            or state.get("effort") != "xhigh"
         ):
             raise RuntimeError("Unexpected worker identity or capacity")
     except Exception:
@@ -120,12 +125,10 @@ def deploy():
         for file in FILES:
             if (archive / file).exists():
                 replace(archive / file, LIVE / file)
-        if not (archive / "qwen_local/edition.json").exists() and EDITION != "original":
-            raise RuntimeError("Legacy deployment expected the original edition")
         start()
         raise
     report = {
-        k: state[k]
+        k: state.get(k)
         for k in (
             "pid",
             "worker_pid",
@@ -141,15 +144,17 @@ def deploy():
             "load_seconds",
             "warm_seconds",
             "generation",
-            "lan",
         )
     }
     report.update(previous=archive.name, activated=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-    replace(ROOT / "setup_tools/portable.md", LIVE / "README.md")
+    replace(ROOT / "DEPLOYMENT.md", LIVE / "DEPLOYMENT.md")
     if COMMUNITY:
         for name in ("LICENSE", "NOTICE.txt", "README.md"):
-            replace(model_path("q4").parent / name, LIVE / "licenses/Heretic-v3" / name)
-    REPORT.write_text(json.dumps(report, indent=2), encoding="utf8")
+            cand = model_path("q4").parent / name
+            if cand.is_file():
+                replace(cand, LIVE / "licenses/Heretic-v3" / name)
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    REPORT.write_text(json.dumps(report, indent=2), encoding="utf-8")
     replace(REPORT, REPORT.with_name("deployment-" + EDITION + ".json"))
     print(report, flush=True)
 

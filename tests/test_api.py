@@ -9,7 +9,35 @@ from unittest.mock import patch
 import httpx2
 from openai import BadRequestError, NotFoundError, OpenAI
 
-from evals.bench_agent import TOOLS
+def _fn_tool(name, doc, **props):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": doc,
+            "parameters": {
+                "type": "object",
+                "properties": {k: {"type": v} for k, v in props.items()},
+                "required": list(props),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+TOOLS = [
+    _fn_tool("inspect_ticket", "Get the requirements, list of files and current test contract."),
+    _fn_tool("read_file", "Read one source file with its current integer revision.", path="string"),
+    _fn_tool(
+        "write_file",
+        "Save complete plain Python, no markdown, using the revision returned by read_file.",
+        path="string",
+        revision="integer",
+        source="string",
+    ),
+    _fn_tool("run_tests", "Execute the visible checks on both files."),
+    _fn_tool("submit", "Verify the tested revision and close this ticket.", ticket="string"),
+]
 from qwen_local.chat import TextTokenizer, append_turn, chat_ids
 from qwen_local.session import (
     MODEL,
@@ -111,24 +139,17 @@ class TestProtocol(unittest.TestCase):
         cls.srv.server_close()
         cls.api.close()
 
-    def test_chat(self):
+    def test_chat_completions_removed(self):
         api = self.api
         self.assertEqual(api.models.list().data[0].id, MODEL)
-        m = [dict(role="user", content="hello")]
-        result = api.chat.completions.create(model=MODEL, messages=m)
-        self.assertEqual(result.choices[0].message.content, "café 🧪 résumé")
-        self.assertEqual(result.usage.prompt_tokens_details.cached_tokens, 198)
-        self.assertEqual(result.usage.completion_tokens_details.reasoning_tokens, 10)
-        events = list(
-            api.chat.completions.create(
-                model=MODEL, messages=m, stream=True, stream_options=dict(include_usage=True)
-            )
+        self.assertEqual(
+            self.http.post(self.url + "/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}).status_code,
+            404,
         )
         self.assertEqual(
-            "".join(e.choices[0].delta.content or "" for e in events if e.choices), "café 🧪 résumé"
+            self.http.post(self.url[:-3] + "/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}).status_code,
+            404,
         )
-        self.assertEqual(events[-1].usage.total_tokens, 221)
-        self.assertEqual(events[-2].choices[0].finish_reason, "stop")
 
     def test_response(self):
         result = self.api.responses.create(model=MODEL, input="hello")
@@ -156,11 +177,11 @@ class TestProtocol(unittest.TestCase):
     def test_keepalive(self):
         with patch("serve.KEEPALIVE", 0.03):
             response = self.http.post(
-                self.url + "/chat/completions",
-                json={"messages": [dict(role="user", content="slow")], "stream": True},
+                self.url + "/responses",
+                json={"input": "slow", "stream": True},
             )
         self.assertIn(": processing\n\n", response.text)
-        self.assertTrue(response.text.endswith("data: [DONE]\n\n"))
+        self.assertIn("event: response.completed\n", response.text)
 
     def test_fixed_capacity_and_no_reload(self):
         with patch("qwen_local.session.TextTokenizer", return_value=self.tok):
@@ -168,7 +189,9 @@ class TestProtocol(unittest.TestCase):
         req = dict(messages=[dict(role="user", content="new request")], max_tokens=worker.capacity)
         self.assertEqual(worker.slots, 1)
         self.assertEqual(worker.threads, 24)
-        self.assertEqual(worker.status()["effort"], "xhigh")
+        self.assertIsNone(worker.status()["effort"])
+        self.assertIsNone(worker.status()["default_reasoning_effort"])
+        self.assertEqual(worker.status()["ple"], "q8_0")
         prompt = worker.count_input(req)
         self.assertGreater(prompt, 0)
 
@@ -237,15 +260,10 @@ class TestProtocol(unittest.TestCase):
         self.assertIsNone(hist.prepare("", "high", [], branch)[1])
 
     def test_functions(self):
-        m = [dict(role="user", content="tool")]
-        args = dict(model=MODEL, messages=m, tools=TOOLS)
-        r = self.api.chat.completions.create(**args)
-        self.assertEqual(r.choices[0].finish_reason, "tool_calls")
-        self.assertEqual(
-            json.loads(r.choices[0].message.tool_calls[0].function.arguments), {"path": "stock.py"}
-        )
-        stream = list(self.api.chat.completions.create(**args, stream=True))
-        self.assertEqual(stream[-2].choices[0].delta.tool_calls[0].function.name, "read_file")
+        sync = self.api.responses.create(model=MODEL, input="tool", tools=TOOLS)
+        self.assertEqual(sync.output[0].type, "function_call")
+        self.assertEqual(sync.output[0].name, "read_file")
+        self.assertEqual(json.loads(sync.output[0].arguments), {"path": "stock.py"})
         events = list(self.api.responses.create(model=MODEL, input="tool", stream=True))
         self.assertEqual(events[-1].response.output[0].name, "read_file")
         r = self.api.responses.create(
@@ -256,30 +274,35 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(r.output_text, "café 🧪 résumé")
 
     def test_stream_rejected_before_start(self):
-        res = self.http.post(self.url + "/chat/completions", json={"stream": True, "messages": []})
+        res = self.http.post(self.url + "/responses", json={"stream": True, "input": []})
         self.assertEqual(res.status_code, 400)
         self.assertEqual(res.json()["error"]["message"], "no messages")
         self.assertEqual(self.http.post(self.url[:-3] + "/warm").status_code, 403)
         with self.srv.gate:
             for length in (1, 65535, 1048576, 1):
                 busy = self.http.post(
-                    self.url + "/chat/completions", json={"stream": True, "x": "x" * length}
+                    self.url + "/responses", json={"stream": True, "x": "x" * length}
                 )
                 self.assertEqual(busy.status_code, 503)
                 self.assertEqual(busy.headers["Retry-After"], "1")
 
     def test_errors(self):
         with self.assertRaises(BadRequestError):
-            self.api.chat.completions.create(model=MODEL, messages=[])
-        self.assertEqual(
-            self.http.get(self.url + "/health", headers={"Origin": "https://example.org"}).status_code, 403
-        )
-        self.assertEqual(
-            self.http.get(self.url + "/health", headers={"Host": "example.org"}).status_code, 403
-        )
+            self.api.responses.create(model=MODEL, input=[])
+        cors_res = self.http.get(self.url[:-3] + "/health", headers={"Origin": "https://example.org"})
+        self.assertEqual(cors_res.status_code, 200)
+        self.assertEqual(cors_res.headers.get("Access-Control-Allow-Origin"), "*")
+        old_hosts = self.srv.allowed_hosts
+        self.srv.allowed_hosts = {"127.0.0.1"}
+        try:
+            self.assertEqual(
+                self.http.get(self.url[:-3] + "/health", headers={"Host": "example.org"}).status_code, 403
+            )
+        finally:
+            self.srv.allowed_hosts = old_hosts
         self.assertEqual(self.http.post(self.url[:-3] + "/shutdown").status_code, 403)
         with self.srv.gate:
-            self.assertEqual(self.http.post(self.url + "/chat/completions", json={"x": "y"}).status_code, 503)
+            self.assertEqual(self.http.post(self.url + "/responses", json={"x": "y"}).status_code, 503)
 
     def test_history(self):
         tok = self.tok

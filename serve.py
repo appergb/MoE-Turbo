@@ -1,34 +1,37 @@
-"""Single-GPU multimodal service with local management and an authenticated subnet listener."""
+"""Production OpenAI Responses API inference server for Qwen4-35B-A3B."""
 
 import argparse
+import hashlib
 import hmac
-import ipaddress
 import json
 import os
+import secrets
 import select
 import socket
 import ssl
-import subprocess
 import threading
 import time
 import traceback
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs
 
-from qwen_local import lan
-from qwen_local.api_protocol import Chat, Responses, to_chat, video_request
+from qwen_local.api_protocol import Responses, to_chat, uid, video_request
+from qwen_local.conversations import ConversationStore
 from qwen_local.dispatch import Cancelled, Dispatch, EngineError
 from qwen_local.inputs import CAPABILITIES, Inputs, Uploads, multipart
 from qwen_local.lowbit_engine import (
+    CONTEXT_CONFIG_FILE,
     EDITION,
     MAX_CONTEXT,
-    PACKAGE_PLE,
     QUANTIZATION,
+    SERVING_PLE,
+    resolve_context,
     setup_production,
     verify_package,
 )
-from qwen_local.response_store import Record, ResponseStore
+from qwen_local.response_store import Record, ResponseStore, inputs as normalize_record_inputs
 from qwen_local.session import (
     DEFAULT_EFFORT,
     DEFAULT_MAX_OUTPUT_TOKENS,
@@ -39,135 +42,114 @@ from qwen_local.session import (
     json_text,
 )
 
-VERSION = "qwen4-local/1"
-MAX_BODY = 32 << 20
+VERSION = "qwen4-api/2"
+MAX_BODY = 128 << 20
 KEEPALIVE = 8.0
+REQ_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 
 
-class LanListener(ThreadingHTTPServer):
-    """Accept a single RFC1918 address. Both listeners share a resident engine."""
-
-    request_queue_size = 128
-    daemon_threads = True
-    allow_reuse_address = False
-    remote = True
-
-    def __init__(self, owner, address, prefix, key, *, tls=None):
-        if not key or len(key) < 32:
-            raise ValueError("LAN access requires a key")
-        self.network = lan.subnet(address, prefix)
-        self.key = key
-        self.revoked = threading.Event()
-        self.gate = owner.gate
-        self.warm_lock = owner.warm_lock
-        self.dispatch = owner.dispatch
-        self.shutdown_event = owner.shutdown_event
-        self.worker = owner.worker
-        self.saved = owner.saved
-        self.uploads = owner.uploads
-        self.tls = tls
-        self.admin = None
-        self.slots = threading.BoundedSemaphore(64)
-        super().__init__((address, owner.server_port), Handler)
-        self.allowed_hosts = {f"{address}:{self.server_port}"}
-        self.url = ("https://" if tls else "http://") + address + f":{self.server_port}/v1"
-        self.thread = threading.Thread(target=self.serve_forever, name="lan-api", daemon=True)
-
-    def verify_request(self, request, client_address):
-        return ipaddress.ip_address(client_address[0]) in self.network
-
-    def process_request(self, request, client_address):
-        # Bound pending LAN clients independently of the local control socket.
-        while not self.slots.acquire(timeout=0.25):
-            if self.revoked.is_set():
-                self.shutdown_request(request)
-                return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            self.slots.release()
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            if self.tls:
-                request.settimeout(10)
-                try:
-                    request = self.tls.wrap_socket(request, server_side=True)
-                except OSError:
-                    request.close()
-                    return
-            super().process_request_thread(request, client_address)
-        finally:
-            self.slots.release()
-
-    def close_listener(self):
-        self.revoked.set()
-        self.shutdown()
-        self.thread.join()
-        self.server_close()
+def load_api_key_digests(*, keys_env: str = "", single_env: str = "", keys_file: Path | None = None) -> list[bytes]:
+    raw_keys: list[str] = []
+    for token in keys_env.replace(",", " ").split():
+        if token.strip():
+            raw_keys.append(token.strip())
+    if single_env.strip():
+        raw_keys.append(single_env.strip())
+    if keys_file and keys_file.is_file():
+        for line in keys_file.read_text(encoding="utf-8-sig").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if clean:
+                raw_keys.append(clean)
+    seen: set[bytes] = set()
+    digests: list[bytes] = []
+    for k in raw_keys:
+        d = hashlib.sha256(k.encode("utf-8")).digest()
+        if d not in seen:
+            seen.add(d)
+            digests.append(d)
+    return digests
 
 
 class Service(ThreadingHTTPServer):
-    remote = False
     allow_reuse_address = False
-    request_queue_size = 128
+    request_queue_size = 256
     daemon_threads = True
 
-    def __init__(self, port, worker, *, idle=0, admin=None):
-        super().__init__(("127.0.0.1", port), Handler)
+    def __init__(
+        self,
+        host_or_port: str | int,
+        port_or_worker=None,
+        worker=None,
+        *,
+        api_key_digests: list[bytes] | None = None,
+        allow_anonymous: bool = False,
+        allowed_hosts: set[str] | None = None,
+        cors_origins: str = "*",
+        max_queue: int = 64,
+        idle: int = 0,
+        admin: str | None = None,
+    ):
+        if isinstance(host_or_port, int) and worker is None:
+            # Backward-compatible 2-arg test constructor: Service(port, worker, ...)
+            host = "127.0.0.1"
+            port = host_or_port
+            worker = port_or_worker
+            if not api_key_digests:
+                allow_anonymous = True
+        else:
+            host = str(host_or_port)
+            port = int(port_or_worker)
+        if not api_key_digests and not allow_anonymous:
+            raise ValueError(
+                "Production API requires at least one API key (set QWEN_API_KEYS, QWEN_API_KEY, "
+                "or --api-keys-file), or pass --allow-anonymous for trusted internal networks."
+            )
+        super().__init__((host, port), Handler)
         self.worker = worker
-        self.lan = None
-        self.lan_error = None
         self.idle = idle
         self.gate = threading.Lock()
-        self.dispatch = Dispatch(self.gate, getattr(worker, "slots", 4))
+        self.dispatch = Dispatch(self.gate, getattr(worker, "slots", 1))
+        self.max_queue = max(1, max_queue)
+        self.queue_sem = threading.BoundedSemaphore(self.dispatch.slots + self.max_queue)
         self.shutdown_event = threading.Event()
         self.saved = ResponseStore()
+        self.conversations = ConversationStore()
         self.uploads = Uploads()
         self.warm_lock = threading.Lock()
-        self.next_recovery = 0
+        self.next_recovery = 0.0
         self.recovery_attempts = 0
         self.recovered_successes = 0
         self.admin = admin
-        self.key = os.getenv("QWEN_LOCAL_KEY")
-        self.allowed_hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
+        self.key_digests = list(api_key_digests or ())
+        self.allow_anonymous = allow_anonymous
+        self.allowed_hosts = {h.lower() for h in allowed_hosts} if allowed_hosts else None
+        self.cors_origins = cors_origins.strip()
 
-    def configure_lan(self):
-        if self.lan:
-            self.lan.close_listener()
-            self.lan = None
-            self.uploads.prune(lan=True)
-            self.saved.prune(revoke_lan=True)
-            if hasattr(self.worker, "history"):
-                self.worker.history.clear()
-        self.lan_error = None
-        try:
-            options = lan.settings()
-            if options:
-                nic, key = options
-                tls = None if nic.get("transport") == "http" else lan.tls_context(nic["address"])
-                self.lan = LanListener(self, nic["address"], nic["prefix"], key, tls=tls)
-                self.lan.thread.start()
-                print("LAN listening", self.lan.url, self.lan.network, flush=True)
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.TimeoutExpired) as exc:
-            self.lan_error = type(exc).__name__
-            print("LAN unavailable", self.lan_error, flush=True)
-        return self.lan_status()
-
-    def lan_status(self):
-        listener = self.lan
-        return dict(
-            url=listener.url if listener else None,
-            subnet=str(listener.network) if listener else None,
-            error=self.lan_error,
-        )
+    def authenticate(self, auth_headers: list[str]) -> str | None:
+        if not self.key_digests:
+            if not auth_headers:
+                return "anon"
+            if len(auth_headers) == 1 and auth_headers[0].startswith("Bearer "):
+                tok = auth_headers[0][7:].strip()
+                if tok:
+                    return hashlib.sha256(tok.encode("utf-8")).hexdigest()[:24]
+            return "anon"
+        if len(auth_headers) != 1 or not auth_headers[0].startswith("Bearer "):
+            return None
+        candidate = auth_headers[0][7:].strip()
+        if not candidate:
+            return None
+        cand_digest = hashlib.sha256(candidate.encode("utf-8")).digest()
+        matched = False
+        for expected in self.key_digests:
+            if hmac.compare_digest(cand_digest, expected):
+                matched = True
+        return cand_digest.hex()[:24] if matched else None
 
     def service_actions(self):
         self.uploads.prune()
         self.saved.prune()
-        # Reset the circuit only on sustained useful work, never on load
-        # alone. A broken binary cannot enter a restart loop.
+        self.conversations.prune()
         if self.recovery_attempts:
             successes = self.worker.status().get("counters", {}).get("success", 0)
             if successes >= self.recovered_successes + 5:
@@ -210,8 +192,6 @@ class Service(ThreadingHTTPServer):
 
     def server_close(self):
         super().server_close()
-        if getattr(self, "lan", None):
-            self.lan.close_listener()
         if not hasattr(self, "gate"):
             return
         with self.gate:
@@ -228,59 +208,156 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
-    def setup(self):
-        if self.server.remote:
-            self.timeout = 15
-        super().setup()
+    def _canonical_route(self) -> str:
+        raw = self.path.partition("?")[0].rstrip("/") or "/"
+        if raw.startswith("/openai/v1/"):
+            return "/v1/" + raw.removeprefix("/openai/v1/")
+        if raw.startswith("/v1/openai/"):
+            return "/v1/" + raw.removeprefix("/v1/openai/")
+        return raw
 
-    def common(self):
+    def _resolve_request_id(self) -> str:
+        incoming = (self.headers.get("X-Request-Id") or "").strip()
+        if 1 <= len(incoming) <= 64 and all(ch in REQ_ID_CHARS for ch in incoming):
+            return incoming
+        return "req_" + secrets.token_hex(12)
+
+    def _write_cors_headers(self):
+        origins = self.server.cors_origins
+        if not origins:
+            return
+        origin = self.headers.get("Origin")
+        if origins == "*":
+            self.send_header("Access-Control-Allow-Origin", "*")
+        elif origin and origin in {o.strip() for o in origins.split(",") if o.strip()}:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, X-Request-Id, X-Session-ID",
+        )
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
+
+    def do_OPTIONS(self):
+        self.request_id = self._resolve_request_id()
+        self.close_connection = True
+        self.send_response(204)
+        self.send_header("X-Request-Id", self.request_id)
+        self._write_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def common(self, *, public_probe: bool = False):
         self.arrived = time.monotonic()
+        self.request_id = self._resolve_request_id()
         self.job = None
         self.channel = self.record = None
+        self.conversation_obj = None
         self.background = False
-        self.next_check = 0
+        self.next_check = 0.0
         self.streaming = False
         self.writer_lock = threading.Lock()
         self.disconnected = False
         self.close_connection = True
+
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) != 1 or hosts[0].lower() not in self.server.allowed_hosts or "Origin" in self.headers:
-            self.failure(403, "Invalid host or origin")
-            return False
-        auth = self.headers.get_all("Authorization", [])
-        if self.server.key and (
-            len(auth) != 1
-            or not hmac.compare_digest(auth[0].encode(), ("Bearer " + self.server.key).encode())
+        if len(hosts) != 1 or (
+            self.server.allowed_hosts is not None and hosts[0].lower() not in self.server.allowed_hosts
         ):
-            self.failure(401, "Invalid API key")
+            self.failure(403, "Invalid Host header", error_type="permission_error", error_code="invalid_host")
             return False
-        if self.server.remote:
-            self.connection.settimeout(90)
-        self.route = self.path.partition("?")[0].rstrip("/")
-        self.scope = ("lan", self.client_address[0]) if self.server.remote else ("local", "")
-        if self.server.remote and self.route in ("/shutdown", "/warm", "/lan/reload"):
-            self.failure(403, "Local management only")
+
+        self.route = self._canonical_route()
+        if public_probe:
+            self.scope = ("probe", "")
+            self.session = ""
+            return True
+
+        if self.route in ("/shutdown", "/warm"):
+            if self.client_address[0] != "127.0.0.1":
+                self.failure(403, "Local management only", error_type="permission_error")
+                return False
+            self.scope = ("admin", "local")
+            self.session = ""
+            return True
+
+        tenant = self.server.authenticate(self.headers.get_all("Authorization", []))
+        if tenant is None:
+            self.failure(
+                401,
+                "Incorrect or missing API key provided. Pass Authorization: Bearer <API_KEY>.",
+                error_type="authentication_error",
+                error_code="invalid_api_key",
+            )
             return False
+
+        self.scope = ("tenant", tenant)
         self.session = self.headers.get("X-Session-ID", "") or self.headers.get("Session_id", "")
         return True
 
+    def _read_json_body(self, *, allow_empty: bool = False) -> dict:
+        if len(self.headers.get_all("Content-Length", [])) != 1:
+            if allow_empty and "Content-Length" not in self.headers:
+                return {}
+            raise ValueError("Expected one Content-Length")
+        n = int(self.headers.get("Content-Length", 0))
+        if n == 0 and allow_empty:
+            return {}
+        if n < 2 or n > MAX_BODY or self.headers.get("Transfer-Encoding"):
+            raise OverflowError("Invalid request length")
+        deadline = time.monotonic() + 45
+        data = bytearray()
+        while len(data) < n:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Request body timed out")
+            self.connection.settimeout(remaining)
+            chunk = self.rfile.read1(min(n - len(data), 65536))
+            if not chunk:
+                raise ValueError("Incomplete body")
+            data.extend(chunk)
+        self.connection.settimeout(90)
+        parsed = json.loads(data)
+        if not isinstance(parsed, dict):
+            raise ValueError("Expected a JSON object")
+        return parsed
+
     def response(self, code, body):
-        buf = json_text(body).encode()
+        buf = json_text(body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(buf)))
+        self.send_header("X-Request-Id", getattr(self, "request_id", "req_unknown"))
+        self._write_cors_headers()
+        if code == 401:
+            self.send_header("WWW-Authenticate", "Bearer")
         if code in (429, 503):
             self.send_header("Retry-After", "1")
+        self.send_header("Content-Length", str(len(buf)))
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(buf)
 
-    def failure(self, code, message, *, param=None, error_code=None):
+    def failure(self, code, message, *, param=None, error_code=None, error_type=None):
+        if error_type is None:
+            if code == 401:
+                error_type = "authentication_error"
+            elif code == 403:
+                error_type = "permission_error"
+            elif code == 404:
+                error_type = "not_found_error"
+            elif code == 429:
+                error_type = "rate_limit_error"
+            elif code < 500:
+                error_type = "invalid_request_error"
+            else:
+                error_type = "server_error"
         body = {
             "error": {
                 "message": message,
-                "type": "invalid_request_error" if code < 500 else "server_error",
+                "type": error_type,
                 "param": param,
                 "code": error_code or str(code),
             }
@@ -289,7 +366,9 @@ class Handler(BaseHTTPRequestHandler):
             self.channel.event(
                 "response.failed",
                 response=dict(
-                    self.channel.base, status="failed", error=dict(code="server_error", message=message)
+                    self.channel.base,
+                    status="failed",
+                    error=dict(code=error_code or error_type, message=message),
                 ),
             )
         elif self.streaming:
@@ -299,10 +378,68 @@ class Handler(BaseHTTPRequestHandler):
             self.response(code, body)
 
     def do_GET(self):
+        route_preview = self._canonical_route()
+        if route_preview in ("/health", "/v1/ready"):
+            if not self.common(public_probe=True):
+                return
+            status = self.server.worker.status()
+            if route_preview == "/v1/ready":
+                ready = (
+                    status.get("loaded")
+                    and status.get("state") in ("ready", "generating")
+                    and not self.server.shutdown_event.is_set()
+                )
+                self.response(200 if ready else 503, dict(ready=bool(ready), state=status.get("state")))
+            else:
+                is_loopback_ops = self.client_address[0] == "127.0.0.1" and (
+                    not self.server.key_digests
+                    or (
+                        self.server.admin
+                        and hmac.compare_digest(
+                            self.headers.get("X-Local-Admin", "").encode(), self.server.admin.encode()
+                        )
+                    )
+                )
+                if is_loopback_ops:
+                    self.response(
+                        200,
+                        dict(
+                            status,
+                            version=VERSION,
+                            pid=os.getpid(),
+                            idle_seconds=self.server.idle,
+                            inference=self.server.dispatch.status(),
+                        ),
+                    )
+                else:
+                    self.response(
+                        200,
+                        dict(
+                            status="ok" if status.get("state") != "failed" else "degraded",
+                            model=MODEL,
+                            ready=bool(status.get("loaded") and status.get("state") in ("ready", "generating")),
+                        ),
+                    )
+            return
+
         if not self.common():
             return
         if self.route.startswith("/v1/responses/"):
             self.resource("get")
+        elif self.route.startswith("/v1/conversations/"):
+            self.conversation_resource("get")
+        elif self.route in ("/v1/health", "/v1/metrics"):
+            status = self.server.worker.status()
+            public_status = {k: v for k, v in status.items() if k not in ("worker_pid",)}
+            self.response(
+                200,
+                dict(
+                    public_status,
+                    version=VERSION,
+                    max_queue=self.server.max_queue,
+                    inference=self.server.dispatch.status(),
+                ),
+            )
         elif self.route == "/v1/capabilities":
             slots = self.server.dispatch.slots
             self.response(
@@ -310,44 +447,21 @@ class Handler(BaseHTTPRequestHandler):
                 dict(
                     model=MODEL,
                     max_parallel_generations=slots,
+                    max_queue=self.server.max_queue,
                     edition=EDITION,
                     quantization=QUANTIZATION,
                     inference_request_slots=slots,
                     max_context=getattr(self.server.worker, "capacity", MAX_CONTEXT),
                     default_reasoning_effort=DEFAULT_EFFORT,
                     default_max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                    background=True,
+                    conversations=True,
+                    compaction=True,
+                    encrypted_reasoning=False,
                     **CAPABILITIES,
                 ),
             )
-        elif self.route == "/v1/ready":
-            status = self.server.worker.status()
-            ready = (
-                status.get("loaded")
-                and status.get("state") in ("ready", "generating")
-                and not self.server.shutdown_event.is_set()
-            )
-            self.response(200 if ready else 503, dict(ready=bool(ready), state=status.get("state")))
         elif self.route.startswith("/v1/files/"):
             self.file_metadata()
-        elif self.route in ("/health", "/v1/health"):
-            status = self.server.worker.status()
-            if self.server.remote:
-                self.response(
-                    200, {k: status[k] for k in ("model", "loaded", "state", "max_context") if k in status}
-                )
-            else:
-                self.response(
-                    200,
-                    dict(
-                        status,
-                        version=VERSION,
-                        pid=os.getpid(),
-                        lan=self.server.lan_status(),
-                        idle_seconds=self.server.idle,
-                        inference=self.server.dispatch.status(),
-                    ),
-                )
         elif self.route in ("/v1/models", "/models"):
             self.response(
                 200,
@@ -358,19 +472,34 @@ class Handler(BaseHTTPRequestHandler):
                             id=MODEL,
                             object="model",
                             created=0,
-                            owned_by="local",
+                            owned_by="qwen4",
                             context_window=getattr(self.server.worker, "capacity", MAX_CONTEXT),
                             edition=EDITION,
                             quantization=QUANTIZATION,
-                            ple=PACKAGE_PLE,
+                            ple=SERVING_PLE,
                             default_reasoning_effort=DEFAULT_EFFORT,
                             default_max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
                         )
                     ],
                 ),
             )
+        elif self.route.startswith("/v1/models/"):
+            mid = self.route.removeprefix("/v1/models/")
+            if mid.lower() in (MODEL.lower(), "qwen4-local"):
+                self.response(
+                    200,
+                    dict(
+                        id=MODEL,
+                        object="model",
+                        created=0,
+                        owned_by="qwen4",
+                        context_window=getattr(self.server.worker, "capacity", MAX_CONTEXT),
+                    ),
+                )
+            else:
+                self.failure(404, f"Model '{mid}' not found")
         else:
-            self.failure(404, "Unknown route")
+            self.failure(404, "Unknown route", error_code="unknown_url")
 
     def file_metadata(self, delete=False):
         key = self.route.removeprefix("/v1/files/")
@@ -384,19 +513,106 @@ class Handler(BaseHTTPRequestHandler):
         if self.common():
             if self.route.startswith("/v1/responses/"):
                 self.resource("delete")
+            elif self.route.startswith("/v1/conversations/"):
+                self.conversation_resource("delete")
             elif self.route.startswith("/v1/files/"):
                 self.file_metadata(delete=True)
             else:
-                self.failure(404, "Unknown route")
+                self.failure(404, "Unknown route", error_code="unknown_url")
+
+    def conversation_resource(self, method: str):
+        try:
+            rest = self.route.removeprefix("/v1/conversations")
+            query = self.path.partition("?")[2]
+            if method == "post" and rest == "":
+                body = self._read_json_body(allow_empty=True)
+                self.response(200, self.server.conversations.create(self.scope, body))
+                return
+            parts = [p for p in rest.split("/") if p]
+            if len(parts) == 1:
+                cid = parts[0]
+                if method == "get":
+                    self.response(200, self.server.conversations.lookup(self.scope, cid).to_dict())
+                elif method == "post":
+                    body = self._read_json_body()
+                    self.response(200, self.server.conversations.update(self.scope, cid, body))
+                elif method == "delete":
+                    self.response(200, self.server.conversations.delete(self.scope, cid))
+                else:
+                    self.failure(404, "Unknown route")
+            elif len(parts) == 2 and parts[1] == "items":
+                cid = parts[0]
+                if method == "get":
+                    self.response(200, self.server.conversations.list_items(self.scope, cid, query))
+                elif method == "post":
+                    body = self._read_json_body()
+                    self.response(200, self.server.conversations.add_items(self.scope, cid, body))
+                else:
+                    self.failure(404, "Unknown route")
+            elif len(parts) == 3 and parts[1] == "items":
+                cid, item_id = parts[0], parts[2]
+                if method == "get":
+                    self.response(200, self.server.conversations.get_item(self.scope, cid, item_id))
+                elif method == "delete":
+                    self.response(200, self.server.conversations.delete_item(self.scope, cid, item_id))
+                else:
+                    self.failure(404, "Unknown route")
+            else:
+                self.failure(404, "Unknown conversation route")
+        except OverflowError:
+            self.failure(413, "Invalid request length")
+        except TimeoutError:
+            self.failure(408, "Request body timed out")
+        except LookupError as exc:
+            self.failure(404, str(exc))
+        except (ValueError, TypeError) as exc:
+            self.failure(400, str(exc)[:300])
+
+    def compact_response(self, body: dict):
+        """POST /v1/responses/compact: prune settled historical reasoning items while keeping turns & recent chain."""
+        session = self.session or body.get("prompt_cache_key") or ""
+        saved = self.server.saved.previous(body.get("previous_response_id"), self.scope, session)
+        raw_items = []
+        if saved and saved.get("record_ref"):
+            rec_ref = saved["record_ref"]
+            raw_items.extend(rec_ref.inputs)
+            raw_items.extend(rec_ref.result.get("output") or [])
+        inp = body.get("input")
+        if isinstance(inp, str):
+            raw_items.append(dict(id=uid("msg"), type="message", role="user", content=[dict(type="input_text", text=inp)]))
+        elif isinstance(inp, list):
+            raw_items.extend(normalize_record_inputs({"input": inp}))
+        # Drop reasoning traces older than the last assistant turn so active tool loop stays lossless
+        last_reasoning_idx = max(
+            (i for i, it in enumerate(raw_items) if isinstance(it, dict) and it.get("type") == "reasoning"),
+            default=-1,
+        )
+        compacted = [
+            it
+            for i, it in enumerate(raw_items)
+            if not (isinstance(it, dict) and it.get("type") == "reasoning" and i != last_reasoning_idx)
+        ]
+        self.response(
+            200,
+            dict(
+                id=uid("resp"),
+                object="response.compaction",
+                created_at=int(time.time()),
+                model=body.get("model") or MODEL,
+                output=compacted,
+                usage=dict(input_tokens=0, output_tokens=0, total_tokens=0),
+            ),
+        )
 
     def sse(self, data, event=None):
         if not self.streaming:
             self.send_response(200)
-            # Native stdout is drained independently of this socket.
             self.connection.settimeout(10)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Request-Id", getattr(self, "request_id", "req_unknown"))
+            self._write_cors_headers()
             self.send_header("Connection", "close")
             self.end_headers()
             self.streaming = True
@@ -406,7 +622,7 @@ class Handler(BaseHTTPRequestHandler):
         line = data if isinstance(data, str) else json_text(data)
         header = "event: " + event + "\n" if event else ""
         with self.writer_lock:
-            self.wfile.write((header + "data: " + line + "\n\n").encode())
+            self.wfile.write((header + "data: " + line + "\n\n").encode("utf-8"))
             self.last_heartbeat = time.monotonic()
 
     def heartbeat(self):
@@ -421,7 +637,6 @@ class Handler(BaseHTTPRequestHandler):
             self.next_check = now + 0.25
             if select.select([self.connection], [], [], 0)[0]:
                 if isinstance(self.connection, ssl.SSLSocket):
-                    # The request body is complete. Pipelining isn't supported.
                     raise BrokenPipeError
                 if not self.connection.recv(1, socket.MSG_PEEK):
                     raise BrokenPipeError
@@ -455,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.common():
             return
-        if self.route in ("/shutdown", "/warm", "/lan/reload"):
+        if self.route in ("/shutdown", "/warm"):
             if not self.server.admin or not hmac.compare_digest(
                 self.headers.get("X-Local-Admin", "").encode(), self.server.admin.encode()
             ):
@@ -465,9 +680,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.failure(409, "A request is in progress")
                 return
             try:
-                if self.route == "/lan/reload":
-                    self.response(200, self.server.configure_lan())
-                elif self.route == "/warm":
+                if self.route == "/warm":
                     if self.server.shutdown_event.is_set():
                         self.failure(503, "Server is stopping")
                         return
@@ -487,67 +700,90 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 self.server.gate.release()
             return
+
+        if self.route == "/v1/conversations" or self.route.startswith("/v1/conversations/"):
+            self.conversation_resource("post")
+            return
         if self.route.startswith("/v1/responses/") and self.route.endswith("/cancel"):
             self.resource("cancel")
             return
-        responses = self.route in ("/responses", "/v1/responses", "/v1/responses/input_tokens")
+
+        is_compact = self.route == "/v1/responses/compact"
+        responses = self.route in ("/responses", "/v1/responses", "/v1/responses/input_tokens") or is_compact
         upload = self.route == "/v1/files"
-        if not responses and not upload and self.route not in ("/chat/completions", "/v1/chat/completions"):
-            self.failure(404, "Unknown route")
+        if not responses and not upload:
+            self.failure(404, "Unknown route. Use POST /v1/responses.", error_code="unknown_url")
             return
         try:
-            if len(self.headers.get_all("Content-Length", [])) != 1:
-                raise ValueError("Expected one Content-Length")
-            n = int(self.headers.get("Content-Length", 0))
-            if n < 2 or n > MAX_BODY or self.headers.get("Transfer-Encoding"):
-                self.failure(413, "Invalid request length")
-                return
-            dispatch = self.server.dispatch
-            deadline = time.monotonic() + 45
-            data = bytearray()
-            while len(data) < n:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    self.failure(408, "Request body timed out")
-                    return
-                self.connection.settimeout(remaining)
-                chunk = self.rfile.read1(min(n - len(data), 65536))
-                if not chunk:
-                    raise ValueError("Incomplete body")
-                data.extend(chunk)
-            self.connection.settimeout(90)
-            if self.server.remote and self.server.revoked.is_set():
-                self.failure(503, "Listener closed")
-                return
             if upload:
-                with dispatch.upload_slots:
+                if len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError("Expected one Content-Length")
+                n = int(self.headers.get("Content-Length", 0))
+                if n < 2 or n > MAX_BODY or self.headers.get("Transfer-Encoding"):
+                    self.failure(413, "Invalid request length")
+                    return
+                data = bytearray()
+                deadline = time.monotonic() + 45
+                while len(data) < n:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        self.failure(408, "Request body timed out")
+                        return
+                    self.connection.settimeout(rem)
+                    chunk = self.rfile.read1(min(n - len(data), 65536))
+                    if not chunk:
+                        raise ValueError("Incomplete body")
+                    data.extend(chunk)
+                with self.server.dispatch.upload_slots:
                     fields = multipart(self.headers.get("Content-Type", ""), bytes(data))
                     self.response(200, self.server.uploads.add(self.scope, *fields))
                 return
-            body = json.loads(data)
-            del data
-            if not isinstance(body, dict):
-                raise ValueError("Expected a JSON object")
-            if self.server.worker.status().get("state") == "idle":
-                with self.server.warm_lock:
-                    if self.server.worker.status().get("state") == "idle":
-                        self.server.worker.warm()
-            if self.server.worker.status().get("state") in ("warming", "loading"):
-                with self.server.gate:
-                    if not self.server.worker.status().get("loaded"):
-                        raise EngineError("Worker failed to start")
-            self.job = dispatch.reserve()
-            self.job.started = self.arrived
-            self.job.scope = self.scope
-            self.detached = False
+
+            body = self._read_json_body()
+            if is_compact:
+                self.compact_response(body)
+                return
+
+            dispatch = self.server.dispatch
+            if not self.server.queue_sem.acquire(blocking=False):
+                self.failure(
+                    429,
+                    "Server queue is full. Retry after backoff.",
+                    error_type="rate_limit_error",
+                    error_code="rate_limit_exceeded",
+                )
+                return
+            sem_released = False
             try:
-                self.generate(body, responses)
+                if self.server.worker.status().get("state") == "idle":
+                    with self.server.warm_lock:
+                        if self.server.worker.status().get("state") == "idle":
+                            self.server.worker.warm()
+                if self.server.worker.status().get("state") in ("warming", "loading"):
+                    with self.server.gate:
+                        if not self.server.worker.status().get("loaded"):
+                            raise EngineError("Worker failed to start")
+                self.job = dispatch.reserve()
+                self.job.started = self.arrived
+                self.job.scope = self.scope
+                self.detached = False
+                try:
+                    self.generate(body)
+                    if self.detached:
+                        sem_released = True
+                finally:
+                    if not self.detached:
+                        dispatch.release(self.job)
             finally:
-                if not self.detached:
-                    dispatch.release(self.job)
+                if not sem_released:
+                    self.server.queue_sem.release()
+        except OverflowError:
+            self.failure(413, "Invalid request length")
         except (ConnectionError, TimeoutError):
             if self.job and not self.background:
                 self.record_interrupted("disconnected")
+            elif not self.job:
+                self.failure(408, "Request body timed out")
         except (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError) as exc:
             self.failure(400, str(exc)[:300])
         except LookupError as exc:
@@ -557,7 +793,7 @@ class Handler(BaseHTTPRequestHandler):
             self.failure(503, "Engine unavailable")
         except Exception:
             traceback.print_exc()
-            self.failure(500, "Local inference failed. See runtime/server.log.")
+            self.failure(500, "Inference service internal error.")
 
     def resource(self, action):
         try:
@@ -589,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.response(200, rec.result)
             else:
-                self.failure(404, "Unknown route")
+                self.failure(404, "Unknown route", error_code="unknown_url")
         except LookupError as exc:
             self.failure(404, str(exc))
         except ValueError as exc:
@@ -615,6 +851,8 @@ class Handler(BaseHTTPRequestHandler):
         token = self.job.first_token
         summary.update(
             request=self.job.number,
+            request_id=self.request_id,
+            tenant=self.scope[1][:8] if len(self.scope) > 1 and self.scope[1] else "local",
             at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             first_token_s=round(token, 3) if token is not None else None,
             first_reasoning_s=round(self.job.first_reasoning, 3)
@@ -625,8 +863,8 @@ class Handler(BaseHTTPRequestHandler):
         self.server.dispatch.record(summary)
         print("request", summary, flush=True)
 
-    def generate(self, body, responses):
-        if self.server.shutdown_event.is_set() or (self.server.remote and self.server.revoked.is_set()):
+    def generate(self, body):
+        if self.server.shutdown_event.is_set():
             self.failure(503, "Server is stopping")
             return
         session = self.session or body.get("prompt_cache_key") or ""
@@ -634,49 +872,89 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("Invalid session identifier")
         stream = body.get("stream", False)
         media = Inputs(self.server.uploads, self.scope, defer_projection=True)
-        pending = None
         if type(stream) is not bool:
             raise ValueError("stream must be boolean")
         self.background = body.get("background", False)
-        if type(self.background) is not bool or (
-            self.background and (not responses or not body.get("store", True))
-        ):
+        if type(self.background) is not bool or (self.background and not body.get("store", True)):
             raise ValueError("Background execution requires Responses and store=true")
-        saved = None
-        if responses:
-            saved = self.server.saved.previous(body.get("previous_response_id"), self.scope, session)
-            if saved and not session:
-                session = saved["session"]
-            pending = video_request(body, saved)
-            req, visible = to_chat(body, saved, media.parts)
-            media.resolve(prior_messages=saved["messages"] if saved else None)
-            if self.route == "/v1/responses/input_tokens":
-                key = session or (saved["auto_session"] if saved else "")
-                if key and self.server.remote:
-                    key = (*self.scope, key)
-                size = self.server.worker.count_input(req, key)
-                self.response(200, dict(object="response.input_tokens", input_tokens=size))
-                return
-            channel = Responses(body, self.sse if stream else None)
-            auto_session = session or (saved["auto_session"] if saved else channel.base["id"])
-            self.job.response_id = channel.base["id"]
-            self.record = Record(self.job, channel, body, session, auto_session)
-            if self.background and stream:
-                channel.send = self.record.emit
-            self.record.messages = visible
-            channel.before_terminal = lambda result: self.record.complete(
-                result, self.record.messages, pending
-            )
-            session = auto_session
+
+        conv_param = body.get("conversation")
+        conv_id = None
+        if conv_param is not None:
+            if body.get("previous_response_id"):
+                raise ValueError("Pass either 'previous_response_id' or 'conversation', not both.")
+            conv_id = conv_param.get("id") if isinstance(conv_param, dict) else conv_param
+            if not isinstance(conv_id, str) or not conv_id:
+                raise ValueError("Invalid conversation identifier")
+            self.conversation_obj = self.server.conversations.lookup(self.scope, conv_id)
+
+        rec_prev = None
+        if self.conversation_obj is not None:
+            conv = self.conversation_obj
+            with self.server.conversations.lock:
+                # Seed messages from any pre-populated conversation items if messages is still empty
+                if conv.items and not conv.messages:
+                    _, seeded_msgs = to_chat({"input": conv.items}, None, media.parts, scope=self.scope)
+                    conv.messages = seeded_msgs
+                saved = dict(
+                    id=conv.id,
+                    messages=list(conv.messages),
+                    video=None,
+                    auto_session=conv.auto_session,
+                    session=session,
+                    is_conversation=True,
+                )
         else:
-            req = body
-            for m in req.get("messages", []):
-                if m.get("role") in ("user", "tool"):
-                    m["content"] = media.parts(m.get("content"))
-            media.resolve()
-            channel = Chat(body, self.sse if stream else None)
-        if self.server.remote and session:
-            session = (*self.scope, session)
+            if body.get("previous_response_id"):
+                rec_prev = self.server.saved.lookup(body["previous_response_id"], self.scope, session)
+            saved = self.server.saved.previous(body.get("previous_response_id"), self.scope, session)
+            if saved is not None and rec_prev is not None:
+                saved["record_ref"] = rec_prev
+
+        if saved and not session:
+            session = saved["session"]
+
+        def _lookup_item(ref_id: str) -> dict:
+            if self.conversation_obj is not None:
+                return self.server.conversations.get_item(self.scope, self.conversation_obj.id, ref_id)
+            if rec_prev is not None:
+                for it in [*rec_prev.inputs, *(rec_prev.result.get("output") or [])]:
+                    if isinstance(it, dict) and it.get("id") == ref_id:
+                        return it
+            raise LookupError(f"Referenced item '{ref_id}' not found")
+
+        pending = video_request(body, saved)
+        req, visible = to_chat(body, saved, media.parts, scope=self.scope, item_lookup=_lookup_item)
+        prior_count = len(saved["messages"]) if saved else 0
+        media.resolve(prior_messages=visible[:prior_count] if prior_count else None)
+        if self.route == "/v1/responses/input_tokens":
+            key = session or (saved["auto_session"] if saved else "")
+            scoped_key = (*self.scope, key) if key else ""
+            size = self.server.worker.count_input(req, scoped_key)
+            self.response(200, dict(object="response.input_tokens", input_tokens=size))
+            return
+
+        channel = Responses(body, self.sse if stream else None, scope=self.scope, conv_id=conv_id)
+        auto_session = session or (saved["auto_session"] if saved else channel.base["id"])
+        self.job.response_id = channel.base["id"]
+        self.record = Record(self.job, channel, body, session, auto_session)
+        if self.background and stream:
+            channel.send = self.record.emit
+            channel.emit_queued()
+        self.record.messages = visible
+
+        def _on_terminal(result):
+            self.record.complete(result, self.record.messages, pending)
+            if self.conversation_obj is not None and result.get("status") in ("completed", "incomplete"):
+                with self.server.conversations.lock:
+                    self.conversation_obj.messages = list(self.record.messages)
+                    if body.get("input") is not None:
+                        self.conversation_obj.append_public_items(normalize_record_inputs(body))
+                    if result.get("output"):
+                        self.conversation_obj.items.extend(result["output"])
+
+        channel.before_terminal = _on_terminal
+        scoped_session = (*self.scope, auto_session) if auto_session else ""
         self.channel = channel
         if pending:
             if body.get("model", MODEL).lower() not in (
@@ -699,7 +977,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.saved.add(self.record)
         if self.background:
             thread = threading.Thread(
-                target=self.run_generation, args=(body, req, session, channel, media), daemon=True
+                target=self.run_generation, args=(body, req, scoped_session, channel, media), daemon=True
             )
             initial = self.record.result
             self.detached = True
@@ -714,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.response(200, initial)
         else:
-            self.run_generation(body, req, session, channel, media)
+            self.run_generation(body, req, scoped_session, channel, media)
 
     def run_generation(self, body, req, session, channel, media):
         try:
@@ -724,9 +1002,6 @@ class Handler(BaseHTTPRequestHandler):
             result = dict(channel.base, status="cancelled")
             if self.record:
                 self.record.complete(result)
-                # The SDK has a cancelled Response status but no typed
-                # response.cancelled SSE event. Finish the partial stream
-                # without misreporting a length limit or a server failure.
                 channel.event("response.incomplete", response=result)
             if not self.streaming and not self.background:
                 self.response(200, result)
@@ -743,16 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(exc, BudgetError):
                 code, message = 400, str(exc)
                 self.job.prompt = exc.input_tokens
-                if exc.code == "context_length_exceeded":
-                    param = "input" if self.record else "messages"
-                elif self.record:
-                    param = "max_output_tokens"
-                else:
-                    param = (
-                        "max_completion_tokens"
-                        if req.get("max_completion_tokens") is not None
-                        else "max_tokens"
-                    )
+                param = "input" if exc.code == "context_length_exceeded" else "max_output_tokens"
                 details = dict(param=param, error_code=exc.code)
             elif isinstance(exc, ModelOutputError):
                 code, message = 502, "Model output failed validation"
@@ -763,7 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
             elif isinstance(exc, (ValueError, TypeError, KeyError, IndexError, AttributeError)):
                 code, message = 400, str(exc)[:300]
             else:
-                code, message = 500, "Local inference failed. See runtime/server.log."
+                code, message = 500, "Inference service internal error."
                 traceback.print_exc()
             self.record_interrupted("error_" + str(code), **details)
             if self.record and not self.record.done:
@@ -779,6 +1045,7 @@ class Handler(BaseHTTPRequestHandler):
             self.job.sink = None
             if self.background:
                 self.server.dispatch.release(self.job)
+                self.server.queue_sem.release()
 
     def infer(self, body, req, session, channel, media):
         worker = self.server.worker
@@ -793,9 +1060,7 @@ class Handler(BaseHTTPRequestHandler):
         with ExitStack() as stack:
 
             def begin():
-                if self.server.shutdown_event.is_set() or (
-                    self.server.remote and self.server.revoked.is_set()
-                ):
+                if self.server.shutdown_event.is_set():
                     raise ConnectionAbortedError
                 self.job.check()
                 if self.record:
@@ -837,8 +1102,9 @@ class Handler(BaseHTTPRequestHandler):
             first_reasoning_seconds=self.job.first_reasoning,
             first_tool_seconds=self.job.first_tool,
         )
+        clean_reply = {k: v for k, v in reply.items() if not k.startswith("_")}
         if self.record:
-            self.record.messages = self.record.messages + [reply]
+            self.record.messages = self.record.messages + [clean_reply]
         result = channel.finish(reply, finish, usage, stats)
         if not stream and not self.background:
             self.response(200, result)
@@ -855,9 +1121,9 @@ class Handler(BaseHTTPRequestHandler):
             store=body.get("store", True),
             thinking=stats.get("thinking_tokens"),
             prefill_ms=stats.get("engine_prefill_ms"),
-            yielded=stats.get("prefill_yields",0),
-            drafts=stats.get("draft_offered",0),
-            accepted=stats.get("draft_accepted",0),
+            yielded=stats.get("prefill_yields", 0),
+            drafts=stats.get("draft_offered", 0),
+            accepted=stats.get("draft_accepted", 0),
             load_s=round(stats.get("load_seconds") or 0, 3),
             slot=self.job.slot,
             queue_s=round(self.job.wait, 3),
@@ -868,23 +1134,71 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--port", type=int, default=8051)
+    p = argparse.ArgumentParser(description="Qwen4 OpenAI Responses API Production Server")
+    p.add_argument("--host", default=os.getenv("QWEN_HOST", "0.0.0.0"))
+    p.add_argument("--port", type=int, default=int(os.getenv("QWEN_PORT", "8051")))
+    p.add_argument("--api-keys-file", type=Path, default=Path(os.environ["QWEN_API_KEYS_FILE"]) if os.getenv("QWEN_API_KEYS_FILE") else None)
+    p.add_argument("--allow-anonymous", action="store_true", default=os.getenv("QWEN_ALLOW_ANONYMOUS") == "1")
+    p.add_argument("--max-queue", type=int, default=int(os.getenv("QWEN_MAX_QUEUE", "64")))
+    p.add_argument("--cors-origins", default=os.getenv("QWEN_CORS_ORIGINS", "*"))
     p.add_argument("--backend", choices=["q4"], default="q4")
-    p.add_argument("--context", type=int, default=0, help="fixed context per native sequence")
-    p.add_argument("--parallel", type=int, default=1, choices=range(1, 17))
+    p.add_argument(
+        "--context",
+        type=int,
+        default=None,
+        help="fixed context per native sequence (0 = 1M; default: read from config/context.txt)",
+    )
+    p.add_argument(
+        "--context-file",
+        type=Path,
+        default=CONTEXT_CONFIG_FILE,
+        help="path to context length config file (default: config/context.txt)",
+    )
+    p.add_argument("--parallel", type=int, default=int(os.getenv("QWEN_PARALLEL", "1")), choices=range(1, 17))
     p.add_argument("--idle-seconds", type=int, default=0)
-    p.add_argument("--threads", type=int, default=24, help="CPU expert worker threads (default 24 on 8P+16E)")
+    p.add_argument("--threads", type=int, default=int(os.getenv("QWEN_THREADS", "24")))
     p.add_argument("--warm", action="store_true")
     args = p.parse_args()
-    if not 0 <= args.threads <= 32 or args.idle_seconds < 0:
+    if not 0 <= args.threads <= 64 or args.idle_seconds < 0:
         p.error("invalid threads or idle time")
+    context, context_source = resolve_context(args.context, path=args.context_file)
+
+    digests = load_api_key_digests(
+        keys_env=os.getenv("QWEN_API_KEYS", ""),
+        single_env=os.getenv("QWEN_API_KEY", os.getenv("QWEN_LOCAL_KEY", "")),
+        keys_file=args.api_keys_file,
+    )
+    allowed_hosts_env = os.getenv("QWEN_ALLOWED_HOSTS", "").strip()
+    allowed_hosts = {h.strip() for h in allowed_hosts_env.split(",") if h.strip()} or None
+
     setup_production()
     verify_package()
-    worker = LocalSession(args.backend, args.threads, args.context, slots=args.parallel)
+    worker = LocalSession(args.backend, args.threads, context, slots=args.parallel)
     admin = os.environ.pop("QWEN_LOCAL_ADMIN", None)
-    with Service(args.port, worker, idle=args.idle_seconds, admin=admin) as http:
-        print("listening", http.server_address, flush=True)
+    with Service(
+        args.host,
+        args.port,
+        worker,
+        api_key_digests=digests,
+        allow_anonymous=args.allow_anonymous,
+        allowed_hosts=allowed_hosts,
+        cors_origins=args.cors_origins,
+        max_queue=args.max_queue,
+        idle=args.idle_seconds,
+        admin=admin,
+    ) as http:
+        print(
+            "listening",
+            dict(
+                host=args.host,
+                port=http.server_port,
+                context=worker.capacity,
+                context_source=context_source,
+                api_keys=len(digests),
+                parallel=args.parallel,
+            ),
+            flush=True,
+        )
         if args.warm:
 
             def warmup():
@@ -898,8 +1212,6 @@ def main():
                         http.request_shutdown()
 
             threading.Thread(target=warmup, name="load-model", daemon=True).start()
-        if args.port == 8051:
-            http.configure_lan()
         try:
             http.serve_forever()
         except KeyboardInterrupt:

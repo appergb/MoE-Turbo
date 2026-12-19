@@ -12,13 +12,6 @@ def encoded(value):
 
 
 class ToolDeltas:
-    """Emit only irreversible JSON prefixes. The checkpoint parser validates the full call.
-
-    A Qwen function uses <parameter=k> lines. String data (especially code)
-    can be forwarded immediately except for a possible trailing XML delimiter.
-    Ambiguous scalar, object and array types need their full value first.
-    """
-
     function = re.compile(r"^\r?\n<function=([^\r\n>]+)>\r?\n")
     param = re.compile(r"^<parameter=([^\r\n>]+)>\r?\n")
     end = re.compile(r"\r?\n</parameter>")
@@ -93,8 +86,6 @@ class ToolDeltas:
 
 
 class TokenStream(Decode):
-    """Split at control IDs, never at literal tags in code or partial UTF-8 bytes."""
-
     def __init__(self, tok, effort, on_text, tick, *, sink=None, tools=()):
         super().__init__(tok, effort, stream=False)
         self.on_text = on_text
@@ -107,8 +98,6 @@ class TokenStream(Decode):
         self.fragments = ToolDeltas(tools, sink) if tools and sink else None
 
     def result(self, begin):
-        # A token budget can end in the middle of a UTF-8 character. Flush
-        # the same replacement character the final tokenizer decode uses.
         self._emit(self.utf8.decode(b"", final=True), self.answer is None)
         return super().result(begin)
 

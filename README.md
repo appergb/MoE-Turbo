@@ -68,6 +68,8 @@
 >   - **超 128K 上下文提速 `1.96×`**：新增单遍 `window=6/8` QSA 评分核 + 原生 **BF16 QSA `idx_pool`**（1M 全程 100% 常驻显存零 PCIe 溢出）+ `64 MiB` CUDA Q8 Prefill Staging + `STRATA_POLY_READ_MIB=256` 消除 2 GiB 锁页 OOM；`143.6K` 冷 Prefill 从 `260.0s`（`552 tok/s`）加速至 **`133.0s`（`1,080 tok/s`）**，热 TTFT 从 `378.2ms` 降至 **`155.5ms`**，Decode **`+17.5%`**；
 >   - **Decode 带宽再提 `+20.3%`**：开启 `STRATA_POLY_WIDE_MMA=1` + `DF2_GEMM_TC=1`，Code Decode `111.4 → 134.0 tok/s`，短上下文热 TTFT **`76.0 ms`**；
 >   - **多模态历史重放提速 `405×` + 方案 B 自适应历史图降采样**：新增 L1/L2 SHA-256 视觉缓存与常驻 `strata-vision.exe`（`--threads 16`），3 图重复轮次 TTFT 从 `79.41s` 降至 **`196 ms`**；新增**方案 B**，多轮超 `8,388,608` 像素时保留最新图片原分辨率并按从旧到新等比降采样历史旧图（下限 `224px`），实测 `5 × 1080p` 多轮对话 HTTP 200（彻底告别 HTTP 400），复放仅 **`392 ms`**（`99.71%` 缓存命中）！
+>
+> **⚙️ 动态上下文配置（`config/context.txt`）**：服务现已重构为纯 OpenAI **Responses API (`/v1/responses`)** 生产网关（详见 [DEPLOYMENT.md](DEPLOYMENT.md)）。上下文长度独立存放在 **`config/context.txt`**（默认 **`262144` / 256K**），支持整数、`0`（1M）或 `128k` / `256k` / `1m` 简写；随时修改后重启服务即可自动读取应用，无需改动启动脚本或守护任务。
 
 ---
 
@@ -122,7 +124,7 @@
 
 ```mermaid
 flowchart LR
-    A["客户端 / AI Agent<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI 兼容 API<br/>/v1/chat/completions"| B["Qwen4-8G-Turbo 网关<br/>默认 xhigh 深度思考<br/>无审查 · 多模态解析"]
+    A["客户端 / AI Agent<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI Responses API<br/>POST /v1/responses"| B["Qwen4-8G-Turbo 网关<br/>默认 xhigh 深度思考<br/>无审查 · 多模态解析"]
     B --> C{"前缀缓存命中?<br/>99.80% Hit"}
     C -->|"热命中 · 192.4 ms"| D["零重算瞬时续跑<br/>17.7× 首字加速"]
     C -->|"冷启动 · 2,989 tok/s"| E["超高速 Prefill 引擎"]
@@ -183,19 +185,18 @@ flowchart LR
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://127.0.0.1:8051/v1",
-    api_key="local-no-key-required",
+    base_url="https://<YOUR_API_DOMAIN>/v1",
+    api_key="sk-qwen4-primary-xxxxxxxxxxxxxxxx",
 )
 
-stream = client.chat.completions.create(
+with client.responses.stream(
     model="Qwen4-35B-A3B",
-    messages=[{"role": "user", "content": "用 Python 写一个高性能异步任务调度器"}],
-    stream=True,
-)
-
-for chunk in stream:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="", flush=True)
+    input="用 Python 写一个高性能异步任务调度器",
+    reasoning={"effort": "xhigh", "summary": "concise"},
+) as stream:
+    for event in stream:
+        if event.type == "response.output_text.delta":
+            print(event.delta, end="", flush=True)
 ```
 
 ### 4. 主流 AI 编程与效率工具全兼容
@@ -205,7 +206,7 @@ for chunk in stream:
 | **Cline / Roo Code** | OpenAI Compatible · `http://127.0.0.1:8051/v1` | ✅ 完美支持（高频 Tool Calling + 缓存提速） |
 | **OpenCode / Continue** | OpenAI Compatible · `Qwen4-35B-A3B` | ✅ 完美支持（1M 上下文代码库级理解） |
 | **Cherry Studio / Chatbox** | 自定义 OpenAI 服务 | ✅ 完美支持（深度思考 + 原生图文多模态） |
-| **Cursor / LangChain / AutoGen** | 标准 `/v1/chat/completions` | ✅ 完美支持（流式输出 + 结构化 JSON） |
+| **Codex CLI / OpenAI Agents SDK** | 标准 `/v1/responses` | ✅ 完美支持（流式输出 + 结构化 JSON） |
 
 ---
 

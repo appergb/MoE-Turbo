@@ -64,6 +64,8 @@
 > - **Full source code is now live in this repository**: OpenAI-compatible gateway (`serve.py`, `qwen_local/`), local service CLI (`local.py`, `desktop.py`), complete SM89 C++/CUDA patch (`native/qwen4-sm89.patch` + `native/build-info.json`), packaging pipeline (`setup_tools/`), and 39 unit tests (`tests/`).
 > - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)**, **[Hugging Face Hub](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)**, or Google Drive and upgrade in place in 10 seconds!
 > - **Key v1.1.1 upgrades**: **Hybrid Pinned+Pageable DDR5 Cold-Expert Mirror (`STRATA_POLY_MIRROR_PIN_GIB`)** keeps 100% of all 7,477 offloaded experts (`12.5 GiB`) in contiguous DDR5 RAM for full-speed CPU MoE (`119.2–120.1 tok/s` cold/warm, zero SSD page faults) while pinning only the hottest `~3.0 GiB` for GPU DMA — lifting 32 GiB Windows WDDM GPU-mappable `HOST_NUMA` KV headroom from `3.25 GiB` (~350K) to **`11.00 GiB`** (covering full **1M-context lossless `q8_0` KV = `10.29 GiB`**, verified `100%` needle recall at `198K` and `934 tok/s` prefill at `270K`; ensure Windows `pagefile.sys >= 32 GB` on 32 GiB hosts); BF16 VRAM-resident QSA `idx_pool` to 1M + single-pass `window=6/8` scorer + `64 MiB` Q8 prefill staging (**`1.96×` faster `143.6K` prefill**, **`2.43×` lower warm TTFT**, `0` pinned OOM via `STRATA_POLY_READ_MIB=256`); `STRATA_POLY_WIDE_MMA=1` (**`+20.3%` Code decode**); L1/L2 SHA-256 vision cache + resident `strata-vision.exe` (**`405×` faster 3-image repeat TTFT: `79.4s → 196ms`**); **Plan B adaptive historical image downsampling** (zero HTTP 400 on `>4 × 1080p` multi-turn chats, `5 × 1080p` replay in **`392 ms`**).
+>
+> **⚙️ Configurable Context Length (`config/context.txt`)**: The server now runs as a pure OpenAI **Responses API (`/v1/responses`)** production gateway (see [DEPLOYMENT.md](DEPLOYMENT.md)). Context length lives in **`config/context.txt`** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m` shorthand). Edit it anytime and restart the service to apply—no script or daemon task changes required.
 
 ---
 
@@ -107,7 +109,7 @@
 
 ```mermaid
 flowchart LR
-    A["AI Clients & Agents<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI-Compatible API<br/>/v1/chat/completions"| B["Qwen4-8G-Turbo Gateway<br/>Default xhigh Reasoning<br/>Uncensored · Multimodal"]
+    A["AI Clients & Agents<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI Responses API<br/>POST /v1/responses"| B["Qwen4-8G-Turbo Gateway<br/>Default xhigh Reasoning<br/>Uncensored · Multimodal"]
     B --> C{"Prefix Cache Hit?<br/>99.80% Hit"}
     C -->|"Warm Hit · 192.4 ms"| D["Zero-Recompute Resume<br/>17.7× TTFT Speedup"]
     C -->|"Cold Start · 2,989 tok/s"| E["High-Throughput Prefill"]

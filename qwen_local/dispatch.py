@@ -68,8 +68,6 @@ class Turn:
 
 
 class Dispatch:
-    """Share lifecycle accounting across loopback and LAN. Only maintenance is exclusive."""
-
     def __init__(self, gate, slots=4):
         self.gate = gate
         self.slots = slots
@@ -134,13 +132,6 @@ class Frame:
 
 
 class NativeBatch:
-    """Poly has one prompt reader and N independent sequences. Only the reader owns stdout.
-
-    RESUME/PP/T/DONE refer to the current admission through BADM. BT and BDONE
-    are tagged and may arrive inside another prompt. Never recycle a slot until
-    its terminal acknowledgement. HTTP writes cannot stall the pipe reader.
-    """
-
     def __init__(self, proc, slots):
         self.proc = proc
         self.solo = slots == 1
@@ -228,10 +219,8 @@ class NativeBatch:
                 self._finish(frame, Cancelled())
                 return
             if frame is self.admission and not frame.resumed:
-                return  # STOP before RESUME could be discarded as stale by the native reader.
+                return
             frame.sent_stop = True
-            # STOP is scoped to the sole outstanding prefill. No later BGEN can
-            # enter until BADM. BSTOP covers the transition to tagged decode.
             prefill_stop = "STOP\n" if frame is self.admission and not frame.prefill else ""
             self._write(prefill_stop + f"BSTOP {frame.job.slot}\n")
 
@@ -278,8 +267,6 @@ class NativeBatch:
             print("native error", reason, flush=True)
             if "vram" in reason.lower() or "host kv" in reason.lower():
                 self.consecutive_capacity_errors += 1
-            # An allocator/driver failure means the process can still be alive
-            # with a poisoned CUDA context. Reject new work until warmup passes.
             if f is None or any(
                 token in reason.lower()
                 for token in (
@@ -295,8 +282,6 @@ class NativeBatch:
                 raise EngineError(reason)
             self._finish(f, EngineError(reason))
             if self.consecutive_capacity_errors >= 2:
-                # Stop admissions, while existing healthy sequences drain. The
-                # service controller only replaces a poisoned idle worker.
                 self.fault = "Repeated native capacity failure"
                 self.cv.notify_all()
         elif op == b"YIELDED":
@@ -383,16 +368,11 @@ class NativeBatch:
                 with self.cv:
                     if self.fault or self.closing:
                         raise EngineError(self.fault or "Engine is stopping")
-                    # Reserve worst-case live tokens, not CUDA allocations.
-                    # The engine grows pages on demand; large requests wait
-                    # instead of independently exhausting the same host RAM.
                     front = self.waiting[0]
                     used = sum(other.job.prompt + other.limit for other in self.live.values())
                     if not front.suspended and (
                         not self.free or used + front.job.prompt + front.limit > self.active_budget
                     ):
-                        # Suspended work already holds the original slot and
-                        # reservation. It must progress even when the pool is full.
                         front = next((w for w in self.waiting if w.suspended), None)
                     current = self.admission
                     if (
@@ -448,8 +428,6 @@ class NativeBatch:
         f = Frame(job, args.max_new, can_suspend=not args.pictures and not self.solo)
         payload = ids if isinstance(ids, array.array) and ids.typecode == "i" else array.array("i", ids)
         if not args.pictures:
-            # Routing hints only. Nothing is decoded from a hash and Poly
-            # independently compares every reused token and media fingerprint.
             h = hashlib.blake2s(digest_size=12)
             h.update(repr(job.scope).encode())
             pieces = []
@@ -463,13 +441,11 @@ class NativeBatch:
             f.prefixes = tuple(pieces)
         fields = " ".join(f"{k}={v}" for k, v in sample_args(args).items())
         if args.serial_tools:
-            if self.proc.engine_info.get("serial_tools")!="1":
+            if self.proc.engine_info.get("serial_tools") != "1":
                 raise EngineError("The installed engine lacks serial-tool boundaries")
             fields += " one_tool=1"
         if turn_at and 0 < turn_at < len(ids):
             fields += f" turn_at={turn_at}"
-        # Tools reside in the first system segment (before any user images).
-        # Avoid pinning a rolling near-tail snapshot on every tool result.
         left = 0
         try:
             while (

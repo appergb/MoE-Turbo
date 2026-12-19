@@ -158,7 +158,7 @@ def legacy(data, ext):
 def picture(im, detail, *, video=False):
     from PIL import Image, ImageOps
 
-    if im.width * im.height > 24_000_000 or max(im.size) > 16384 or max(im.size) > 100 * min(im.size):
+    if im.width * im.height > 100_000_000 or max(im.size) > 32768 or max(im.size) > 100 * min(im.size):
         raise ValueError("Image dimensions exceed limit")
     im = ImageOps.exif_transpose(im)
     pixels = 224 * 1024 if video else {"low": 256, "auto": 768, "high": 1280, "original": 1920}[detail] * 1024

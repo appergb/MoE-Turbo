@@ -1,0 +1,15 @@
+# Qwen4-8G-Turbo 上下文长度配置 (Context Length Configuration)
+# 修改本文件并重启服务后自动生效（无需修改启动脚本或计划任务）。
+# Edit this file and restart the service to apply (no script changes needed).
+#
+# 允许的取值 / Supported values:
+#   - 整数 token 数 / integer tokens: 8192 ~ 1048576 (例如 65536, 131072, 262144, 524288, 1048576)
+#   - 简写形式 / shorthand: 64k, 128k, 256k, 512k, 1m (按 1024 换算)
+#   - 0 = 使用引擎最大上限 1048576 (1M)
+#
+# 生产建议 / Recommended:
+#   - 262144 (256K): 推荐默认值（显存/注意力/速度最佳平衡）
+#   - 131072 (128K): 低内存环境或更高驻留专家占比
+#   - 1048576 (1M):  完整百万上下文（32GB 内存主机需 >= 32GB 虚拟内存/swap）
+
+262144

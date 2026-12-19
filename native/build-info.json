@@ -6,7 +6,7 @@
   "msvc_version": "14.44",
   "built_at": "2026-12-17T19:09:33+0800",
   "installed_path": "lowbit/poly/qwen4-sm89.exe",
-  "installed_sha256": "686c2931284b9655037d41b2b0b3f6a2a1155c1b8d20e976e1dce16b77405457",
+  "installed_sha256": "55833aa8bdc42d6473508236f861690632274864a46e17d73ca21474e79f7278",
   "patch_path": "native/qwen4-sm89.patch",
   "patch_sha256": "c4686a3f55ce9502626914d6d24c81d0980e6abb73dca3fa87369c728f8eddb6",
   "optimizations": [
@@ -24,6 +24,7 @@
     "Native BF16 QSA idx_pool (QWEN_KV_INDEX_BF16=1: 256 B/block, uint2 vectorized loads, 100% VRAM-resident to 1M via dual-tier VMM)",
     "Configurable pinned prompt residual buffer cap (STRATA_POLY_READ_MIB=256, eliminates 2 GiB pinned OOM fallback on 32 GiB Windows hosts)",
     "Wide masked-MMA decode MMVQ (STRATA_POLY_WIDE_MMA=1) + Tensor-Core DFlash2 prefill/decode tuning",
-    "Hybrid pinned+pageable DDR5 cold-expert mirror (STRATA_POLY_MIRROR_PIN_GIB: keeps 100% cold experts in contiguous DDR5 RAM for full CPU MoE speed while preserving >10.5 GiB Windows WDDM pinned headroom for 1M lossless Q8_0 host KV)"
+    "Hybrid pinned+pageable DDR5 cold-expert mirror (STRATA_POLY_MIRROR_PIN_GIB: keeps 100% cold experts in contiguous DDR5 RAM for full CPU MoE speed while preserving >10.5 GiB Windows WDDM pinned headroom for 1M lossless Q8_0 host KV)",
+    "STRATA_POLY_HC_NATIVE=1: Hyper-Connection rows stay native Q8_0 under --dense-requant"
   ]
 }

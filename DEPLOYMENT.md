@@ -1,46 +1,161 @@
-# Production Deployment & Operations Guide
+# Qwen4-35B-A3B 线上生产环境部署与运维全流程手册（OpenAI Responses API）
 
-## Service Endpoints
+本文档整理了将 **Qwen4-8G-Turbo（`Qwen4-35B-A3B`, `heretic-v3`, `Q4_K_Pure`）** 部署到 **Windows RTX 4070 (8GB VRAM + 32GB DDR5)** 并作为标准线上 **OpenAI Responses API (`/v1/responses`)** 对外提供 7×24 小时生产服务的完整标准作业流程（SOP）。
 
-- **Loopback API**: `http://127.0.0.1:8051/v1` (OpenAI-compatible `/v1/chat/completions`, `/v1/responses`, `/v1/models`, `/v1/capabilities`, `/v1/ready`, `/v1/health`)
-- **Trusted LAN API**: `http://<LAN_IP>:8051/v1` (opt-in; authenticated via per-machine Bearer key in `%LOCALAPPDATA%\Qwen4Local\<install-id>\lan-key.txt`, restricted to the selected physical subnet)
-- **Default Reasoning Effort**: `xhigh` (`131072` default max output tokens)
-- **Default Model ID**: `Qwen4-35B-A3B`
+## 一、生产架构总览
 
-## Engine Launch Profile (`lowbit/poly/qwen4-sm89.exe`)
+1. **公网接入层（TLS + WAF + 零缓冲流式转发）**
+   - **无固定公网 IP 场景（家庭/办公宽带，首选推荐）**：使用 **Cloudflare Tunnel (`cloudflared`)** 建立出站加密隧道，将你的公网域名 `<YOUR_API_DOMAIN>` 直连本机 `127.0.0.1:8051`，免路由器端口映射、自带 TLS 证书与 DDoS 防护。
+   - **有公网 IP / 云主机 FRP 反代场景**：使用 **Caddy (`deploy/Caddyfile`)** 或 **Nginx (`deploy/nginx-responses.conf`)** 终止 HTTPS 443，强制关闭代理缓冲（`flush_interval -1` / `proxy_buffering off`）实现零延迟 SSE 流式吐字。
+2. **API 网关与多租户安全层（`serve.py`）**
+   - 仅暴露 OpenAI 最新 **Responses API**（`/v1/responses` 及 `/openai/v1/responses` 兼容前缀），彻底关闭旧版 `/v1/chat/completions`。
+   - 强制 `Authorization: Bearer <API_KEY>` SHA-256 常量时间校验；每个 API Key 拥有独立密码学租户空间，跨租户的 `response_id`、`conv_id`、`file_id` 与 KV 缓存严格隔离。
+   - 内置 `--max-queue 64` 反压保护（满载立即返回 `HTTP 429` + `Retry-After: 1`）、`X-Request-Id` 全链路追踪、`/health` 存活探针与 `/v1/ready` 就绪探针。
+3. **进程守护与操作系统加固层（`deploy/Install-WindowsProduction.ps1`）**
+   - 自动禁用 Windows 接电休眠、睡眠与网卡省电断连，保障笔记本/工作站全天候在线。
+   - 注册 `Qwen4ResponsesAPI` 开机自启后台服务（优先使用 NSSM，无 NSSM 时自动注册 `SYSTEM` 级开机计划任务 + `Watchdog-Server.ps1` 3 秒崩溃自愈与 64 MiB 日志轮转）。
 
-The resident service runs `qwen4-sm89.exe` in solo full-graph mode (`--parallel 1`) for maximum single-stream decode speed (`130+ tok/s`) with:
-- In-RAM radix prefix cache (`--radix-prefix --radix-fork-min 64 --shared-prefix-mib 512`)
-- 8 parked multi-turn Agent conversations (`--conversation-cache-mib 2048 --conversation-cache-slots 8`)
-- Persistent async disk conversation cache (`--conversation-cache-disk-dir runtime/conv-cache --conversation-cache-disk-mib 24576`)
-- Full `1,048,576` (1M) exact dual-tier CUDA VMM `q8_0` KV context with VRAM-resident BF16 QSA `idx_pool` (`QWEN_KV_INDEX_BF16=1`), 64 MiB exact Q8 prefill staging (`QWEN_QSA_STAGE_MIB=64`), 256 MiB pinned residual cap (`STRATA_POLY_READ_MIB=256`), and wide masked-MMA decode (`STRATA_POLY_WIDE_MMA=1`, `STRATA_POLY_DF2_GEMM_TC=1`)
-- Curated read-only expert profile (`STRATA_POLY_PROFILE_RO=1`, `lowbit/poly/profiles/heretic-v3-q4k-pure.prof`) and 8M-row persistent PLE cache (`lowbit/poly/ple-cache-q4k.bin`)
+## 二、标准上线流程（4 步投产）
 
-- Persistent resident `strata-vision.exe` daemon (`--threads 16`) with L1 RAM + L2 disk (`runtime/vision-cache/`) SHA-256 projection cache and BLAKE2b segment tokenization cache
+### 第 1 步：唤醒并准备 Windows RTX 4070 节点（首次仅需执行一次）
 
-## Verification & Operations
+在 Windows RTX 4070 上接通电源、连接局域网，以**管理员身份**打开 PowerShell 执行以下命令（开启 OpenSSH、放行局域网 SSH 22 端口、关闭接电休眠并查看当前 IP）：
 
 ```powershell
-# 1. Verify all pinned weights, engine binary, and tokenizer SHA-256 digests
-.\Qwen4.cmd check --full
+# 1. 关闭接电睡眠与休眠，防止机器待机掉线
+powercfg /change standby-timeout-ac 0
+powercfg /change hibernate-timeout-ac 0
 
-# 2. Start the resident production service (default parallel=1, effort=xhigh, 1M context)
-.\Qwen4.cmd start
+# 2. 启动 OpenSSH Server 并放行局域网 22 端口（供 Mac 远程一键推送）
+Start-Service sshd
+Set-Service sshd -StartupType Automatic
+New-NetFirewallRule -Name "Qwen4-OpenSSH-LAN" -DisplayName "Qwen4 OpenSSH LAN" `
+    -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
+    -Profile Private,Domain -ErrorAction SilentlyContinue
 
-# 3. Check live health, counters, and LAN status
-.\Qwen4.cmd status
-
-# 4. Enable opt-in trusted LAN listener & firewall rule (generates local Bearer key)
-.\Enable-LAN.cmd
-
-# 5. Verify trusted LAN connectivity from the host or another LAN client
-powershell -ExecutionPolicy Bypass -File .\Test-LAN.ps1 -Address <LAN_IP> -UseServerKey
-
-# 6. Stop cleanly and release VRAM
-.\Qwen4.cmd stop
+# 3. 确认当前局域网 IPv4 地址（例如 <WINDOWS_IP>）
+ipconfig
 ```
 
-## Notes
+> **32GB 内存机型必查项**：为跑满 `1,048,576`（1M）无损 `q8_0` KV 上下文（需约 `10.29 GiB` WDDM `HOST_NUMA` 映射池），请确保 Windows 虚拟内存页面文件（Pagefile）设置为 **≥ 32768 MB**。
 
-- Keep `STRATA_POLY_PROFILE_RO=1` enabled in production so large prefills do not overwrite `lowbit/poly/profiles/heretic-v3-q4k-pure.prof`.
-- Never commit, package, or share `%LOCALAPPDATA%\Qwen4Local\` (`lan-key.txt`, `service.json`, `lan-private.pem`) or raw `<think>` transcripts.
+### 第 2 步：从 MacBook 一键远程部署到 Windows RTX 4070
+
+在仓库根目录运行自动化推送脚本（会自动定位 Windows 上的 `qwen4-sm89.exe` 所在目录、备份旧代码、清理 20 个旧版冗余脚本、保留已有 `config\context.txt` 与 `config\api_keys.txt`、注册 `Qwen4ResponsesAPI` 守护服务并跑完 6 项上线自检）：
+
+```bash
+cd <repo-root>
+./deploy/push_to_windows.sh --host <USER>@<WINDOWS_IP>
+```
+
+- 如果 DHCP 分配了新 IP，将 `--host` 替换为 `<USER>@<新IP>`；若需显式指定 Windows 安装路径，追加 `--install-dir "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"`。
+- 若希望局域网内设备也直接通过 `<WINDOWS_IP>:8051` 访问（同时保留 Bearer Key 鉴权），可追加 `--open-lan-port`。
+- 默认不传 `--context`，使每次服务重启都自动读取 `config\context.txt`。
+- 如果不通过 Mac SSH、而是直接在 Windows 本机操作，将仓库文件覆盖至模型目录后，在管理员 PowerShell 运行：
+  ```powershell
+  .\deploy\Install-WindowsProduction.ps1
+  ```
+
+### 第 3 步：绑定公网域名与 HTTPS 加密网关（对外提供线上服务）
+
+推理引擎默认仅监听本机回环 `127.0.0.1:8051`，通过以下任一方案安全暴露公网 HTTPS 接口：
+
+#### 方案 A：Cloudflare Tunnel（无公网 IP 首选，一条命令开通公网 HTTPS）
+1. 在 Cloudflare Zero Trust 控制台创建一个 Tunnel，将 Public Hostname `<YOUR_API_DOMAIN>` 的上游指向本机 `8051` 端口，复制生成的 `TunnelToken`。
+2. 在 Windows RTX 4070 管理员 PowerShell 中运行：
+   ```powershell
+   .\deploy\Install-PublicGateway.ps1 -Mode CloudflareTunnel -Domain <YOUR_API_DOMAIN> -TunnelToken "<粘贴你的_TUNNEL_TOKEN>"
+   ```
+   （若使用本地凭证文件模式，按 `deploy\cloudflared-config.yml` 模板填写 UUID 后执行 `cloudflared service install` 即可。）
+
+#### 方案 B：Caddy / Nginx（有公网 IP 或云服务器 FRP 转发）
+- **Windows 本机 Caddy 自动签发证书**：
+  ```powershell
+  .\deploy\Install-PublicGateway.ps1 -Mode Caddy -Domain <YOUR_API_DOMAIN>
+  ```
+- **Linux 云服务器 Nginx 反代**：直接使用 `deploy/nginx-responses.conf`（已配好 `client_max_body_size 128m;`、`proxy_buffering off;` 与 `proxy_read_timeout 3600s;`）。
+
+### 第 4 步：多租户 API Key 签发、轮换与全链路线上验收
+
+#### 1. 签发、查看与吊销租户 API Key（Windows PowerShell）
+```powershell
+# 为新业务方/客户签发独立隔离的 Bearer Key 并热重载服务
+.\deploy\Manage-ApiKeys.ps1 -Action add -Tenant "client_alpha" -ReloadService
+
+# 查看当前已签发的所有租户 Key（脱敏展示）
+.\deploy\Manage-ApiKeys.ps1 -Action list
+
+# 吊销指定租户或前缀的 Key 并立即生效
+.\deploy\Manage-ApiKeys.ps1 -Action revoke -Match "client_alpha" -ReloadService
+```
+
+#### 2. 从任意外部机器执行 6 项生产验收测试
+```bash
+python3 deploy/Verify-Production.py \
+  --base-url https://<YOUR_API_DOMAIN> \
+  --api-key sk-qwen4-primary-xxxxxxxxxxxxxxxx
+```
+脚本将依次核验：`/health` 与 `/v1/ready` 探针、无 Key 请求 `401` 拦截、旧协议 `/v1/chat/completions` `404` 下线、流式 SSE 深度思考 + 摘要、受限函数工具调用（`allowed_tools`）以及 `/v1/conversations` 有状态会话生命周期。
+
+## 三、外部客户端标准接入示例（OpenAI 官方 SDK / Codex CLI / Agents SDK）
+
+### 1. OpenAI Python SDK 标准调用（流式思考 + 结构化输出 / 工具调用）
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="https://<YOUR_API_DOMAIN>/v1",
+    api_key="sk-qwen4-primary-xxxxxxxxxxxxxxxx",
+)
+
+with client.responses.stream(
+    model="Qwen4-35B-A3B",
+    instructions="你是一名严谨的系统架构师。",
+    input="设计一套高并发限流器，并给出关键边界条件。",
+    reasoning={"effort": "xhigh", "summary": "concise"},
+) as stream:
+    for event in stream:
+        if event.type == "response.output_text.delta":
+            print(event.delta, end="", flush=True)
+```
+
+### 2. 无状态明文思维链回放（`store=False` 模式）
+
+```python
+r1 = client.responses.create(
+    model="Qwen4-35B-A3B",
+    input="分析 Rust 异步运行时 work-stealing 队列的 ABA 问题。",
+    store=False,
+    reasoning={"effort": "xhigh"},
+)
+
+r2 = client.responses.create(
+    model="Qwen4-35B-A3B",
+    input=[*r1.output, {"role": "user", "content": "基于刚才的推导给出 epoch-based 解决方案。"}],
+    store=False,
+    reasoning={"effort": "xhigh"},
+)
+print(r2.output_text)
+```
+
+## 四、动态上下文配置（`config/context.txt`）
+
+上下文长度现已独立存放于 `config/context.txt`（默认 `262144`，即 256K）。你可以随时用记事本或任意编辑器修改该文件，**重启服务后自动读取并应用**，无需重新修改启动脚本、NSSM 服务或计划任务参数。
+
+- **支持格式**：整数（`8192` ~ `1048576`）、`0`（等价于 `1048576` / 1M），或简写（`64k` / `128k` / `256k` / `512k` / `1m`），支持 `#` 注释与 UTF-8 BOM。
+- **优先级**：显式命令行 `--context` > `config/context.txt` > 环境变量 `QWEN_CONTEXT` > 内置默认 `262144`。
+- **升级保护**：运行 `deploy/push_to_windows.sh` 或 `deploy/Install-WindowsProduction.ps1` 时，若目标机已存在 `config/context.txt`，会自动保留你当前的修改。
+- **生效方式**：修改后重启服务，查看 `runtime/server.log` 首行 `listening {... 'context': <数值>, 'context_source': '...config/context.txt'}` 即可确认生效。
+
+## 五、日常生产运维速查表
+
+| 运维场景 | 执行命令（Windows PowerShell） |
+| :--- | :--- |
+| 调整上下文长度并生效 | 编辑 `.\config\context.txt`（如改为 `131072` 或 `1m`），然后重启服务 |
+| 查看实时推理日志与吞吐指标 | `Get-Content .\runtime\server.log -Tail 50 -Wait` |
+| 查询引擎健康态与 KV 缓存计数 | `.\python\python.exe local.py status` |
+| 检查负载均衡就绪态（免 Key） | `Invoke-WebRequest -UseBasicParsing http://localhost:8051/v1/ready` |
+| 重启生产守护服务（NSSM 模式） | `Restart-Service Qwen4ResponsesAPI` |
+| 触发守护进程热拉起（Watchdog 模式） | `.\deploy\Manage-ApiKeys.ps1 -Action list -ReloadService` |
+| 停止后台守护进程进行停机维护 | `Set-Content .\runtime\watchdog.stop "1"; Stop-ScheduledTask -TaskName Qwen4ResponsesAPI` |

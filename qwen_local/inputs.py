@@ -1,11 +1,10 @@
-"""Responses content sources, scoped short-lived uploads and bounded media conversion."""
+"""Responses content sources, scoped short-lived uploads and unlimited-screenshot visual window."""
 
 import base64
 import binascii
 import hashlib
 import http.client
 import io
-from collections import OrderedDict
 import ipaddress
 import json
 import math
@@ -18,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict
 from pathlib import PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -25,32 +25,63 @@ from python_multipart.multipart import parse_options_header
 
 from qwen_local.extract import BINARY, OFFICE, SPREADSHEETS, TEXT_LIMIT, VIDEO
 from qwen_local.lowbit_engine import env
-from qwen_local.vision import MAX_IMAGES, ROOT, project
+from qwen_local.vision import MAX_IMAGES, ROOT, Picture, project
 
 MAX_FILE = 20 << 20
+MAX_REQUEST_MEDIA_BYTES = 256 << 20
 FILE_TTL = 1800
+MAX_UPLOAD_ITEMS = 128
 MAX_STORAGE = 96 << 20
 MAX_PIXELS = 8_388_608
 MAX_VISUAL_TOKENS = 8192
 MIN_IMAGE_SIDE = 224
+OMITTED_IMAGE_PLACEHOLDER = "\n[Earlier image omitted from active visual window]\n"
 IMAGES = "png jpeg jpg webp gif bmp tif tiff".split()
 CAPABILITIES = dict(
-    input=["input_text", "input_image", "input_file", "input_video_reference"],
+    protocol="openai_responses_v1",
+    authentication="bearer_api_key",
+    endpoints=[
+        "/v1/responses",
+        "/v1/responses/compact",
+        "/v1/responses/input_tokens",
+        "/v1/conversations",
+        "/v1/files",
+        "/v1/models",
+        "/v1/capabilities",
+        "/v1/metrics",
+        "/v1/ready",
+        "/health",
+    ],
+    gateway_prefixes=["/v1", "/openai/v1"],
+    input=["input_text", "input_image", "input_file", "input_video_reference", "item_reference"],
+    image_detail=["auto", "low", "high", "original"],
     video_read=["server", "client"],
     image=IMAGES,
     file=["UTF-8", "UTF-16 BOM", "pdf", "rtf", *OFFICE, *SPREADSHEETS, *BINARY],
     video=dict(formats=VIDEO, mode="timestamped sampled frames", max_frames=12, max_seconds=600, audio=False),
     sources=["base64", "data URL", "file_id", "public HTTPS on 443 without redirects"],
-    output=["output_text", "function_call"],
+    output=["reasoning", "message", "output_text", "function_call"],
+    include=[],
+    reasoning_efforts=["none", "minimal", "low", "medium", "high", "xhigh"],
+    reasoning_summaries=["auto", "concise", "detailed"],
+    tool_choice=["none", "auto", "required", "function", "allowed_tools"],
+    truncation=["disabled", "auto"],
+    stateful_modes=["previous_response_id", "conversation"],
     text_format=["text", "json_object", "json_schema"],
+    text_verbosity=["low", "medium", "high"],
     stream=True,
-    max_body_bytes=32 << 20,
+    background=True,
+    max_body_bytes=128 << 20,
     max_file_bytes=MAX_FILE,
     max_images=MAX_IMAGES,
-    max_visual_tokens=8192,
+    active_visual_window_images=MAX_IMAGES,
+    unlimited_session_images=True,
+    historical_image_policy="preserve_newest_downsample_older_evict_beyond_16",
+    max_visual_tokens=MAX_VISUAL_TOKENS,
     upload_ttl_seconds=FILE_TTL,
     overlapping_requests="fifo",
     reasoning_stream="response.reasoning_text.delta",
+    reasoning_summary_stream="response.reasoning_summary_text.delta",
     tool_stream="response.function_call_arguments.delta",
 )
 
@@ -93,16 +124,17 @@ def multipart(content_type, raw):
 
 
 class Uploads:
-    """IDs have meaning only on this instance and within the originating client scope."""
+    """IDs are strictly isolated per authenticated tenant scope with automatic LRU eviction."""
 
     def __init__(self):
         self.lock = threading.RLock()
-        self.items = {}
+        self.items: "OrderedDict[str, tuple]" = OrderedDict()
 
     def prune(self, *, lan=False):
+        now = time.time()
         with self.lock:
             for key, (scope, metadata, _) in list(self.items.items()):
-                if metadata["expires_at"] <= time.time() or (lan and scope[0] == "lan"):
+                if metadata["expires_at"] <= now or (lan and scope[0] == "lan"):
                     del self.items[key]
 
     def add(self, scope, filename, purpose, data):
@@ -110,11 +142,10 @@ class Uploads:
             raise ValueError("Files must be nonempty and at most 20 MiB")
         with self.lock:
             self.prune()
-            if (
-                len(self.items) >= 64
-                or sum(len(it[2]) for it in self.items.values()) + len(data) > MAX_STORAGE
-            ):
-                raise ValueError("Upload capacity reached. Delete unused files.")
+            total = sum(len(it[2]) for it in self.items.values())
+            while self.items and (len(self.items) >= MAX_UPLOAD_ITEMS or total + len(data) > MAX_STORAGE):
+                _, (_, _, evicted) = self.items.popitem(last=False)
+                total -= len(evicted)
             key = "file-" + secrets.token_hex(16)
             created = int(time.time())
             info = dict(
@@ -134,15 +165,16 @@ class Uploads:
         with self.lock:
             self.prune()
             if key not in self.items or self.items[key][0] != scope:
-                raise LookupError("Unknown or expired local file_id")
+                raise LookupError("Unknown or expired file_id")
             _, info, data = self.items[key]
             if delete:
                 del self.items[key]
+            else:
+                self.items.move_to_end(key)
             return info, data
 
 
 def fetch(url):
-    """Resolve once, pin the destination, verify the original TLS name, never forward headers."""
     u = urlsplit(url)
     if (
         u.scheme != "https"
@@ -163,19 +195,7 @@ def fetch(url):
             a = ipaddress.ip_address(ip)
             if a.version == 6 and a.ipv4_mapped:
                 a = a.ipv4_mapped
-            if a.is_global and not a.is_multicast and not a.is_reserved:
-                return True
-            # The workstation's DNS adapter synthesizes benchmarking addresses.
-            # Only these specific public static sites can use that route.
-            return a in ipaddress.ip_network("198.18.0.0/15") and u.hostname in {
-                "upload.wikimedia.org",
-                "www.w3.org",
-                "raw.githubusercontent.com",
-                "cdn.openai.com",
-                "developers.openai.com",
-                "www.berkshirehathaway.com",
-                "api.nga.gov",
-            }
+            return a.is_global and not a.is_multicast and not a.is_reserved
 
         if not addr or not all(public(x[4][0]) for x in addr):
             raise ValueError("Non-public DNS result. Upload the file or use a data URL.")
@@ -225,18 +245,16 @@ def inline(value):
 
 _RESIZE_LOCK = threading.Lock()
 _RESIZE_CACHE: "OrderedDict[tuple, tuple[int, bytes]]" = OrderedDict()
-_RESIZE_CACHE_MAX_ITEMS = 64
-_RESIZE_CACHE_MAX_BYTES = 32 << 20
+_RESIZE_CACHE_MAX_ITEMS = 96
+_RESIZE_CACHE_MAX_BYTES = 48 << 20
 _RESIZE_CACHE_BYTES = 0
 
 
 def _visual_tokens(w: int, h: int) -> int:
-    """Conservative Qwen4 ViT 32x32 merged-patch token count."""
     return ((w + 31) // 32) * ((h + 31) // 32)
 
 
 def _scaled_dims(w: int, h: int, scale: float, min_side: int = MIN_IMAGE_SIDE) -> tuple[int, int]:
-    """Compute aspect-preserving downsampled (nw, nh) with min_side floor and 32px patch alignment."""
     if scale >= 1.0:
         return w, h
     floor_side = min(min_side, min(w, h))
@@ -246,8 +264,6 @@ def _scaled_dims(w: int, h: int, scale: float, min_side: int = MIN_IMAGE_SIDE) -
         floor_scale = floor_side / max(1, min(w, h))
         nw = max(1, int(round(w * floor_scale)))
         nh = max(1, int(round(h * floor_scale)))
-    # Snap down to multiples of 32 (without going below floor_side) so ViT wastes zero partial patches
-    # and slightly varying historical budgets quantize to identical SHA-256 cache keys.
     if nw >= 32:
         nw = max(floor_side, (nw // 32) * 32)
     if nh >= 32:
@@ -258,7 +274,6 @@ def _scaled_dims(w: int, h: int, scale: float, min_side: int = MIN_IMAGE_SIDE) -
 
 
 def _downsample_png(pic: bytes, target_w: int, target_h: int) -> bytes:
-    """Deterministically resize an RGB PNG via Pillow LANCZOS with bounded SHA-256 LRU memoization."""
     global _RESIZE_CACHE_BYTES
     key = (hashlib.sha256(pic).digest(), target_w, target_h)
     with _RESIZE_LOCK:
@@ -287,61 +302,37 @@ def _downsample_png(pic: bytes, target_w: int, target_h: int) -> bytes:
     return data
 
 
-def _fit_visual_budget(
-    frames: list[tuple[bytes, int, int]],
+def _compute_fitted_dims(
+    sizes: list[tuple[int, int]],
     *,
-    max_pixels: int = MAX_PIXELS,
-    max_tokens: int = MAX_VISUAL_TOKENS,
-    prior_frames: int = 0,
-    prior_tokens: int = 0,
+    avail_pixels: int,
+    avail_tokens: int,
     min_side: int = MIN_IMAGE_SIDE,
-) -> tuple[list[bytes], int]:
-    """Plan B: preserve newest frames at full resolution; proportionally downsample older historical frames.
-
-    Returns (final_png_list, total_pixels). Raises ValueError only when total frame count exceeds
-    MAX_IMAGES or even scaling every frame down to min_side cannot fit the budget.
-    """
-    n = len(frames)
-    if prior_frames + n > MAX_IMAGES:
-        raise ValueError("Too many visual pixels or frames")
+) -> list[tuple[int, int]] | None:
+    n = len(sizes)
     if n == 0:
-        return [], 0
-
-    avail_tokens = max_tokens - prior_tokens
-    avail_pixels = min(max_pixels, avail_tokens * 1024) if prior_tokens > 0 else max_pixels
+        return []
     if avail_tokens <= 0 or avail_pixels <= 0:
-        raise ValueError("Too many visual pixels or frames")
-
-    px = [w * h for _, w, h in frames]
-    tok = [_visual_tokens(w, h) for _, w, h in frames]
-    total_px = sum(px)
-    total_tok = sum(tok)
-    if total_px <= avail_pixels and total_tok <= avail_tokens:
-        return [pic for pic, _, _ in frames], total_px
-
-    min_dims = [_scaled_dims(w, h, 0.0, min_side) for _, w, h in frames]
+        return None
+    px = [w * h for w, h in sizes]
+    tok = [_visual_tokens(w, h) for w, h in sizes]
+    if sum(px) <= avail_pixels and sum(tok) <= avail_tokens:
+        return list(sizes)
+    min_dims = [_scaled_dims(w, h, 0.0, min_side) for w, h in sizes]
     min_px = [mw * mh for mw, mh in min_dims]
     min_tok = [_visual_tokens(mw, mh) for mw, mh in min_dims]
-
-    # Pick the smallest prefix frames[:k] to downsample so the maximum number of newest frames
-    # frames[k:] stay at 100% original resolution (crisp clarity + existing SHA-256 cache hits).
     chosen_k = None
     for k in range(1, n + 1):
-        kept_px = sum(px[k:])
-        kept_tok = sum(tok[k:])
-        rem_px = avail_pixels - kept_px
-        rem_tok = avail_tokens - kept_tok
+        rem_px = avail_pixels - sum(px[k:])
+        rem_tok = avail_tokens - sum(tok[k:])
         if rem_px >= sum(min_px[:k]) and rem_tok >= sum(min_tok[:k]):
             chosen_k = k
             break
     if chosen_k is None:
-        raise ValueError("Too many visual pixels or frames")
-
+        return None
     rem_px = avail_pixels - sum(px[chosen_k:])
     rem_tok = avail_tokens - sum(tok[chosen_k:])
-
-    # Water-filling proportional scale on frames[:chosen_k]: scale = sqrt(budget / total_old_pixels)
-    dims = [(frames[i][1], frames[i][2]) for i in range(chosen_k)]
+    dims = list(sizes[:chosen_k])
     for _ in range(10):
         cur_px = sum(w * h for w, h in dims)
         cur_tok = sum(_visual_tokens(w, h) for w, h in dims)
@@ -364,7 +355,6 @@ def _fit_visual_budget(
         flex_cur_px = sum(dims[i][0] * dims[i][1] for i in flex_idx)
         flex_cur_tok = sum(_visual_tokens(dims[i][0], dims[i][1]) for i in flex_idx)
         ratio = min(flex_rem_px / max(1, flex_cur_px), flex_rem_tok / max(1, flex_cur_tok))
-        # Slightly nudge below 1.0 when stuck on rounding boundary
         scale = math.sqrt(min(ratio, 0.995))
         changed = False
         for i in flex_idx:
@@ -372,7 +362,6 @@ def _fit_visual_budget(
             nw, nh = _scaled_dims(cw, ch, scale, min_side)
             if (nw, nh) == (cw, ch):
                 mw, mh = min_dims[i]
-                # Step down by one 32px patch grid step toward floor if still over budget
                 if cw > mw:
                     nw = max(mw, ((cw - 1) // 32) * 32)
                     nh = max(mh, min(ch, (int(round(ch * (nw / cw))) // 32) * 32))
@@ -384,43 +373,134 @@ def _fit_visual_budget(
                 changed = True
         if not changed:
             break
+    if sum(w * h for w, h in dims) > rem_px or sum(_visual_tokens(w, h) for w, h in dims) > rem_tok:
+        return None
+    return dims + list(sizes[chosen_k:])
 
-    # Final hard guard
-    final_old_px = sum(w * h for w, h in dims)
-    final_old_tok = sum(_visual_tokens(w, h) for w, h in dims)
-    if final_old_px > rem_px or final_old_tok > rem_tok:
+
+def _fit_visual_budget(
+    frames: list[tuple[bytes, int, int]],
+    *,
+    max_pixels: int = MAX_PIXELS,
+    max_tokens: int = MAX_VISUAL_TOKENS,
+    prior_frames: int = 0,
+    prior_tokens: int = 0,
+    min_side: int = MIN_IMAGE_SIDE,
+) -> tuple[list[bytes], int]:
+    n = len(frames)
+    if prior_frames + n > MAX_IMAGES:
         raise ValueError("Too many visual pixels or frames")
-
+    if n == 0:
+        return [], 0
+    avail_tokens = max_tokens - prior_tokens
+    avail_pixels = min(max_pixels, avail_tokens * 1024) if prior_tokens > 0 else max_pixels
+    target_dims = _compute_fitted_dims(
+        [(w, h) for _, w, h in frames],
+        avail_pixels=avail_pixels,
+        avail_tokens=avail_tokens,
+        min_side=min_side,
+    )
+    if target_dims is None:
+        raise ValueError("Too many visual pixels or frames")
     result: list[bytes] = []
     final_total_px = 0
-    for i, (pic, orig_w, orig_h) in enumerate(frames):
-        if i < chosen_k:
-            tw, th = dims[i]
-            if (tw, th) != (orig_w, orig_h):
-                pic = _downsample_png(pic, tw, th)
-            final_total_px += tw * th
-        else:
-            final_total_px += orig_w * orig_h
+    for (pic, orig_w, orig_h), (tw, th) in zip(frames, target_dims):
+        if (tw, th) != (orig_w, orig_h):
+            pic = _downsample_png(pic, tw, th)
+        final_total_px += tw * th
         result.append(pic)
     return result, final_total_px
 
 
-def _count_prior_pictures(messages) -> tuple[int, int]:
-    """Count already-projected Picture frames and visual tokens in saved previous_response_id messages."""
-    if not messages:
-        return 0, 0
-    from qwen_local.vision import Picture
+def _resolve_visual_timeline(
+    timeline: list[tuple[list, int, str, object]],
+    *,
+    max_images: int = MAX_IMAGES,
+    max_pixels: int = MAX_PIXELS,
+    max_tokens: int = MAX_VISUAL_TOKENS,
+    min_side: int = MIN_IMAGE_SIDE,
+) -> int:
+    if not timeline:
+        return 0
+    if len(timeline) > max_images:
+        for target_list, slot_idx, _, _ in timeline[:-max_images]:
+            target_list[slot_idx] = OMITTED_IMAGE_PLACEHOLDER
+        active = list(timeline[-max_images:])
+    else:
+        active = list(timeline)
 
-    frames = 0
-    tokens = 0
-    for msg in messages:
-        content = msg.get("content") if isinstance(msg, dict) else None
-        if isinstance(content, list):
-            for part in content:
-                if isinstance(part, Picture):
-                    frames += 1
-                    tokens += part.rows
-    return frames, tokens
+    materialized = []
+    for target_list, slot_idx, kind, payload in active:
+        if kind == "lazy_image":
+            ext, detail, blob = payload
+            items = parse("image", ext, detail, blob)
+            if len(items) != 1 or not isinstance(items[0], dict) or "png" not in items[0]:
+                raise ValueError("Unexpected decoded image payload")
+            png = base64.b64decode(items[0]["png"], validate=True)
+            w, h = struct.unpack_from(">II", png, 16)
+            materialized.append((target_list, slot_idx, "resizable", (png, w, h, None)))
+        elif kind == "ready_png":
+            png, w, h = payload
+            materialized.append((target_list, slot_idx, "resizable", (png, w, h, None)))
+        elif kind == "prior_pic":
+            pic: Picture = payload
+            if pic.source_png is not None and pic.width > 0 and pic.height > 0:
+                materialized.append(
+                    (target_list, slot_idx, "resizable", (pic.source_png, pic.width, pic.height, pic))
+                )
+            else:
+                materialized.append((target_list, slot_idx, "locked", pic))
+        else:
+            raise ValueError("Unknown timeline entry kind")
+
+    while materialized:
+        locked_tokens = sum(item[3].rows for item in materialized if item[2] == "locked")
+        locked_pixels = locked_tokens * 1024
+        resizable_indices = [i for i, item in enumerate(materialized) if item[2] == "resizable"]
+        resizable_sizes = [(materialized[i][3][1], materialized[i][3][2]) for i in resizable_indices]
+        if not resizable_indices:
+            if locked_tokens <= max_tokens:
+                return locked_pixels
+            ev_list, ev_idx, _, _ = materialized.pop(0)
+            ev_list[ev_idx] = OMITTED_IMAGE_PLACEHOLDER
+            continue
+        avail_tokens = max_tokens - locked_tokens
+        avail_pixels = min(max_pixels - locked_pixels, avail_tokens * 1024) if locked_tokens > 0 else max_pixels
+        target_dims = _compute_fitted_dims(
+            resizable_sizes,
+            avail_pixels=avail_pixels,
+            avail_tokens=avail_tokens,
+            min_side=min_side,
+        )
+        if target_dims is not None:
+            break
+        if len(materialized) == 1:
+            raise ValueError("Too many visual pixels or frames")
+        ev_list, ev_idx, _, _ = materialized.pop(0)
+        ev_list[ev_idx] = OMITTED_IMAGE_PLACEHOLDER
+
+    if not materialized:
+        return 0
+
+    to_project_pngs: list[bytes] = []
+    to_project_meta: list[tuple[list, int, bytes, int, int, tuple[int, int]]] = []
+    total_px = sum(item[3].rows * 1024 for item in materialized if item[2] == "locked")
+    for res_pos, mat_idx in enumerate(resizable_indices):
+        target_list, slot_idx, _, (orig_png, orig_w, orig_h, existing_pic) = materialized[mat_idx]
+        tw, th = target_dims[res_pos]
+        total_px += tw * th
+        if existing_pic is not None and existing_pic.current_dims == (tw, th):
+            target_list[slot_idx] = existing_pic
+            continue
+        png_for_vit = orig_png if (tw, th) == (orig_w, orig_h) else _downsample_png(orig_png, tw, th)
+        to_project_pngs.append(png_for_vit)
+        to_project_meta.append((target_list, slot_idx, orig_png, orig_w, orig_h, (tw, th)))
+
+    if to_project_pngs:
+        projected = project(to_project_pngs)
+        for (target_list, slot_idx, orig_png, orig_w, orig_h, dims), pic in zip(to_project_meta, projected):
+            target_list[slot_idx] = pic.with_source(orig_png, orig_w, orig_h, dims)
+    return total_px
 
 
 class Inputs:
@@ -431,7 +511,7 @@ class Inputs:
         self.videos = 0
         self.frame_count = 0
         self.started = time.monotonic()
-        self._pending: list[tuple[list, int, bytes, int, int]] = []
+        self._pending: list[tuple[list, int, str, object]] = []
 
     def parts(self, content):
         if not isinstance(content, list):
@@ -440,7 +520,8 @@ class Inputs:
             raise ValueError("Expected text or content parts")
         from qwen_local.session import as_text
 
-        normalized, local_frames = [], []
+        normalized = []
+        local_timeline: list[tuple[list, int, str, object]] = []
         for part in content:
             if isinstance(part, str) or (
                 isinstance(part, dict) and part.get("type") in ("text", "input_text", "output_text")
@@ -482,8 +563,8 @@ class Inputs:
             if sum(x is not None for x in (fid, data, url)) != 1:
                 raise ValueError("Provide exactly one source for each input")
             self.count += 1
-            if self.count > 16 or time.monotonic() - self.started > 120:
-                raise ValueError("Media request exceeds 16 sources or processing budget")
+            if time.monotonic() - self.started > 120:
+                raise ValueError("Media request exceeded processing time budget")
             mime = ""
             if fid is not None:
                 metadata, blob = self.uploads.get(self.scope, fid)
@@ -494,8 +575,8 @@ class Inputs:
             else:
                 mime, blob = inline(data if data is not None else url)
             self.used += len(blob)
-            if not 0 < len(blob) <= MAX_FILE or self.used > 32 << 20:
-                raise ValueError("Media limit is 20 MiB per file and 32 MiB total")
+            if not 0 < len(blob) <= MAX_FILE or self.used > MAX_REQUEST_MEDIA_BYTES:
+                raise ValueError("Media limit is 20 MiB per file and 256 MiB total per request")
             ext = PurePosixPath(name).suffix[1:].lower()
             if not re.fullmatch("[a-z0-9_]{0,20}", ext):
                 ext = ""
@@ -503,6 +584,13 @@ class Inputs:
                 mode = "image"
             if mode == "file" and (mime.startswith("video/") or ext in VIDEO):
                 mode = "video"
+            if mode == "image":
+                self.frame_count += 1
+                slot_idx = len(normalized)
+                normalized.append(None)
+                target = self._pending if self.defer_projection else local_timeline
+                target.append((normalized, slot_idx, "lazy_image", (ext, detail, blob)))
+                continue
             if mode == "video":
                 self.videos += 1
             if mode == "file":
@@ -517,50 +605,39 @@ class Inputs:
                     pic = base64.b64decode(item["png"], validate=True)
                     w, h = struct.unpack_from(">II", pic, 16)
                     self.frame_count += 1
-                    if self.frame_count > MAX_IMAGES:
-                        raise ValueError("Too many visual pixels or frames")
                     slot_idx = len(normalized)
                     normalized.append(None)
-                    if self.defer_projection:
-                        self._pending.append((normalized, slot_idx, pic, w, h))
-                    else:
-                        local_frames.append((slot_idx, pic, w, h))
+                    target = self._pending if self.defer_projection else local_timeline
+                    target.append((normalized, slot_idx, "ready_png", (pic, w, h)))
             if mode == "file":
                 normalized.append("\n[End of file]\n")
         if self.defer_projection:
             return normalized if any(p is None for p in normalized) else "".join(normalized)
-        if not local_frames:
+        if not local_timeline:
             return "".join(normalized)
-        fitted, fitted_px = _fit_visual_budget([(pic, w, h) for _, pic, w, h in local_frames])
-        self.pixels += fitted_px
-        if self.pixels > MAX_PIXELS:
-            raise ValueError("Too many visual pixels or frames")
-        projections = project(fitted)
-        for (slot_idx, _, _, _), projected in zip(local_frames, projections):
-            normalized[slot_idx] = projected
-        return normalized
+        self.pixels += _resolve_visual_timeline(local_timeline)
+        return normalized if any(isinstance(p, Picture) for p in normalized) else "".join(normalized)
 
     def resolve(self, *, prior_messages=None):
-        """Apply Plan B across all collected frames in chronological order and project them in one batch."""
-        if not self._pending:
+        timeline: list[tuple[list, int, str, object]] = []
+        if prior_messages:
+            for msg in prior_messages:
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list):
+                    for idx, part in enumerate(content):
+                        if isinstance(part, Picture):
+                            timeline.append((content, idx, "prior_pic", part))
+        if self._pending:
+            timeline.extend(self._pending)
+            self._pending = []
+        if not timeline:
             return
-        pending = self._pending
-        self._pending = []
-        prior_frames, prior_tokens = _count_prior_pictures(prior_messages)
-        fitted, total_px = _fit_visual_budget(
-            [(pic, w, h) for _, _, pic, w, h in pending],
-            prior_frames=prior_frames,
-            prior_tokens=prior_tokens,
-        )
-        self.pixels = total_px
-        projections = project(fitted)
-        for (target_list, slot_idx, _, _, _), projected in zip(pending, projections):
-            target_list[slot_idx] = projected
+        self.pixels = _resolve_visual_timeline(timeline)
 
 
 _PARSE_LOCK = threading.Lock()
 _PARSE_CACHE: "OrderedDict[tuple, tuple[int, list]]" = OrderedDict()
-_PARSE_CACHE_MAX_ITEMS = 64
+_PARSE_CACHE_MAX_ITEMS = 96
 _PARSE_CACHE_MAX_BYTES = 64 << 20
 _PARSE_CACHE_BYTES = 0
 
@@ -580,7 +657,7 @@ def parse(mode, ext, detail, blob):
             env=env(),
             input=blob,
             capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=30,
         )
     except subprocess.TimeoutExpired:

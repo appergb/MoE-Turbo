@@ -2,10 +2,12 @@
 
 import array
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -18,19 +20,33 @@ from qwen_local.lowbit_engine import (
     BASE,
     EDITION,
     MAX_CONTEXT,
-    PACKAGE_PLE,
     QUANTIZATION,
     REVISION,
+    SERVING_PLE,
     Decode,
     executable,
     poly_session,
 )
-from qwen_local.resume import awake
 from qwen_local.streaming import TokenStream
 from qwen_local.vision import Picture, expand
 
 MODEL = "Qwen4-35B-A3B"
 RESIDENT_CONTEXT = MAX_CONTEXT
+
+
+@contextlib.contextmanager
+def awake():
+    """Prevent Windows host idle-sleep while a generation is active; no-op on Linux/macOS."""
+    if sys.platform != "win32":
+        yield
+        return
+    set_state = ctypes.windll.kernel32.SetThreadExecutionState
+    previous = set_state(0x80000001)
+    try:
+        yield
+    finally:
+        if previous:
+            set_state(previous)
 
 
 class BudgetError(ValueError):
@@ -64,8 +80,6 @@ def output_budget(requested, input_tokens, context, default=16384):
 
 
 def prompt_anchor(ids):
-    # Preserve the large stable document if the caller rewrites the last question.
-    # The other mark immediately before the last token still handles exact retries.
     if len(ids) >= 16384:
         return len(ids) - 256
     if len(ids) >= 2048:
@@ -73,7 +87,7 @@ def prompt_anchor(ids):
     return None
 
 
-DEFAULT_EFFORT = "xhigh"
+DEFAULT_EFFORT = None
 DEFAULT_MAX_OUTPUT_TOKENS = 131072
 EFFORT = {
     "high": "high",
@@ -85,6 +99,56 @@ EFFORT = {
     "none": "off",
     "off": "off",
 }
+
+
+def resolve_effort(req, tok):
+    """Follow client-sent reasoning effort without imposing a server default.
+
+    When the client omits all reasoning controls, delegates directly to
+    Qwen4ChatEncoder native defaults (None -> high).
+    """
+    reasoning = req.get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, dict):
+        raise ValueError("reasoning must be an object")
+    ctk = req.get("chat_template_kwargs")
+    if ctk is not None and not isinstance(ctk, dict):
+        raise ValueError("chat_template_kwargs must be an object")
+    raw_effort = req.get("reasoning_effort")
+    if isinstance(raw_effort, str) and not raw_effort.strip():
+        raw_effort = None
+    if raw_effort is None and isinstance(reasoning, dict):
+        raw_effort = reasoning.get("effort")
+        if isinstance(raw_effort, str) and not raw_effort.strip():
+            raw_effort = None
+    if raw_effort is None and isinstance(ctk, dict):
+        raw_effort = ctk.get("reasoning_effort")
+        if isinstance(raw_effort, str) and not raw_effort.strip():
+            raw_effort = None
+    if "enable_thinking" in req:
+        enable_thinking = req.get("enable_thinking")
+    elif isinstance(ctk, dict) and "enable_thinking" in ctk:
+        enable_thinking = ctk.get("enable_thinking")
+    else:
+        enable_thinking = None
+    if enable_thinking is not None and type(enable_thinking) is not bool:
+        raise ValueError("enable_thinking must be boolean")
+    mapped = None
+    if raw_effort is not None:
+        if not isinstance(raw_effort, str):
+            raise ValueError("Unknown reasoning effort")
+        mapped = EFFORT.get(raw_effort.strip().lower())
+        if not mapped:
+            raise ValueError("Unknown reasoning effort")
+    encoder = getattr(tok, "encoder", None)
+    if encoder is not None and hasattr(encoder, "normalize_thinking_controls"):
+        return encoder.normalize_thinking_controls(enable_thinking, mapped)
+    if enable_thinking is False:
+        if mapped is not None and mapped != "off":
+            raise ValueError("Conflicting enable_thinking and reasoning_effort")
+        return "off"
+    if enable_thinking is True and mapped == "off":
+        raise ValueError("Conflicting enable_thinking and reasoning_effort")
+    return mapped or "high"
 
 
 def json_text(x):
@@ -206,8 +270,6 @@ def parse_completion(tok, effort, raw, tools):
         if name != c["name"] or name not in schema:
             raise ModelOutputError("The model returned an undeclared tool")
         args = c["arguments"]
-        # The checkpoint parser JSON-decodes all parameters. Tool schemas
-        # declaring strings must preserve source, whitespace and quoted IDs.
         for k in args:
             spec = schema.get(name, {}).get(k, {})
             if isinstance(spec, dict) and spec.get("type") == "string":
@@ -223,20 +285,17 @@ def parse_completion(tok, effort, raw, tools):
 
 
 def digest(session, effort, tools, messages):
-    # Avoid escaping a multi-MiB document into JSON on every tool round.
-    # Normalized input always has string content, so the digest object is unambiguous.
     doc = []
     for message in messages:
         text = message.get("content") or ""
         if len(text) > 65536:
             message = dict(message, content={"sha256": hashlib.sha256(text.encode()).hexdigest()})
         doc.append(message)
-    # Schema and argument order affect rendering. Treat reordered input as a miss.
     return hashlib.sha256(json_text([session, effort, tools, doc]).encode()).digest()
 
 
 class History:
-    """Bounded immutable continuations keyed by session, render parameters and visible transcript."""
+    """Bounded immutable continuations keyed by tenant-scoped session, render parameters and transcript."""
 
     def __init__(self, tok):
         self.tok = tok
@@ -251,9 +310,6 @@ class History:
 
     @staticmethod
     def _fingerprint(session, prefix, text):
-        # Include prior rendered token IDs (roles, effort, tools and earlier
-        # data) and the actual replayed bytes. An anonymous response ID may
-        # change on every request, but the client scope is stable.
         scope = session[:2] if isinstance(session, tuple) else ("local", "")
         h = hashlib.sha256(json_text(scope).encode())
         h.update(len(prefix).to_bytes(8, "little"))
@@ -262,9 +318,6 @@ class History:
         return h.digest()
 
     def mark_boundaries(self, session, ids, thought, raw):
-        # Generated BPE pieces can be different from a fresh tokenization of
-        # exactly the same Unicode. Store only byte lengths, never text or
-        # token IDs, for clients that send their own transcript (store=false).
         if len(raw) < 128 or not thought or thought != thought.strip():
             return
         if self.tok.tokenize_segment(thought) == raw:
@@ -356,7 +409,7 @@ class History:
 
 def sampling(req):
     opts = {}
-    for k, low, high in [("temperature", 0, 2), ("top_p", 0, 1), ("top_k", 0, 248320), ("min_p", 0, 1)]:
+    for k, low, high in [("temperature", 0, 2), ("top_p", 0, 1), ("top_k", 0, 248320), ("min_p", 0, 1), ("presence_penalty", -2, 2)]:
         value = req.get(k)
         if value is None:
             continue
@@ -366,7 +419,7 @@ def sampling(req):
             or (k == "top_k" and not isinstance(value, int))
         ):
             raise ValueError("Invalid " + k)
-        opts[k] = value
+        opts["penalty_present" if k == "presence_penalty" else k] = value
     return opts
 
 
@@ -465,9 +518,9 @@ class LocalSession:
             revision=REVISION,
             backend=self.backend,
             quantization=QUANTIZATION,
-            ple=PACKAGE_PLE,
+            ple=SERVING_PLE,
             kv_format="q8_0",
-            kv_backing="cuda_vmm_device_host",
+            kv_backing="kv_block_cache_4096_pinned_host" if (self.capacity >= 65536 and self.slots <= 1) else "cuda_vmm_device_host",
             kv_index="bf16" if os.environ.get("QWEN_KV_INDEX_BF16", "1") == "1" else "fp32",
             effort=DEFAULT_EFFORT,
             default_reasoning_effort=DEFAULT_EFFORT,
@@ -500,7 +553,7 @@ class LocalSession:
             backend=self.backend,
             threads=self.threads,
             greedy=False,
-            ple=PACKAGE_PLE,
+            ple=SERVING_PLE,
             draft="df2",
             result=self.verbose,
             fresh_profile=False,
@@ -548,9 +601,7 @@ class LocalSession:
             raise ValueError("Unknown model")
         if req.get("n", 1) != 1 or req.get("stop") or req.get("logprobs"):
             raise ValueError("Only one text completion without custom stop strings or logprobs is supported")
-        effort = EFFORT.get(req.get("reasoning_effort") or DEFAULT_EFFORT)
-        if not effort:
-            raise ValueError("Unknown reasoning effort")
+        effort = resolve_effort(req, self.tok)
         tool_choice = req.get("tool_choice") or "auto"
         forced_name = None
         if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
@@ -588,10 +639,38 @@ class LocalSession:
                 msgs[0] = dict(msgs[0], content=msgs[0]["content"] + "\n" + instruction)
             else:
                 msgs.insert(0, dict(role="system", content=instruction))
-        if pictures:
-            ids, turn = expand(chat_ids(self.tok, msgs, effort, tools), pictures), None
-        else:
-            ids, turn = self.history.prepare(session, effort, tools, msgs)
+        def _build_ids(cur_msgs, cur_pics):
+            if cur_pics:
+                return expand(chat_ids(self.tok, cur_msgs, effort, tools), cur_pics), None
+            return self.history.prepare(session, effort, tools, cur_msgs)
+
+        ids, turn = _build_ids(msgs, pictures)
+        if req.get("truncation") == "auto" and len(ids) >= self.capacity:
+            # Drop oldest non-system/developer turns (keeping assistant tool_calls paired with tool outputs)
+            while len(ids) >= self.capacity:
+                drop_idx = next(
+                    (i for i, m in enumerate(msgs) if m["role"] not in ("system", "developer")),
+                    None,
+                )
+                if drop_idx is None or drop_idx >= len(msgs) - 1:
+                    break
+                drop_end = drop_idx + 1
+                if msgs[drop_idx]["role"] == "assistant" and msgs[drop_idx].get("tool_calls"):
+                    while drop_end < len(msgs) - 1 and msgs[drop_end]["role"] == "tool":
+                        drop_end += 1
+                if drop_end >= len(msgs):
+                    break
+                removed_img_count = sum(
+                    1
+                    for m in msgs[drop_idx:drop_end]
+                    if isinstance(m.get("content"), list)
+                    for part in m["content"]
+                    if isinstance(part, dict) and part.get("type") == "image"
+                )
+                del msgs[drop_idx:drop_end]
+                if removed_img_count:
+                    del pictures[:removed_img_count]
+                ids, turn = _build_ids(msgs, pictures)
         return ids, turn, pictures, msgs, tools, tool_choice, effort, validator, strict
 
     def count_input(self, req, session=""):
@@ -676,12 +755,17 @@ class LocalSession:
             raise
         finally:
             self.last_used = time.monotonic()
+        max_tc = req.get("max_tool_calls")
+        if max_tc is not None and len(calls) > max_tc:
+            calls = calls[:max_tc]
         reply = {"role": "assistant", "content": text or None}
         if raw["thinking_tokens"]:
-            reply["reasoning_content"] = self.tok.model.decode(raw["ids"][: raw["thinking_tokens"]])
+            t_ids = list(raw["ids"][: raw["thinking_tokens"]])
+            reply["reasoning_content"] = self.tok.model.decode(t_ids)
+            reply["_thinking_ids"] = t_ids
             if not pictures and raw["finish"] == "stop":
                 self.history.mark_boundaries(
-                    session, ids, reply["reasoning_content"], raw["ids"][: raw["thinking_tokens"]]
+                    session, ids, reply["reasoning_content"], t_ids
                 )
         if job.sink and calls:
             for call, (item, _) in zip(calls, job.sink.calls):
@@ -703,7 +787,7 @@ class LocalSession:
             image_tokens=sum(p.rows for p in pictures),
             effort=effort,
             quantization=QUANTIZATION,
-            ple=PACKAGE_PLE,
+            ple=SERVING_PLE,
             kv_format="q8_0",
             kv_index="bf16" if os.environ.get("QWEN_KV_INDEX_BF16", "1") == "1" else "fp32",
             loaded_now=False,

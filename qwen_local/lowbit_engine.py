@@ -1,19 +1,13 @@
-"""Native Qwen4 launch configuration and offline measurement helpers."""
+"""Native Qwen4 SM89 production engine configuration and package verification."""
 
-import array
-import codecs
 import contextlib
 import hashlib
 import json
 import os
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from time import perf_counter
 
@@ -22,9 +16,10 @@ from setup_tools.fetch_lowbit import BASE, FILES, HERETIC_DIR, HERETIC_REVISION
 
 POLY = BASE / "poly"
 TN = BASE / "tn" / "llama.cpp" / "build" / "bin"
-GGUF_BACKENDS = ("iq3", "iq2", "iq4", "q4", "q5", "q6")
 LOCAL_ENGINE = POLY / "qwen4-sm89.exe"
 MAX_CONTEXT = 1048576
+DEFAULT_CONTEXT = 262144
+CONTEXT_CONFIG_FILE = Path(__file__).resolve().parents[1] / "config" / "context.txt"
 EDITION = json.loads(Path(__file__).with_name("edition.json").read_bytes())["edition"]
 if EDITION not in ("original", "heretic-v3"):
     raise ValueError("Unknown model edition")
@@ -35,22 +30,100 @@ QUANTIZATION = "Q4_K_Pure" if COMMUNITY else "UD-Q4_K_M"
 REVISION = HERETIC_REVISION if COMMUNITY else "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
 WEIGHT_SOURCE = "heretic" if COMMUNITY else "q4"
 PACKAGE_PLE = "iq4_nl"
+# The published IQ4_NL second shard stays the package identity. Serving reads the
+# same n-gram table at Q8_0: 7.58% -> 0.53% row error vs BF16, and each 136 B row
+# is still one 4 KiB direct read, so the SSD request rate is unchanged.
+SERVING_PLE = "q8_0"
+PLE_CACHE = {
+    PACKAGE_PLE: DEFAULT_PLE_CACHE,
+    SERVING_PLE: POLY / "ple-cache-q8.bin",
+    "q8": POLY / "ple-cache-q8.bin",
+    "bf16": POLY / "ple-cache-bf16.bin",
+}
+
+
+def load_context_config(path: Path | None = None, *, default: int = DEFAULT_CONTEXT) -> int:
+    """Read the configured context length from config/context.txt (re-read on every restart)."""
+    target = Path(path) if path is not None else CONTEXT_CONFIG_FILE
+    if not target.is_file():
+        return default
+    values: list[str] = []
+    for line in target.read_text(encoding="utf-8-sig").splitlines():
+        clean = line.split("#", 1)[0].strip()
+        if clean:
+            values.append(clean)
+    if not values:
+        return default
+    if len(values) != 1:
+        raise ValueError(f"Expected a single context length value in {target}, got {len(values)} lines.")
+    return parse_context_value(values[0], source=str(target))
+
+
+def parse_context_value(raw_value: str, *, source: str = "configuration") -> int:
+    """Parse and validate a context length token string (integer, 0=1M, or K/M shorthand)."""
+    raw = str(raw_value).replace(",", "").replace("_", "").strip().lower()
+    if raw.endswith("m") and raw[:-1].isdigit():
+        value = int(raw[:-1]) * 1024 * 1024
+    elif raw.endswith("k") and raw[:-1].isdigit():
+        value = int(raw[:-1]) * 1024
+    else:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid context length {raw_value!r} in {source}. "
+                f"Use an integer between 8192 and {MAX_CONTEXT}, 0 for 1M, or shorthand like 256k / 1m."
+            ) from exc
+    if value < 0 or (value and not 8192 <= value <= MAX_CONTEXT):
+        raise ValueError(
+            f"Context length {value} in {source} is out of range. "
+            f"Use 0 (for {MAX_CONTEXT}) or an integer between 8192 and {MAX_CONTEXT}."
+        )
+    return value
+
+
+def resolve_context(explicit: int | None = None, *, path: Path | None = None) -> tuple[int, str]:
+    """Resolve context length with precedence: explicit CLI flag > config/context.txt > QWEN_CONTEXT > default."""
+    if explicit is not None:
+        return parse_context_value(str(explicit), source="--context"), "cli"
+    target = Path(path) if path is not None else CONTEXT_CONFIG_FILE
+    if target.is_file():
+        return load_context_config(target, default=DEFAULT_CONTEXT), str(target)
+    env_raw = os.getenv("QWEN_CONTEXT", "").strip()
+    if env_raw:
+        return parse_context_value(env_raw, source="QWEN_CONTEXT"), "env"
+    return DEFAULT_CONTEXT, "default"
 
 
 def kv_format(context, backend="q4"):
-    # Exact dual-tier CUDA VMM (32K GPU GDDR6 tier + up to 1M host pinned tier) keeps Q8_0 KV at 1M context.
     return "q8_0"
 
 
 def setup_production():
-    """Fence off one-shot experimental overrides from the deployed service."""
+    """Fence off experimental overrides from the production inference server."""
+    keep = {
+        "QWEN_LOCAL_ADMIN",
+        "QWEN_LOCAL_KEY",
+        "QWEN_API_KEY",
+        "QWEN_API_KEYS",
+        "QWEN_API_KEYS_FILE",
+        "QWEN_HOST",
+        "QWEN_PORT",
+        "QWEN_ALLOWED_HOSTS",
+        "QWEN_CORS_ORIGINS",
+        "QWEN_MAX_QUEUE",
+        "QWEN_PARALLEL",
+        "QWEN_THREADS",
+        "QWEN_CONTEXT",
+        "QWEN_ALLOW_ANONYMOUS",
+    }
     for key in list(os.environ):
-        if key.startswith(("QWEN_", "STRATA_")) and key not in ("QWEN_LOCAL_ADMIN", "QWEN_LOCAL_KEY"):
+        if key.startswith(("QWEN_", "STRATA_")) and key not in keep:
             del os.environ[key]
     if not LOCAL_ENGINE.is_file():
         raise RuntimeError("Missing deployed SM89 engine")
-    if not available("q4", "df2"):
-        raise RuntimeError(f"Incomplete {EDITION} package. Run Qwen4.cmd check --full")
+    if not available("q4", "df2") or not model_path("ple").is_file():
+        raise RuntimeError(f"Incomplete {EDITION} package. Run `python local.py check --full`.")
     if not second_shard(model_path("q4")).samefile(model_path("q4-ple")):
         raise RuntimeError("Mismatched n-gram companion file")
     os.environ["QWEN_POLY_EXE"] = str(LOCAL_ENGINE)
@@ -64,6 +137,7 @@ def production_files():
     yield TN / "cublasLt64_13.dll", "b956f770feb0005a087a7c8f7becf0c2f51496997dc4bbc3080f4a4feee16a03"
     for key in ("q4", "q4-ple"):
         yield model_path(key), FILES[key.replace("q4", WEIGHT_SOURCE)][2]
+    yield model_path("ple"), FILES["ple"][2]
     for key in ("df2", "df2-cfg"):
         yield BASE / "df2" / FILES[key][1], FILES[key][2]
     local = json.loads(Path(__file__).with_name("package.json").read_bytes())["files"]
@@ -86,7 +160,7 @@ def production_files():
 
 
 def verify_package(*, full=False):
-    """Hash changed files before loading. Cache by NTFS file identity and time."""
+    """Hash changed files before loading. Cache by filesystem identity and time."""
     stamp = BASE.parent / "runtime" / "verified.json"
     try:
         known = json.loads(stamp.read_bytes()) if not full else {}
@@ -114,35 +188,13 @@ def verify_package(*, full=False):
     if verified != known:
         stamp.parent.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=stamp.parent, delete=False) as f:
-            f.write(json.dumps(verified, indent=2).encode())
+            f.write(json.dumps(verified, indent=2).encode("utf-8"))
         Path(f.name).replace(stamp)
 
 
 def executable():
     default = LOCAL_ENGINE if LOCAL_ENGINE.is_file() else POLY / "strata-poly.exe"
     return Path(os.environ.get("QWEN_POLY_EXE", str(default)))
-
-
-def engine_metadata():
-    path = executable()
-    with path.open("rb") as file:
-        sha = hashlib.file_digest(file, "sha256").hexdigest()
-    options = {
-        k: v
-        for k, v in env().items()
-        if k.startswith(("QWEN_KV_", "QWEN_CPU_", "QWEN_OVERLAY_", "QWEN_HOT_", "STRATA_POLY_"))
-        or k
-        in (
-            "QWEN_TOP20",
-            "QWEN_VERIFY_DEPTH",
-            "QWEN_HOT_RAM",
-            "STRATA_PLE_CACHE_ROWS",
-            "QWEN_BF16_TOKENS",
-            "STRATA_QWEN4_PLE_AHEAD",
-            "STRATA_COLD_POOL",
-        )
-    }
-    return dict(exe=str(path), sha256=sha, options=options)
 
 
 def model_path(key):
@@ -178,26 +230,31 @@ def second_shard(model):
     return companion
 
 
-def env():
+def env(context=262144, slots=1):
     variables = os.environ.copy()
-    variables.pop("QWEN_LOCAL_KEY", None)
-    variables.pop("QWEN_LOCAL_ADMIN", None)
+    for secret in ("QWEN_LOCAL_KEY", "QWEN_LOCAL_ADMIN", "QWEN_API_KEY", "QWEN_API_KEYS"):
+        variables.pop(secret, None)
     cuda = Path(variables.get("CUDA_PATH_V12_8", variables.get("CUDA_PATH", ""))) / "bin"
-    variables["PATH"] = os.pathsep.join([str(cuda), str(TN), variables["PATH"]])
-    # Compute dynamic RAM-safe cold-expert DDR5 mirror cap + GPU-pinning cap.
-    # Keep 100% of cold experts (12.5 GiB) in contiguous DDR5 RAM for full-speed CPU MoE
-    # and zero SSD page faults. On 32 GiB Windows WDDM hosts (shared GPU pinned RAM cap
-    # ~50% of RAM = ~15.8 GiB), pin only the hottest ~3.0 GiB via cudaHostRegister so
-    # >10.5 GiB of WDDM pinned headroom remains free for full 1M-context lossless Q8_0 KV.
+    variables["PATH"] = os.pathsep.join([str(cuda), str(TN), variables.get("PATH", "")])
+    # Compute dynamic RAM-safe cold-expert DDR5 mirror cap + context/slots-aware GPU-pinning cap.
+    # On 32 GiB Windows WDDM hosts (shared GPU pinned RAM cap ~50% of RAM), reserve exact
+    # worst-case Q8_0 host KV for (context, slots) plus ~3.0 GiB fixed UVA/DWM/staging overhead.
     try:
         import psutil
+
         vm = psutil.virtual_memory()
-        total_gib = vm.total / (1024 ** 3)
-        avail_gib = vm.available / (1024 ** 3)
+        total_gib = vm.total / (1024**3)
+        avail_gib = vm.available / (1024**3)
         mirror_gib = max(6, min(14, int(max(avail_gib - 6.0, 14.0 if total_gib >= 30.0 else 6.0))))
         if os.name == "nt" and total_gib <= 36.0:
-            # Reserve ~10.5 GiB for 1M Q8_0 host KV + ~2.2 GiB fixed UVA/DWM/staging overhead
-            pin_gib = round(max(2.5, min(14.0, total_gib * 0.48 - 12.2)), 1)
+            n_seqs = (slots + 1) if slots > 1 else 1
+            kv_dev_rows = 16384 if slots <= 1 else (8192 if slots <= 3 else 6144)
+            host_kv_bytes = sum(
+                max(0, context - min(context, (2 * kv_dev_rows) if s == 0 else kv_dev_rows)) * 10880
+                for s in range(n_seqs)
+            )
+            host_kv_gib = host_kv_bytes / (1024**3)
+            pin_gib = round(max(1.5, min(8.0, total_gib * 0.48 - 3.0 - host_kv_gib)), 1)
             variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", str(pin_gib))
     except Exception:
         mirror_gib = 14
@@ -232,58 +289,21 @@ def env():
     variables.setdefault("STRATA_QSA_V3", "1")
     variables.setdefault("STRATA_POLY_PREFILL_FAST", "1")
     variables.setdefault("STRATA_POLY_HC_UP_FUSED", "1")
+    # Hyper-Connection rows stay native Q8_0 (FP8 E4M3: +2.6% row error, Q6_K: +2.0%).
+    variables.setdefault("STRATA_POLY_HC_NATIVE", "1")
     return variables
-
-
-def cache_options(context, backend):
-    # On Windows an explicit hot set makes the engine trim cold mmap pages
-    # during a long prefill. Keep room for host KV, FP32 checkpoints and WDDM.
-    if context <= 32768 and backend not in ("q5", "q6"):
-        return ["--ram-experts-mib", "-1"]
-    import psutil
-
-    free = psutil.virtual_memory().available >> 20
-    row = 576 if context > 524288 else 1088
-    pinned = ((context * row * 10 + (1 << 20) - 1) >> 20) if context >= 65536 else 0
-    large = context > 524288 and backend == "q4"
-    # Keep room for Windows and active applications while the expert
-    # pool and the long prompt's transient prefill buffers coexist.
-    reserve = 5120 if large else 5376
-    # Keep room for FP32 marks and the running desktop. A full million
-    # tokens reserves 5760 MiB of host KV on top of the expert budget.
-    cap = (13824 if context >= 983040 else 14592) if large else 16384
-    budget = max(1024, min(cap, (free - pinned - reserve) // 256 * 256))
-    flags = ["--ram-experts-mib", str(budget)]
-    if context > 524288:
-        flags += ["--conversation-cache-min-free-mib", "1152" if large else "2048"]
-    if context >= 65536:
-        flags += [
-            "--kv-block-cache",
-            "8192" if large else "4096",
-            "--kv-block-stage-above",
-            "0",
-            "--prompt-batch",
-            "2048",
-            "--stage-ahead",
-            "512",
-            "--stage-ring",
-            "1",
-        ]
-    return flags
 
 
 def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slots=0):
     if ple is None:
-        ple = PACKAGE_PLE if key == "q4" else "q8"
-    if key == "q4" and ple != PACKAGE_PLE:
+        ple = SERVING_PLE if key == "q4" else "q8"
+    if key == "q4" and ple not in (PACKAGE_PLE, SERVING_PLE):
         raise ValueError(f"{QUANTIZATION} must use its original second shard")
     if key != "q4" and ple == PACKAGE_PLE:
         raise ValueError("This PLE belongs to UD-Q4_K_M")
     model = model_path(key)
     second_shard(model)
     large = context > 524288
-    # The resident batch engine maps an address range, not a fully materialized
-    # context. Keep Q8 KV and FP32 index semantics from short through long turns.
     kv = "q8_0" if slots else kv_format(context, key)
     engine = str(executable())
     prefix_dir = BASE.parent / "runtime" / "prefix-cache"
@@ -300,13 +320,11 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         str(context),
         "--kv",
         kv,
-        "--vram-physical",
         "--vram-pool",
         "--vram-reserve-mib",
-        "512" if multi_batch else "208",
+        ("384" if context <= 262144 else "512") if multi_batch else ("448" if context <= 262144 else "512"),
         "--dense-requant",
         "q6_k",
-        "--hc-fp8",
         "--snap-dtype",
         "bf16",
         "--expert-profile",
@@ -315,7 +333,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         str(threads),
         "--eos-ids",
         "248044,248046",
-        "--ple-direct" if large or ple in ("bf16", PACKAGE_PLE) else "--ple-mmap",
+        "--ple-direct" if large or key == "q4" or ple in ("bf16", PACKAGE_PLE) else "--ple-mmap",
         "--expert-swaps",
         "0",
         "--window",
@@ -354,6 +372,9 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--conversation-cache-disk-min-tokens",
         "512",
     ]
+    if not multi_batch and context >= 65536:
+        # Bit-exact Q8_0 4K VRAM ring + 4096x4-cell VRAM LRU block cache (keeps CUDA graphs + DFlash2 active).
+        cmd += ["--kv-block-cache", "4096", "--kv-block-stage-above", "0"]
     if multi_batch:
         cmd += [
             "--batch",
@@ -368,6 +389,8 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         ]
     if ple == "bf16":
         cmd += ["--ple-gguf", str(model_path("ple-bf16"))]
+    elif key == "q4" and ple == SERVING_PLE:
+        cmd += ["--ple-gguf", str(model_path("ple"))]
     if draft == "none":
         cmd.append("--no-draft")
     else:
@@ -401,7 +424,7 @@ def child_process(cmd, stderr, *, environment=None, **kwargs):
         env=environment if environment is not None else env(),
         stdin=subprocess.PIPE,
         stderr=stderr,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         **kwargs,
     )
     try:
@@ -427,6 +450,8 @@ def child_process(cmd, stderr, *, environment=None, **kwargs):
 
 class Decode:
     def __init__(self, tok, effort, stream=True):
+        import codecs
+
         self.tok = tok
         self.stream = stream
         self.ids = []
@@ -446,8 +471,6 @@ class Decode:
             return
         elif self.answer is not None:
             print(self.decoder.decode(self.tok.model.decode_single_token_bytes(token)), end="", flush=True)
-        elif len(self.ids) % 512 == 0:
-            print(f"thinking: {len(self.ids)} tokens", file=sys.stderr, flush=True)
 
     def rate(self, first, end):
         if end - first <= 1:
@@ -493,146 +516,9 @@ def sample_args(args):
     }
 
 
-def poly_request(proc, ids, args, output, *, turn_at=None, progress=None):
-    pictures = getattr(args, "pictures", ())
-    with contextlib.ExitStack() as stack:
-        mode = "GEN"
-        image_args = ""
-        if pictures:
-            directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="frames-", dir=BASE)))
-            path = directory / "input.sve"
-            with path.open("wb") as f:
-                for picture in pictures:
-                    f.write(picture.record)
-            mode = "GENI"
-            image_args = " image_pad=248056 " + path.relative_to(BASE.parent).as_posix()
-        return _generate_frame(proc, ids, args, output, mode, image_args, turn_at, progress)
-
-
-def _generate_frame(proc, ids, args, output, mode, image_args, turn_at, progress):
-    events = []
-    fields = " ".join(f"{key}={val}" for key, val in sample_args(args).items())
-    if getattr(args, "serial_tools", False):
-        fields += " one_tool=1"
-    if turn_at is not None and 0 < turn_at < len(ids):
-        fields += f" turn_at={turn_at}"
-    begin = perf_counter()
-    # Poly.14 accepts a length-delimited little-endian int32 frame. A fresh
-    # frame still contains every id, so the engine can verify prefix identity.
-    if isinstance(ids, array.array) and ids.typecode == "i" and sys.byteorder == "little":
-        payload = ids
-    else:
-        payload = array.array("i", ids)
-        if sys.byteorder == "big":
-            payload.byteswap()
-    proc.stdin.write(f"{mode} {args.max_new} {fields}{image_args} bin={len(payload)}\n".encode("ascii"))
-    proc.stdin.write(payload)
-    proc.stdin.flush()
-    for line in proc.stdout:
-        if line.startswith(b"T "):
-            output.token(int(line[2:]))
-        elif line.startswith(b"TTRACE "):
-            events.append(json.loads(line[7:]))
-        elif line.startswith(b"PP "):
-            pos = int(line.split()[1])
-            if progress:
-                progress(pos, len(ids))
-            if pos % 32768 == 0 or (pos == len(ids) and (output.stream or pos > 16384)):
-                print(line.decode().strip(), file=sys.stderr, flush=True)
-        elif line.startswith(b"ERR"):
-            raise RuntimeError(line.decode(errors="replace"))
-        elif line.startswith(b"DONE "):
-            f = line.decode().split()
-            if int(f[2]) != len(ids) or int(f[1]) - len(output.ids) not in (0, 1):
-                raise RuntimeError(f"inconsistent generation summary: {f}")
-            metrics = {}
-            for e in events:
-                if e.get("kind") == "verify_cost":
-                    metrics.setdefault("verify_cost", []).append(e)
-                if e.get("kind") == "draft_history":
-                    metrics["draft_history_reused"] = e["reused"]
-                    metrics["draft_history_processed"] = e["processed"]
-                if e.get("kind") == "kv_decode":
-                    ring, hits, miss = (e[k] for k in ("ring_cells", "cache_cells", "miss_cells"))
-                    metrics["kv_decode"] = {
-                        **e,
-                        "resident_fraction": (ring + hits) / (ring + hits + miss)
-                        if ring + hits + miss
-                        else None,
-                        "historical_hit_fraction": hits / (hits + miss) if hits + miss else None,
-                    }
-            windows = [event for event in events if event.get("kind") == "decode_window"]
-            if windows:
-                metrics["timing"] = {
-                    k: round(sum(event.get(k, 0) for event in windows), 3)
-                    for k in (
-                        "tokens",
-                        "dur_ms",
-                        "cpu_ms",
-                        "htod_bytes",
-                        "gpu_experts",
-                        "cpu_experts",
-                        "swapped_experts",
-                    )
-                }
-            return {
-                **output.result(begin),
-                **metrics,
-                "finish": f[5],
-                "engine_prefill_ms": float(f[3]),
-                "engine_decode_ms": float(f[4]),
-                "draft_accepted": int(f[6]),
-                "draft_offered": int(f[7]),
-                "prefix_reused": int(f[8]),
-                "expert_gpu_hits": int(f[9]),
-                "expert_total": int(f[10]),
-                **({"events": events} if events else {}),
-            }
-    raise RuntimeError(f"PolyStrata exited mid-generation ({proc.wait()})")
-
-
-def transfer_session(proc, path, *, save, packed=False):
-    """Exchange a native, checksummed session between compatible workers."""
-    command, reply = ("SAVE", b"SAVED") if save else ("RESTORE", b"RESTORED")
-    if packed:
-        command += "2"
-    name = str(Path(path).absolute())
-    if any(ch in name for ch in "\n\r\0"):
-        raise ValueError("Invalid session path")
-    proc.stdin.write(f"{command} {name}\n".encode("utf8"))
-    proc.stdin.flush()
-    for line in proc.stdout:
-        if line.startswith(b"SESSION "):
-            continue
-        if line.startswith(b"SERR "):
-            return dict(ok=False, error=line.split()[1].decode("ascii", "replace"))
-        if line.startswith(reply + b" "):
-            _, tokens, size, ms = line.split()
-            return dict(ok=True, tokens=int(tokens), size=int(size), seconds=float(ms) / 1000, packed=packed)
-        raise RuntimeError("Unexpected native session transfer result")
-    raise RuntimeError(f"Native session transfer failed ({proc.wait()})")
-
-
-def production_env(context, threads):
-    values = env()
-    if context > 524288:
-        values.update(
-            QWEN_KV_DUAL_MMA="3",
-            QWEN_HOT_PRESSURE="1",
-            QWEN_HOT_TRADES="12",
-            QWEN_CPU_BELL_POLL="16",
-            QWEN_CPU_DOWN_TILE="64",
-        )
-        if os.cpu_count() == 32 and "Intel" in values.get("PROCESSOR_IDENTIFIER", "") and threads == 8:
-            values["QWEN_CPU_MAIN"] = "0"
-    return values
-
-
 @contextlib.contextmanager
 def poly_session(args, context, folder, extra=()):
     profile = Path(folder) / "expert.prof"
-    persist = False
-    local = DEFAULT_PROFILE
     shutil.copyfile(DEFAULT_PROFILE, profile)
     slots = getattr(args, "slots", 0)
     cmd = poly_command(
@@ -641,8 +527,10 @@ def poly_session(args, context, folder, extra=()):
     load = perf_counter()
     if getattr(args, "production", False) and (
         args.backend != "q4"
-        or args.ple != PACKAGE_PLE
-        or "--ple-gguf" in cmd
+        or args.ple != SERVING_PLE
+        or cmd.count("--ple-gguf") != 1
+        or cmd[cmd.index("--ple-gguf") + 1] != str(model_path("ple"))
+        or "--hc-fp8" in cmd
         or executable() != LOCAL_ENGINE
         or any(k.startswith("QWEN_OVERLAY_") or k == "QWEN_BF16_TOKENS" for k in os.environ)
         or cmd.count("--model") != 1
@@ -652,18 +540,31 @@ def poly_session(args, context, folder, extra=()):
     variables = None
     if getattr(args, "production", False):
         verify_package()
-        variables = env()
+        variables = env(context=context, slots=slots or 1)
+    if args.ple in PLE_CACHE:
+        # A row cache holds rows of one table format only.
+        variables = variables if variables is not None else env(context=context, slots=slots or 1)
+        variables["STRATA_PLE_CACHE_FILE"] = str(PLE_CACHE[args.ple])
+    if getattr(args, "production", False):
         if slots > 1:
             variables.update(
                 STRATA_POLY_HYBRID_DF2="1",
                 STRATA_POLY_MULTI_SEG_ATTN="1",
-                QWEN_KV_DEVICE_ROWS=str(min(16384, 49152 // slots)),
+                QWEN_KV_DEVICE_ROWS=str(8192 if slots <= 3 else 6144),
                 QWEN_MIXED_PREFILL_ROWS="8192",
                 QWEN_SLOT_CHECKPOINTS="1",
                 QWEN_COOPERATIVE_PREFILL="1",
             )
-        # Keep the executable absolute (CreateProcessW) and its inputs relative to the worker dir.
-        for flag in ("--model", "--draft-vocab-file", "--draft-model", "--dflash2", "--expert-profile", "--shared-prefix-dir", "--conversation-cache-disk-dir"):
+        for flag in (
+            "--model",
+            "--draft-vocab-file",
+            "--draft-model",
+            "--dflash2",
+            "--expert-profile",
+            "--shared-prefix-dir",
+            "--conversation-cache-disk-dir",
+            "--ple-gguf",
+        ):
             if flag in cmd:
                 i = cmd.index(flag) + 1
                 cmd[i] = str(Path(cmd[i]).relative_to(BASE.parent))
@@ -686,182 +587,3 @@ def poly_session(args, context, folder, extra=()):
                 raise RuntimeError(line.decode(errors="replace"))
         else:
             raise RuntimeError(f"PolyStrata failed to load ({proc.wait()})")
-    if persist and proc.returncode == 0 and profile.stat().st_size:
-        profile.replace(local)
-
-
-def ternary_run(args, ids, output, context):
-    if args.draft == "df2":
-        raise ValueError("This TernaryNet build accepts its own MTP head. Use --draft mtp or none.")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = str(probe.getsockname()[1])
-    model = model_path("t3")
-    companion = model_path("t3-ple")
-    cpu_layers = int(os.getenv("QWEN_T3_HOST_LAYERS", "19"))
-    cmd = [
-        str(TN / "llama-server.exe"),
-        "-m",
-        str(model),
-        "--ple",
-        str(companion),
-        "-ot",
-        "per_layer_token_embd=CPU",
-        "-ngl",
-        "99",
-        "-fa",
-        "on",
-        "-c",
-        str(context),
-        "-np",
-        "1",
-        "--fit",
-        "off",
-        "-ctk",
-        "q8_0",
-        "-ctv",
-        "q8_0",
-        "-t",
-        str(args.threads),
-        "--cache-ram",
-        "0",
-        "--n-cpu-moe",
-        str(cpu_layers),
-        "--host",
-        "127.0.0.1",
-        "--port",
-        port,
-    ]
-    if args.draft == "mtp":
-        cmd += ["--spec-type", "draft-mtp", "--spec-draft-n-max", "1"]
-    url = "http://127.0.0.1:" + port
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    load = perf_counter()
-    with native_log(args.result) as log, child_process(cmd, log, stdout=subprocess.DEVNULL) as proc:
-        while proc.poll() is None:
-            try:
-                with opener.open(url + "/health", timeout=2) as response:
-                    if json.load(response).get("status") == "ok":
-                        break
-            except (OSError, urllib.error.URLError):
-                time.sleep(0.25)
-        if proc.poll() is not None:
-            raise RuntimeError(f"TernaryNet failed to start: {proc.returncode}")
-        sampling = sample_args(args)
-        sampling["presence_penalty"] = sampling.pop("penalty_present")
-        body = dict(
-            prompt=ids,
-            n_predict=args.max_new,
-            stream=True,
-            return_tokens=True,
-            cache_prompt=False,
-            **sampling,
-        )
-        request = urllib.request.Request(
-            url + "/completion", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
-        )
-        begin = perf_counter()
-        with opener.open(request, timeout=3600) as response:
-            for line in response:
-                if not line.startswith(b"data: "):
-                    continue
-                part = json.loads(line[6:])
-                if "error" in part:
-                    raise RuntimeError(part["error"])
-                for token in part.get("tokens", []):
-                    output.token(token)
-                if part.get("stop"):
-                    return {
-                        **output.result(begin),
-                        "finish": part["stop_type"],
-                        "timings": part["timings"],
-                        "load_seconds": begin - load,
-                        "cpu_moe_layers": cpu_layers,
-                    }
-        raise RuntimeError("TernaryNet closed without a final token frame")
-
-
-def launch(args, tok, encode, needle):
-    probe = None
-    tools = None
-    if args.needle is not None:
-        ids, probe = needle(tok, args.needle, args.seed, args.effort)
-    else:
-        if args.messages:
-            doc = json.loads(args.messages.read_text(encoding="utf-8-sig"))
-            if isinstance(doc, list):
-                messages = doc
-            else:
-                messages = doc["messages"]
-                tools = doc.get("tools")
-        else:
-            text = args.file.read_text(encoding="utf-8-sig") if args.file else args.prompt
-            messages = [{"role": "user", "content": text}]
-        ids = encode(tok, messages, args.effort, tools)
-    need = len(ids) + args.max_new
-    if need > MAX_CONTEXT:
-        raise ValueError(f"prompt + generation = {need}, limit 1048576")
-    context = max(8192, (need + 1023) // 1024 * 1024)
-    args.threads = args.threads or (8 if args.backend == "q4" and context > 524288 else 7)
-    args.draft = args.draft or ("mtp" if args.backend == "ternary" else "df2")
-    if args.backend == "q4":
-        if args.ple not in (None, PACKAGE_PLE):
-            raise ValueError("UD-Q4_K_M uses the publisher's PLE")
-        args.ple = PACKAGE_PLE
-    elif not args.ple:
-        args.ple = "bf16" if args.backend != "ternary" and model_path("ple-bf16").is_file() else "q8"
-    output = Decode(tok, args.effort)
-    print(
-        f"{args.backend} {args.draft} ple={args.ple} effort={args.effort}, {len(ids)} input tokens",
-        file=sys.stderr,
-        flush=True,
-    )
-    with tempfile.TemporaryDirectory(dir=BASE) as folder:
-        if args.backend == "ternary":
-            result = ternary_run(args, ids, output, context)
-        else:
-            if args.backend == "q4" and context > 524288:
-                args.fresh_profile = True
-            flags = ["--trace-events"] if args.result else []
-            with poly_session(args, context, folder, flags) as (proc, startup):
-                result = poly_request(proc, ids, args, output)
-                result["load_seconds"] = startup
-                if args.result:
-                    result["engine"] = engine_metadata()
-    result.update(
-        backend=args.backend,
-        draft=args.draft,
-        effort=args.effort,
-        ple=args.ple,
-        kv=kv_format(context, args.backend) if args.backend != "ternary" else "q8_0",
-        context=context,
-        max_new=args.max_new,
-        sampling=sample_args(args),
-        greedy=args.greedy,
-        seed=args.seed,
-        threads=args.threads,
-        prompt_tokens=len(ids),
-        prompt_ids_sha256=hashlib.sha256(array.array("i", ids)).hexdigest(),
-    )
-    if probe:
-        probe["found"] = [v in result["answer"] for v in probe["expected"]]
-        probe["exact"] = result["answer"].strip() == " ".join(probe["expected"])
-        result["retrieval"] = probe
-    if args.result:
-        args.result.parent.mkdir(parents=True, exist_ok=True)
-        args.result.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf8")
-        print(
-            json.dumps({k: v for k, v in result.items() if k not in ("ids", "text", "answer", "events")}),
-            file=sys.stderr,
-            flush=True,
-        )
-    else:
-        rate = result["decode_tps"]
-        print(
-            f"{result['generated_tokens']} tokens ({result['thinking_tokens']} thinking), "
-            f"{rate or 0:.2f} tok/s, {result['finish']}",
-            file=sys.stderr,
-        )
-    if result["finish"] in ("length", "limit"):
-        print("Generation budget reached. Increase --max-new for a longer answer.", file=sys.stderr)
-    return result

@@ -9,7 +9,35 @@ import unittest
 from unittest.mock import patch
 
 import local
-from evals.bench_agent import TOOLS
+def _fn_tool(name, doc, **props):
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": doc,
+            "parameters": {
+                "type": "object",
+                "properties": {k: {"type": v} for k, v in props.items()},
+                "required": list(props),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+TOOLS = [
+    _fn_tool("inspect_ticket", "Get the requirements, list of files and current test contract."),
+    _fn_tool("read_file", "Read one source file with its current integer revision.", path="string"),
+    _fn_tool(
+        "write_file",
+        "Save complete plain Python, no markdown, using the revision returned by read_file.",
+        path="string",
+        revision="integer",
+        source="string",
+    ),
+    _fn_tool("run_tests", "Execute the visible checks on both files."),
+    _fn_tool("submit", "Verify the tested revision and close this ticket.", ticket="string"),
+]
 from qwen_local.chat import TextTokenizer, append_turn
 from qwen_local.session import History, LocalSession, ModelOutputError
 
