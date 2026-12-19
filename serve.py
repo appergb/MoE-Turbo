@@ -210,10 +210,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _canonical_route(self) -> str:
         raw = self.path.partition("?")[0].rstrip("/") or "/"
-        if raw.startswith("/openai/v1/"):
-            return "/v1/" + raw.removeprefix("/openai/v1/")
-        if raw.startswith("/v1/openai/"):
-            return "/v1/" + raw.removeprefix("/v1/openai/")
+        while raw.startswith(("/openai/v1/", "/v1/openai/", "/v1/v1/")):
+            if raw.startswith("/openai/v1/"):
+                raw = "/v1/" + raw.removeprefix("/openai/v1/")
+            elif raw.startswith("/v1/openai/"):
+                raw = "/v1/" + raw.removeprefix("/v1/openai/")
+            elif raw.startswith("/v1/v1/"):
+                raw = "/v1/" + raw.removeprefix("/v1/v1/")
+        if raw in ("/v1/responses/responses", "/v1/responses/v1/responses", "/responses/responses"):
+            return "/v1/responses"
         return raw
 
     def _resolve_request_id(self) -> str:
@@ -479,6 +484,8 @@ class Handler(BaseHTTPRequestHandler):
                             ple=SERVING_PLE,
                             default_reasoning_effort=DEFAULT_EFFORT,
                             default_max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                            supported_endpoints=["/v1/responses", "/responses"],
+                            supported_endpoint_types=["responses", "openai-response"],
                         )
                     ],
                 ),
@@ -494,6 +501,8 @@ class Handler(BaseHTTPRequestHandler):
                         created=0,
                         owned_by="qwen4",
                         context_window=getattr(self.server.worker, "capacity", MAX_CONTEXT),
+                        supported_endpoints=["/v1/responses", "/responses"],
+                        supported_endpoint_types=["responses", "openai-response"],
                     ),
                 )
             else:
@@ -712,7 +721,21 @@ class Handler(BaseHTTPRequestHandler):
         responses = self.route in ("/responses", "/v1/responses", "/v1/responses/input_tokens") or is_compact
         upload = self.route == "/v1/files"
         if not responses and not upload:
-            self.failure(404, "Unknown route. Use POST /v1/responses.", error_code="unknown_url")
+            print(
+                "unmatched_route",
+                dict(method="POST", path=self.path, canonical=self.route, request_id=self.request_id),
+                flush=True,
+            )
+            if self.route in ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions"):
+                self.failure(
+                    404,
+                    "This model is only supported in v1/responses and not in v1/chat/completions.",
+                    param="model",
+                    error_type="invalid_request_error",
+                    error_code="unsupported_endpoint",
+                )
+            else:
+                self.failure(404, "Unknown route. Use POST /v1/responses.", error_code="unknown_url")
             return
         try:
             if upload:

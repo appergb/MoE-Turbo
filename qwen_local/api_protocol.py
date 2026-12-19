@@ -583,7 +583,7 @@ class Responses(FunctionStream):
         pub_tool_choice, _, _ = normalize_public_tool_choice(body.get("tool_choice"), public_tools)
         pub_text, _ = normalize_text_config(body.get("text"))
         reasoning_in = body.get("reasoning") if isinstance(body.get("reasoning"), dict) else {}
-        effort_val = reasoning_in.get("effort") or body.get("reasoning_effort") or DEFAULT_EFFORT
+        effort_val = reasoning_in.get("effort") or body.get("reasoning_effort") or DEFAULT_EFFORT or "high"
         summary_val = reasoning_in.get("summary")
         thinking_on = effort_val not in ("none", "off")
         temp_default = 1.0 if thinking_on else 0.7

@@ -142,7 +142,10 @@ class TestProductionAPI(unittest.TestCase):
         self.assertEqual(c_ok, 200)
         self.assertEqual(h_ok.get("X-Request-Id"), "req_custom_01")
         self.assertEqual(h_ok.get("Access-Control-Allow-Origin"), "*")
-        self.assertEqual(json.loads(b_ok)["data"][0]["id"], MODEL)
+        m0 = json.loads(b_ok)["data"][0]
+        self.assertEqual(m0["id"], MODEL)
+        self.assertEqual(m0["supported_endpoints"], ["/v1/responses", "/responses"])
+        self.assertEqual(m0["supported_endpoint_types"], ["responses", "openai-response"])
 
     def test_cors_preflight_and_removed_chat_completions(self):
         c_opt, h_opt, _ = self.request("OPTIONS", "/v1/responses", headers={"Origin": "https://web.app"})
@@ -153,7 +156,18 @@ class TestProductionAPI(unittest.TestCase):
             "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}, key=self.KEY_A
         )
         self.assertEqual(c_chat, 404)
-        self.assertEqual(json.loads(b_chat)["error"]["type"], "not_found_error")
+        err_chat = json.loads(b_chat)["error"]
+        self.assertEqual(err_chat["type"], "invalid_request_error")
+        self.assertEqual(err_chat["param"], "model")
+        self.assertIn("only supported in v1/responses and not in v1/chat/completions", err_chat["message"])
+
+        # Duplicate /v1 prefix from client Base URL auto-concatenation resolves cleanly
+        c_dup, _, _ = self.request("POST", "/v1/v1/responses", {"input": "dup path ok"}, key=self.KEY_A)
+        self.assertEqual(c_dup, 200)
+
+        c_unk, _, b_unk = self.request("POST", "/v1/nonexistent", {"x": 1}, key=self.KEY_A)
+        self.assertEqual(c_unk, 404)
+        self.assertEqual(json.loads(b_unk)["error"]["type"], "not_found_error")
 
     def test_cryptographic_multi_tenant_isolation_behind_same_reverse_proxy(self):
         c1, _, b1 = self.request("POST", "/v1/responses", {"input": "tenant A secret"}, key=self.KEY_A)
