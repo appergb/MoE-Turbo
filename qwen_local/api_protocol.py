@@ -328,6 +328,7 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
 
     messages: list[dict] = []
     prior_call_ids: set[str] = set()
+    completed_call_ids: set[str] = set()
     if saved is not None:
         for prev in saved["messages"]:
             prev_content = prev.get("content")
@@ -336,6 +337,8 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
             for tc in cloned.get("tool_calls") or ():
                 if tc.get("id"):
                     prior_call_ids.add(tc["id"])
+            if cloned.get("role") == "tool" and cloned.get("tool_call_id"):
+                completed_call_ids.add(str(cloned["tool_call_id"]))
 
     raw = body.get("input")
     if raw is None and saved is not None and saved.get("is_conversation"):
@@ -361,7 +364,8 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
             expanded_raw.append(entry)
 
     reasoning = ""
-    seen_input_call_ids: set[str] = set(prior_call_ids)
+    pending_call_ids: set[str] = prior_call_ids - completed_call_ids
+    current_call_ids: set[str] = set()
 
     for item in expanded_raw:
         kind = item.get("type", "message")
@@ -409,7 +413,10 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
             arguments = item.get("arguments", "{}")
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
                 raise ValueError("function_call input item requires 'call_id' and 'name'")
-            seen_input_call_ids.add(call_id)
+            if call_id in prior_call_ids or call_id in current_call_ids:
+                raise ValueError(f"function_call call_id '{call_id}' was already used")
+            current_call_ids.add(call_id)
+            pending_call_ids.add(call_id)
             call = dict(
                 type="function",
                 id=call_id,
@@ -432,8 +439,9 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
             cid = item.get("call_id")
             if not isinstance(cid, str) or not cid:
                 raise ValueError("function_call_output requires 'call_id'")
-            if saved is None and cid not in seen_input_call_ids:
+            if cid not in pending_call_ids:
                 raise ValueError(f"function_call_output call_id '{cid}' has no matching function_call in input")
+            pending_call_ids.remove(cid)
             messages.append(dict(role="tool", tool_call_id=cid, content=content(item.get("output"))))
         elif kind == "video_read_call_output":
             data = item["output"]

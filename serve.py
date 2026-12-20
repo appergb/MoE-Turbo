@@ -9,6 +9,7 @@ import secrets
 import select
 import socket
 import ssl
+import subprocess
 import threading
 import time
 import traceback
@@ -18,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from qwen_local.api_protocol import Responses, to_chat, uid, video_request
+from qwen_local.config import CONFIG_FILE, load_config, repo_path
 from qwen_local.conversations import ConversationStore
 from qwen_local.dispatch import Cancelled, Dispatch, EngineError
 from qwen_local.inputs import CAPABILITIES, Inputs, Uploads, multipart
@@ -43,9 +45,72 @@ from qwen_local.session import (
 )
 
 VERSION = "qwen4-api/2"
-MAX_BODY = 128 << 20
-KEEPALIVE = 8.0
+RUNTIME_CONFIG = load_config()
+MONITORING_CONFIG = RUNTIME_CONFIG["monitoring"]
+DASHBOARD_PATH = MONITORING_CONFIG["dashboard_path"].rstrip("/") or "/"
+DASHBOARD_DATA_PATH = DASHBOARD_PATH.rstrip("/") + "/data" if DASHBOARD_PATH != "/" else "/data"
+METRICS_PATH = MONITORING_CONFIG["metrics_path"].rstrip("/") or "/"
+MAX_BODY = RUNTIME_CONFIG["server"]["max_body_mib"] << 20
+KEEPALIVE = float(RUNTIME_CONFIG["server"]["keepalive_seconds"])
 REQ_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
+
+
+def dashboard_html():
+    """Return a tiny read-only dashboard with no third-party assets."""
+    interval = int(MONITORING_CONFIG["poll_interval_ms"])
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwen4 monitor</title>
+<style>
+:root {{ color-scheme: dark; font: 14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; }}
+body {{ margin: 0; background: #000; color: #eee; }}
+main {{ max-width: 1100px; margin: 0 auto; padding: 24px; }}
+h1 {{ font-size: 18px; font-weight: 600; margin: 0 0 20px; }}
+.grid {{ display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); gap: 10px; }}
+section {{ border: 1px solid #444; padding: 12px; min-height: 116px; }}
+h2 {{ color: #aaa; font-size: 12px; font-weight: 400; margin: 0 0 12px; text-transform: uppercase; }}
+dl {{ display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; margin: 0; }}
+dt {{ color: #888; }} dd {{ margin: 0; text-align: right; }}
+#stamp {{ color: #777; font-size: 12px; margin-top: 16px; }}
+.bad {{ color: #f66; }}
+</style></head><body><main>
+<h1>Qwen4 / inference monitor</h1>
+<div class="grid">
+<section><h2>availability</h2><dl><dt>state</dt><dd id="state">—</dd><dt>model</dt><dd id="model">—</dd><dt>active</dt><dd id="active">—</dd><dt>queued</dt><dd id="queued">—</dd></dl></section>
+<section><h2>performance</h2><dl><dt>TTFT</dt><dd id="ttft">—</dd><dt>first text</dt><dd id="first_text">—</dd><dt>decode</dt><dd id="tps">—</dd><dt>prefill</dt><dd id="prefill">—</dd></dl></section>
+<section><h2>cache</h2><dl><dt>prefix hit</dt><dd id="prefix_hit">—</dd><dt>cached tokens</dt><dd id="cached">—</dd><dt>expert hit</dt><dd id="expert_hit">—</dd><dt>GPU experts</dt><dd id="gpu_experts">—</dd></dl></section>
+<section><h2>hardware</h2><dl><dt>GPU use</dt><dd id="gpu_use">—</dd><dt>VRAM</dt><dd id="vram">—</dd><dt>GPU temp</dt><dd id="gpu_temp">—</dd><dt>CPU / RAM</dt><dd id="host">—</dd></dl></section>
+</div><div id="stamp">waiting for metrics</div></main>
+<script>
+const path = {json.dumps(DASHBOARD_DATA_PATH)};
+const ids = new Set(["state","model","active","queued","ttft","first_text","tps","prefill","prefix_hit","cached","expert_hit","gpu_experts","gpu_use","vram","gpu_temp","host"]);
+const fmt = (v, unit="") => v === null || v === undefined ? "—" : `${{v}}${{unit}}`;
+const pct = v => v === null || v === undefined ? "—" : `${{(100 * v).toFixed(1)}}%`;
+function put(id, value) {{ if (ids.has(id)) document.getElementById(id).textContent = value; }}
+async function refresh() {{
+  try {{
+    const d = await fetch(path, {{cache:"no-store"}}).then(r => r.json());
+    put("state", d.availability.ready ? d.availability.state : "unready");
+    put("model", d.model);
+    put("active", d.requests.active); put("queued", d.requests.queued);
+    put("ttft", fmt(d.performance.ttft_seconds, " s"));
+    put("first_text", fmt(d.performance.first_text_seconds, " s"));
+    put("tps", fmt(d.performance.decode_tps, " tok/s"));
+    put("prefill", fmt(d.performance.prefill_ms, " ms"));
+    put("prefix_hit", pct(d.performance.prefix_hit_rate));
+    put("cached", fmt(d.performance.cached_tokens));
+    put("expert_hit", pct(d.experts.cache_hit_rate));
+    put("gpu_experts", fmt(d.experts.gpu_experts));
+    const g = d.hardware.gpu || {{}};
+    put("gpu_use", fmt(g.utilization_percent, "%"));
+    put("vram", g.memory_used_mib == null ? "—" : `${{g.memory_used_mib}} / ${{g.memory_total_mib}} MiB`);
+    put("gpu_temp", fmt(g.temperature_c, " °C"));
+    put("host", `${{fmt(d.hardware.cpu_percent, "%")}} / ${{fmt(d.hardware.ram_percent, "%")}}`);
+    document.getElementById("stamp").textContent = `updated ${{new Date(d.timestamp).toLocaleTimeString()}}`;
+  }} catch (e) {{ document.getElementById("stamp").textContent = "metrics unavailable"; }}
+}}
+refresh(); setInterval(refresh, {interval});
+</script></body></html>"""
 
 
 def load_api_key_digests(*, keys_env: str = "", single_env: str = "", keys_file: Path | None = None) -> list[bytes]:
@@ -124,6 +189,57 @@ class Service(ThreadingHTTPServer):
         self.allow_anonymous = allow_anonymous
         self.allowed_hosts = {h.lower() for h in allowed_hosts} if allowed_hosts else None
         self.cors_origins = cors_origins.strip()
+        self.monitor_lock = threading.Lock()
+        self.monitor_snapshot = {}
+        self.monitor_stop = threading.Event()
+        self.monitor_thread = threading.Thread(
+            target=self._monitor_loop, name="qwen-hardware-monitor", daemon=True
+        )
+        self.monitor_thread.start()
+
+    @staticmethod
+    def _hardware_snapshot():
+        snapshot = {}
+        try:
+            import psutil
+
+            snapshot["cpu_percent"] = round(psutil.cpu_percent(interval=None), 1)
+            snapshot["ram_percent"] = round(psutil.virtual_memory().percent, 1)
+        except Exception:
+            snapshot["cpu_percent"] = None
+            snapshot["ram_percent"] = None
+        try:
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            line = next((x.strip() for x in proc.stdout.splitlines() if x.strip()), "")
+            values = [x.strip() for x in line.split(",")]
+            if len(values) == 4:
+                snapshot["gpu"] = dict(
+                    utilization_percent=float(values[0]),
+                    memory_used_mib=float(values[1]),
+                    memory_total_mib=float(values[2]),
+                    temperature_c=float(values[3]),
+                )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return snapshot
+
+    def _monitor_loop(self):
+        interval = max(0.1, MONITORING_CONFIG["poll_interval_ms"] / 1000)
+        while not self.monitor_stop.is_set():
+            sample = self._hardware_snapshot()
+            with self.monitor_lock:
+                self.monitor_snapshot = sample
+            self.monitor_stop.wait(interval)
 
     def authenticate(self, auth_headers: list[str]) -> str | None:
         if not self.key_digests:
@@ -194,6 +310,9 @@ class Service(ThreadingHTTPServer):
         super().server_close()
         if not hasattr(self, "gate"):
             return
+        self.monitor_stop.set()
+        if getattr(self, "monitor_thread", None) is not threading.current_thread():
+            self.monitor_thread.join(timeout=2)
         with self.gate:
             self.worker.close()
 
@@ -203,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = VERSION
     sys_version = ""
-    timeout = 90
+    timeout = RUNTIME_CONFIG["server"]["request_timeout_seconds"]
 
     def log_message(self, format, *args):
         return
@@ -312,7 +431,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         if n < 2 or n > MAX_BODY or self.headers.get("Transfer-Encoding"):
             raise OverflowError("Invalid request length")
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + RUNTIME_CONFIG["server"]["body_read_timeout_seconds"]
         data = bytearray()
         while len(data) < n:
             remaining = deadline - time.monotonic()
@@ -323,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
             if not chunk:
                 raise ValueError("Incomplete body")
             data.extend(chunk)
-        self.connection.settimeout(90)
+        self.connection.settimeout(RUNTIME_CONFIG["server"]["request_timeout_seconds"])
         parsed = json.loads(data)
         if not isinstance(parsed, dict):
             raise ValueError("Expected a JSON object")
@@ -384,6 +503,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route_preview = self._canonical_route()
+        if MONITORING_CONFIG["enabled"] and route_preview in (DASHBOARD_PATH, DASHBOARD_DATA_PATH):
+            if not self.common(public_probe=True):
+                return
+            if route_preview == DASHBOARD_PATH:
+                body = dashboard_html().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.response(200, self.dashboard_data())
+            return
         if route_preview in ("/health", "/v1/ready"):
             if not self.common(public_probe=True):
                 return
@@ -433,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
             self.resource("get")
         elif self.route.startswith("/v1/conversations/"):
             self.conversation_resource("get")
-        elif self.route in ("/v1/health", "/v1/metrics"):
+        elif self.route in ("/v1/health", METRICS_PATH):
             status = self.server.worker.status()
             public_status = {k: v for k, v in status.items() if k not in ("worker_pid",)}
             self.response(
@@ -509,6 +643,70 @@ class Handler(BaseHTTPRequestHandler):
                 self.failure(404, f"Model '{mid}' not found")
         else:
             self.failure(404, "Unknown route", error_code="unknown_url")
+
+    def dashboard_data(self):
+        status = self.server.worker.status()
+        inference = self.server.dispatch.status()
+        last = inference.get("last") or {}
+        input_tokens = last.get("input")
+        cached_tokens = last.get("cached")
+        prefix_hit_rate = None
+        if isinstance(input_tokens, int) and input_tokens > 0 and isinstance(cached_tokens, int):
+            prefix_hit_rate = max(0.0, min(1.0, cached_tokens / input_tokens))
+        native = status.get("native_last_decode") or {}
+        expert_hits = native.get("expert_cache_hits")
+        expert_misses = native.get("expert_cache_misses")
+        expert_total = None
+        expert_hit_rate = None
+        expert_rate_source = None
+        if isinstance(expert_hits, (int, float)) and isinstance(expert_misses, (int, float)):
+            expert_total = expert_hits + expert_misses
+            if expert_total > 0:
+                expert_hit_rate = expert_hits / expert_total
+                expert_rate_source = "native_cache_counters"
+        elif isinstance(native.get("gpu_experts"), (int, float)) and isinstance(
+            native.get("cpu_experts"), (int, float)
+        ):
+            expert_total = native["gpu_experts"] + native["cpu_experts"]
+            if expert_total > 0:
+                # The current native trace reports GPU and CPU expert executions.
+                # GPU residency is the exact cache-hit proxy until explicit hit/miss
+                # counters are emitted by a newer engine build.
+                expert_hit_rate = native["gpu_experts"] / expert_total
+                expert_rate_source = "gpu_residency_proxy"
+        with self.server.monitor_lock:
+            hardware = dict(self.server.monitor_snapshot)
+            if isinstance(hardware.get("gpu"), dict):
+                hardware["gpu"] = dict(hardware["gpu"])
+        ready = bool(status.get("loaded") and status.get("state") in ("ready", "generating"))
+        return dict(
+            timestamp=time.time(),
+            model=MODEL,
+            availability=dict(ready=ready, state=status.get("state", "unknown")),
+            requests=dict(
+                active=inference.get("in_use", 0),
+                queued=inference.get("queued", 0),
+                slots=inference.get("slots", 0),
+            ),
+            performance=dict(
+                ttft_seconds=last.get("first_token_s"),
+                first_text_seconds=last.get("first_text_s"),
+                decode_tps=last.get("tps"),
+                prefill_ms=last.get("prefill_ms"),
+                prefix_hit_rate=prefix_hit_rate,
+                cached_tokens=cached_tokens,
+            ),
+            experts=dict(
+                cache_hit_rate=expert_hit_rate,
+                cache_hits=expert_hits,
+                cache_misses=expert_misses,
+                cache_total=expert_total,
+                cache_rate_source=expert_rate_source,
+                gpu_experts=native.get("gpu_experts"),
+                cpu_experts=native.get("cpu_experts"),
+            ),
+            hardware=hardware,
+        )
 
     def file_metadata(self, delete=False):
         key = self.route.removeprefix("/v1/files/")
@@ -616,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
     def sse(self, data, event=None):
         if not self.streaming:
             self.send_response(200)
-            self.connection.settimeout(10)
+            self.connection.settimeout(RUNTIME_CONFIG["server"]["request_timeout_seconds"])
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
@@ -746,7 +944,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.failure(413, "Invalid request length")
                     return
                 data = bytearray()
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + RUNTIME_CONFIG["server"]["body_read_timeout_seconds"]
                 while len(data) < n:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
@@ -1158,13 +1356,18 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     p = argparse.ArgumentParser(description="Qwen4 OpenAI Responses API Production Server")
-    p.add_argument("--host", default=os.getenv("QWEN_HOST", "0.0.0.0"))
-    p.add_argument("--port", type=int, default=int(os.getenv("QWEN_PORT", "8051")))
-    p.add_argument("--api-keys-file", type=Path, default=Path(os.environ["QWEN_API_KEYS_FILE"]) if os.getenv("QWEN_API_KEYS_FILE") else None)
+    p.add_argument("--host", default=os.getenv("QWEN_HOST", RUNTIME_CONFIG["server"]["host"]))
+    p.add_argument("--port", type=int, default=int(os.getenv("QWEN_PORT", str(RUNTIME_CONFIG["server"]["port"]))))
+    p.add_argument(
+        "--api-keys-file",
+        type=Path,
+        default=Path(os.environ["QWEN_API_KEYS_FILE"]) if os.getenv("QWEN_API_KEYS_FILE")
+        else repo_path(RUNTIME_CONFIG["paths"]["api_keys_file"]),
+    )
     p.add_argument("--allow-anonymous", action="store_true", default=os.getenv("QWEN_ALLOW_ANONYMOUS") == "1")
-    p.add_argument("--max-queue", type=int, default=int(os.getenv("QWEN_MAX_QUEUE", "64")))
-    p.add_argument("--cors-origins", default=os.getenv("QWEN_CORS_ORIGINS", "*"))
-    p.add_argument("--backend", choices=["q4"], default="q4")
+    p.add_argument("--max-queue", type=int, default=int(os.getenv("QWEN_MAX_QUEUE", str(RUNTIME_CONFIG["server"]["max_queue"]))))
+    p.add_argument("--cors-origins", default=os.getenv("QWEN_CORS_ORIGINS", RUNTIME_CONFIG["server"]["cors_origins"]))
+    p.add_argument("--backend", choices=[RUNTIME_CONFIG["model"]["backend"]], default=RUNTIME_CONFIG["model"]["backend"])
     p.add_argument(
         "--context",
         type=int,
@@ -1177,13 +1380,18 @@ def main():
         default=CONTEXT_CONFIG_FILE,
         help="path to context length config file (default: config/context.txt)",
     )
-    p.add_argument("--parallel", type=int, default=int(os.getenv("QWEN_PARALLEL", "1")), choices=range(1, 17))
-    p.add_argument("--idle-seconds", type=int, default=0)
-    p.add_argument("--threads", type=int, default=int(os.getenv("QWEN_THREADS", "24")))
-    p.add_argument("--warm", action="store_true")
+    p.add_argument("--parallel", type=int, default=int(os.getenv("QWEN_PARALLEL", str(RUNTIME_CONFIG["server"]["parallel"]))), choices=range(1, 17))
+    p.add_argument("--idle-seconds", type=int, default=RUNTIME_CONFIG["server"]["idle_seconds"])
+    p.add_argument("--threads", type=int, default=int(os.getenv("QWEN_THREADS", str(RUNTIME_CONFIG["server"]["threads"]))))
+    p.add_argument("--df2-screen-vocab", type=int, default=None, help="explicit DFlash2 screen vocabulary override for A/B experiments (0 = full vocabulary)")
+    p.add_argument("--warm", action="store_true", default=RUNTIME_CONFIG["server"]["warm"])
     args = p.parse_args()
     if not 0 <= args.threads <= 64 or args.idle_seconds < 0:
         p.error("invalid threads or idle time")
+    if args.df2_screen_vocab is not None and args.df2_screen_vocab < 0:
+        p.error("--df2-screen-vocab must be non-negative")
+    if args.df2_screen_vocab is not None:
+        os.environ["QWEN_DF2_SCREEN_VOCAB"] = str(args.df2_screen_vocab)
     context, context_source = resolve_context(args.context, path=args.context_file)
 
     digests = load_api_key_digests(
@@ -1215,10 +1423,14 @@ def main():
             dict(
                 host=args.host,
                 port=http.server_port,
+                config=str(CONFIG_FILE),
                 context=worker.capacity,
                 context_source=context_source,
                 api_keys=len(digests),
                 parallel=args.parallel,
+                threads=args.threads,
+                max_queue=args.max_queue,
+                warm=args.warm,
             ),
             flush=True,
         )

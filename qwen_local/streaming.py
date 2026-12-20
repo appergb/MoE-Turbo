@@ -47,7 +47,12 @@ class ToolDeltas:
                 self.disabled = True
                 return
             self.buf = self.buf[match.end() :]
-            self.sink.begin_tool(self.name)
+            # A rejected call means the public channel has reached
+            # max_tool_calls.  Stop parsing this block so its arguments cannot
+            # be appended to the last accepted call.
+            if self.sink.begin_tool(self.name) is False:
+                self.disabled = True
+                return
         while self.buf:
             if self.key is None:
                 self.buf = self.buf.lstrip("\r\n")

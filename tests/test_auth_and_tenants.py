@@ -213,6 +213,10 @@ class TestProductionAPI(unittest.TestCase):
         r429 = next(r for r in results if r[0] == 429)
         self.assertEqual(r429[1].get("Retry-After"), "1")
         self.assertEqual(json.loads(r429[2])["error"]["type"], "rate_limit_error")
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and self.srv.dispatch.status()["in_use"]:
+            time.sleep(0.01)
+        self.assertEqual(self.srv.dispatch.status()["in_use"], 0)
 
     def test_unlimited_screenshots_over_live_http(self):
         def make_png(seed, w=1920, h=1080):

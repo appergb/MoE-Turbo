@@ -5,8 +5,8 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WIN_USER_HOST="${QWEN_WIN_HOST:-}"
 WIN_INSTALL_DIR="${QWEN_WIN_DIR:-}"
-BIND_HOST="${QWEN_BIND_HOST:-127.0.0.1}"
-PORT="${QWEN_PORT:-8051}"
+BIND_HOST="${QWEN_BIND_HOST:-}"
+PORT="${QWEN_PORT:-}"
 CONTEXT="${QWEN_CONTEXT:-}"
 OPEN_LAN_PORT="0"
 
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$WIN_USER_HOST" ]]; then
-  echo "Usage: $0 --host <user@windows-ip> [--install-dir <path>] [--bind-host <ip>] [--port 8051] [--context <N>] [--open-lan-port]" >&2
+  echo "Usage: $0 --host <user@windows-ip> [--install-dir <path>] [--bind-host <ip>] [--port <N>] [--context <N>] [--open-lan-port]" >&2
   echo "Or set QWEN_WIN_HOST=<user@windows-ip>. Note: omit --context to read config/context.txt on every restart." >&2
   exit 1
 fi
@@ -54,6 +54,8 @@ COPYFILE_DISABLE=1 tar -czf "$TMP_BUNDLE" --exclude='__pycache__' --exclude='*.p
   Qwen4.cmd \
   client_example.py \
   DEPLOYMENT.md \
+  config.md \
+  benchmarks \
   qwen_local \
   setup_tools \
   native/build-info.json \
@@ -72,6 +74,9 @@ CONTEXT_ARG=""
 if [[ -n "$CONTEXT" ]]; then
   CONTEXT_ARG="-Context ${CONTEXT}"
 fi
+INSTALL_OVERRIDES=""
+if [[ -n "$BIND_HOST" ]]; then INSTALL_OVERRIDES+=" -BindHost ${BIND_HOST}"; fi
+if [[ -n "$PORT" ]]; then INSTALL_OVERRIDES+=" -Port ${PORT}"; fi
 
 ssh -o ConnectTimeout=10 "$WIN_USER_HOST" "powershell -NoProfile -ExecutionPolicy Bypass -Command \"
   \\\$ErrorActionPreference = 'Stop'
@@ -85,12 +90,12 @@ ssh -o ConnectTimeout=10 "$WIN_USER_HOST" "powershell -NoProfile -ExecutionPolic
       \\\"\\\$env:USERPROFILE\\Desktop\\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64\\\"
     )
     foreach (\\\$C in \\\$Candidates) {
-      if ((Test-Path (Join-Path \\\$C 'lowbit\\poly\\qwen4-sm89.exe')) -and (Test-Path (Join-Path \\\$C 'python\\python.exe'))) { \\\$Target = \\\$C; break }
+      if ((Get-ChildItem -Path (Join-Path \\\$C 'lowbit\\poly') -Filter 'qwen4-sm*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1) -and (Test-Path (Join-Path \\\$C 'python\\python.exe'))) { \\\$Target = \\\$C; break }
     }
     if (-not \\\$Target) {
       foreach (\\\$Drive in @('D:\\', 'C:\\', 'E:\\')) {
         if (Test-Path \\\$Drive) {
-          \\\$Matches = Get-ChildItem -Path \\\$Drive -Filter 'qwen4-sm89.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue
+          \\\$Matches = Get-ChildItem -Path \\\$Drive -Filter 'qwen4-sm*.exe' -Recurse -Depth 5 -ErrorAction SilentlyContinue
           foreach (\\\$Found in \\\$Matches) {
             \\\$RootCand = \\\$Found.Directory.Parent.Parent.FullName
             if (Test-Path (Join-Path \\\$RootCand 'python\\python.exe')) { \\\$Target = \\\$RootCand; break }
@@ -101,8 +106,8 @@ ssh -o ConnectTimeout=10 "$WIN_USER_HOST" "powershell -NoProfile -ExecutionPolic
       }
     }
   }
-  if (-not \\\$Target -or -not (Test-Path (Join-Path \\\$Target 'lowbit\\poly\\qwen4-sm89.exe'))) {
-    throw 'Could not auto-detect Qwen4 installation directory containing lowbit\\poly\\qwen4-sm89.exe. Re-run with --install-dir D:\\path\\to\\Qwen4'
+  if (-not \\\$Target -or -not (Get-ChildItem -Path (Join-Path \\\$Target 'lowbit\\poly') -Filter 'qwen4-sm*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+    throw 'Could not auto-detect Qwen4 installation directory containing a lowbit\\poly\\qwen4-sm*.exe engine. Re-run with --install-dir D:\\path\\to\\Qwen4'
   }
   Write-Host ('Found Windows Qwen4 installation: ' + \\\$Target) -ForegroundColor Cyan
 
@@ -142,7 +147,7 @@ ssh -o ConnectTimeout=10 "$WIN_USER_HOST" "powershell -NoProfile -ExecutionPolic
     Move-Item -Force \\\$CtxBackup \\\$CtxFile
   }
 
-  & (Join-Path \\\$Target 'deploy\\Install-WindowsProduction.ps1') -InstallDir \\\$Target -BindHost '${BIND_HOST}' -Port ${PORT} ${CONTEXT_ARG} ${LAN_SWITCH}
+  & (Join-Path \\\$Target 'deploy\\Install-WindowsProduction.ps1') -InstallDir \\\$Target ${INSTALL_OVERRIDES} ${CONTEXT_ARG} ${LAN_SWITCH}
 \""
 
 echo "=== [4/4] Windows RTX 4070 Production Deployment Complete! ==="

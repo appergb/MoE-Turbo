@@ -1,5 +1,5 @@
 [Unit]
-Description=Qwen4-8G-Turbo OpenAI Responses API gateway (CUDA SM89)
+Description=Qwen4-8G-Turbo OpenAI Responses API gateway (hardware-adaptive CUDA)
 After=network-online.target qwen4-tune.service
 Wants=network-online.target
 
@@ -7,8 +7,7 @@ Wants=network-online.target
 Type=simple
 User=__USER__
 WorkingDirectory=__REPO__
-ExecStart=__PYTHON__ -B serve.py --api-keys-file config/api_keys.txt --warm
-Environment=QWEN_VRAM_RESERVE_MIB=192
+ExecStart=__PYTHON__ -B serve.py
 Restart=always
 RestartSec=3
 # the engine pins ~13 GiB of host memory and needs a large locked-memory limit

@@ -12,9 +12,11 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from qwen_local.config import load_config
 from qwen_local.lowbit_engine import BASE, MAX_CONTEXT, sample_args
 
 RESUME_PREFILL = object()
+RUNTIME_CONFIG = load_config()
 
 
 class Cancelled(Exception):
@@ -130,6 +132,12 @@ class Frame:
     sent_stop: bool = False
     count: int = 0
 
+    @property
+    def admission_cost(self):
+        """Reserve a bounded output budget while retaining the real limit."""
+        reserve = RUNTIME_CONFIG["native"]["admission_output_reserve_tokens"]
+        return min(self.limit, reserve)
+
 
 class NativeBatch:
     def __init__(self, proc, slots):
@@ -155,8 +163,9 @@ class NativeBatch:
     def status(self):
         with self.cv:
             stalled = time.monotonic() - self.last_progress if self.live else 0
-            if self.live and stalled > 300 and not self.fault:
-                self._fail("No native progress for 300 seconds")
+            timeout = RUNTIME_CONFIG["native"]["progress_timeout_seconds"]
+            if self.live and stalled > timeout and not self.fault:
+                self._fail(f"No native progress for {timeout} seconds")
             return dict(
                 native_active=len(self.live),
                 native_queue=len(self.waiting),
@@ -243,6 +252,8 @@ class NativeBatch:
                                 "drafts_accepted",
                                 "gpu_experts",
                                 "cpu_experts",
+                                "expert_cache_hits",
+                                "expert_cache_misses",
                                 "htod_bytes",
                             )
                             if k in ev
@@ -369,9 +380,9 @@ class NativeBatch:
                     if self.fault or self.closing:
                         raise EngineError(self.fault or "Engine is stopping")
                     front = self.waiting[0]
-                    used = sum(other.job.prompt + other.limit for other in self.live.values())
+                    used = sum(other.job.prompt + other.admission_cost for other in self.live.values())
                     if not front.suspended and (
-                        not self.free or used + front.job.prompt + front.limit > self.active_budget
+                        not self.free or used + front.job.prompt + front.admission_cost > self.active_budget
                     ):
                         front = next((w for w in self.waiting if w.suspended), None)
                     current = self.admission
@@ -499,5 +510,5 @@ class NativeBatch:
             finally:
                 if not f.drained.is_set():
                     self._stop(f)
-                    if not f.drained.wait(30):
+                    if not f.drained.wait(RUNTIME_CONFIG["native"]["cancel_ack_timeout_seconds"]):
                         raise EngineError(f"No cancellation acknowledgement for slot {job.slot}")

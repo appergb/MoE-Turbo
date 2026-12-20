@@ -186,7 +186,7 @@ class TestProtocol(unittest.TestCase):
     def test_fixed_capacity_and_no_reload(self):
         with patch("qwen_local.session.TextTokenizer", return_value=self.tok):
             worker = LocalSession()
-        req = dict(messages=[dict(role="user", content="new request")], max_tokens=worker.capacity)
+        req = dict(messages=[dict(role="user", content="new request")])
         self.assertEqual(worker.slots, 1)
         self.assertEqual(worker.threads, 24)
         self.assertIsNone(worker.status()["effort"])
@@ -194,6 +194,7 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(worker.status()["ple"], "q8_0")
         prompt = worker.count_input(req)
         self.assertGreater(prompt, 0)
+        req["max_tokens"] = worker.capacity - prompt
 
         class Admitted(Exception):
             pass
@@ -212,7 +213,7 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(worker.generation, 0)
 
     def test_output_budget(self):
-        for limit, expected in [(None, 16384), (16, 16), (46792, 46792), (65536, 46792), (131072, 46792)]:
+        for limit, expected in [(None, 16384), (16, 16), (46792, 46792)]:
             self.assertEqual(output_budget(limit, 2360, 49152), expected)
         self.assertEqual(output_budget(None, 49151, 49152), 1)
         for limit in [True, "65536", -1, 0, 1.5]:
@@ -222,6 +223,10 @@ class TestProtocol(unittest.TestCase):
         for size in [49152, 49153]:
             with self.assertRaises(BudgetError) as err:
                 output_budget(10, size, 49152)
+            self.assertEqual(err.exception.code, "context_length_exceeded")
+        for limit in [46793, 65536, 131072]:
+            with self.assertRaises(BudgetError) as err:
+                output_budget(limit, 2360, 49152)
             self.assertEqual(err.exception.code, "context_length_exceeded")
 
     def test_independent_resources(self):

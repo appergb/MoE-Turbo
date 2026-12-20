@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from qwen_local.config import load_config, repo_path
+
 from qwen_local.lowbit_engine import (
     CONTEXT_CONFIG_FILE,
     PACKAGE_PLE,
@@ -27,8 +29,9 @@ from qwen_local.lowbit_engine import (
 from setup_tools.fetch import ROOT as MODEL_DIR
 
 ROOT = Path(__file__).resolve().parent
-RUNTIME = ROOT / "runtime"
-PORT = int(os.getenv("QWEN_PORT", "8051"))
+RUNTIME_CONFIG = load_config()
+RUNTIME = repo_path(RUNTIME_CONFIG["paths"]["runtime_dir"])
+PORT = int(os.getenv("QWEN_PORT", str(RUNTIME_CONFIG["server"]["port"])))
 ENDPOINT = os.getenv("QWEN_LOCAL_ENDPOINT", f"http://127.0.0.1:{PORT}")
 STATE = RUNTIME / "service.json"
 LOG = RUNTIME / "server.log"
@@ -128,19 +131,21 @@ def start(args):
         "--backend",
         args.backend,
         "--parallel",
-        str(getattr(args, "parallel", None) or 1),
+        str(getattr(args, "parallel", None) or RUNTIME_CONFIG["server"]["parallel"]),
         "--max-queue",
-        str(getattr(args, "max_queue", 64)),
+        str(getattr(args, "max_queue", RUNTIME_CONFIG["server"]["max_queue"])),
         "--idle-seconds",
         str(args.idle_seconds),
     ]
+    if getattr(args, "df2_screen_vocab", None) is not None:
+        cmd.extend(["--df2-screen-vocab", str(args.df2_screen_vocab)])
     if args.context is not None:
         cmd.extend(["--context", str(args.context)])
     elif getattr(args, "context_file", None):
         cmd.extend(["--context-file", str(args.context_file)])
     if getattr(args, "allow_anonymous", False):
         cmd.append("--allow-anonymous")
-    if not args.lazy:
+    if not args.lazy and RUNTIME_CONFIG["server"]["warm"]:
         cmd.append("--warm")
     if LOG.exists() and LOG.stat().st_size > 32 << 20:
         LOG.replace(LOG.with_suffix(".previous.log"))
@@ -160,7 +165,7 @@ def start(args):
         info["generated_api_key"] = generated_key
     STATE.write_text(json.dumps(info, indent=2), encoding="utf-8")
 
-    until = time.monotonic() + 300
+    until = time.monotonic() + RUNTIME_CONFIG["server"]["startup_timeout_seconds"]
     while time.monotonic() < until and proc.poll() is None:
         time.sleep(0.4)
         data = get("/health", admin, timeout=10)
@@ -257,7 +262,7 @@ def ask(args):
         ENDPOINT + "/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers
     )
     try:
-        with HTTP.open(req, timeout=300) as r:
+        with HTTP.open(req, timeout=RUNTIME_CONFIG["server"]["startup_timeout_seconds"]) as r:
             for line in r:
                 if not line.startswith(b"data: "):
                     continue
@@ -334,18 +339,23 @@ def main():
     p.add_argument("command", choices=["start", "stop", "status", "check", "ask"])
     p.add_argument("prompt", nargs="?")
     p.add_argument("--file", type=Path)
-    p.add_argument("--host", default=os.getenv("QWEN_HOST", "0.0.0.0"))
+    p.add_argument("--host", default=os.getenv("QWEN_HOST", RUNTIME_CONFIG["server"]["host"]))
     p.add_argument("--port", type=int, default=PORT)
     p.add_argument("--allow-anonymous", action="store_true")
-    p.add_argument("--max-queue", type=int, default=64)
+    p.add_argument("--max-queue", type=int, default=RUNTIME_CONFIG["server"]["max_queue"])
     p.add_argument("--max-new", type=int)
     p.add_argument("--show-reasoning", action=argparse.BooleanOptionalAction, default=sys.stderr.isatty())
     p.add_argument("--effort", default=None, choices=["none", "low", "high", "xhigh"])
-    p.add_argument("--backend", choices=["q4"], default="q4")
+    p.add_argument(
+        "--backend",
+        choices=[RUNTIME_CONFIG["model"]["backend"]],
+        default=RUNTIME_CONFIG["model"]["backend"],
+    )
     p.add_argument("--parallel", type=int, choices=range(1, 17))
     p.add_argument("--context", type=int, default=None, help="override config/context.txt (0 = 1M)")
     p.add_argument("--context-file", type=Path, default=CONTEXT_CONFIG_FILE)
-    p.add_argument("--idle-seconds", type=int, default=0)
+    p.add_argument("--idle-seconds", type=int, default=RUNTIME_CONFIG["server"]["idle_seconds"])
+    p.add_argument("--df2-screen-vocab", type=int, default=None, help="explicit DFlash2 screen vocabulary override for A/B experiments (0 = full vocabulary)")
     p.add_argument("--lazy", action="store_true")
     p.add_argument("--full", action="store_true")
     args = p.parse_args()

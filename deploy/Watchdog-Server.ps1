@@ -1,12 +1,12 @@
 param(
     [string]$InstallDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-    [string]$BindHost = "127.0.0.1",
-    [int]$Port = 8051,
+    [string]$BindHost = "",
+    [int]$Port = -1,
     [int]$Context = -1,
-    [int]$Parallel = 1,
-    [int]$MaxQueue = 64,
-    [int]$Threads = 24,
-    [string]$CorsOrigins = "*",
+    [int]$Parallel = -1,
+    [int]$MaxQueue = -1,
+    [int]$Threads = -1,
+    [string]$CorsOrigins = "",
     [string]$KeysFile = "",
     [string]$ContextFile = ""
 )
@@ -47,18 +47,14 @@ while ($true) {
         Move-Item -Force $LogFile $PrevLog
     }
 
-    $ArgsList = @(
-        "-B", "-E", "-s", "-X", "utf8", "-u",
-        (Join-Path $InstallDir "serve.py"),
-        "--host", $BindHost,
-        "--port", "$Port",
-        "--api-keys-file", $KeysFile,
-        "--parallel", "$Parallel",
-        "--max-queue", "$MaxQueue",
-        "--threads", "$Threads",
-        "--cors-origins", $CorsOrigins,
-        "--warm"
-    )
+    $ArgsList = @("-B", "-E", "-s", "-X", "utf8", "-u", (Join-Path $InstallDir "serve.py"))
+    if ($BindHost) { $ArgsList += @("--host", $BindHost) }
+    if ($Port -ge 0) { $ArgsList += @("--port", "$Port") }
+    if ($KeysFile) { $ArgsList += @("--api-keys-file", $KeysFile) }
+    if ($Parallel -ge 1) { $ArgsList += @("--parallel", "$Parallel") }
+    if ($MaxQueue -ge 0) { $ArgsList += @("--max-queue", "$MaxQueue") }
+    if ($Threads -ge 0) { $ArgsList += @("--threads", "$Threads") }
+    if ($CorsOrigins) { $ArgsList += @("--cors-origins", $CorsOrigins) }
     if ($Context -ge 0) {
         $ArgsList += @("--context", "$Context")
     } else {
@@ -84,7 +80,7 @@ while ($true) {
         -RedirectStandardOutput $LogFile `
         -RedirectStandardError (Join-Path $RuntimeDir "server.err.log")
 
-    @{
+    $WatchdogPayload = @{
         watchdog_pid       = $PID
         server_pid         = $Proc.Id
         bind_host          = $BindHost
@@ -93,7 +89,12 @@ while ($true) {
         keys_file          = $KeysFile
         context_file       = $ContextFile
         configured_context = $ConfiguredContext
-    } | ConvertTo-Json | Set-Content -Encoding UTF8 $WatchdogState
+    } | ConvertTo-Json
+    [System.IO.File]::WriteAllText(
+        $WatchdogState,
+        $WatchdogPayload,
+        [System.Text.UTF8Encoding]::new($false)
+    )
 
     $Proc.WaitForExit()
     if (Test-Path $StopFlag) {

@@ -8,11 +8,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
 
 from setup_tools.fetch import ROOT as TOKENIZER_DIR
 from setup_tools.fetch_lowbit import BASE, FILES, HERETIC_DIR, HERETIC_REVISION
+from qwen_local.config import load_config, repo_path
 
 POLY = BASE / "poly"
 TN = BASE / "tn" / "llama.cpp" / "build" / "bin"
@@ -20,9 +22,10 @@ IS_WINDOWS = os.name == "nt"
 EXE = ".exe" if IS_WINDOWS else ""
 LOCAL_ENGINE = POLY / f"qwen4-sm89{EXE}"
 VISION_ENGINE = POLY / f"strata-vision{EXE}"
-MAX_CONTEXT = 1048576
-DEFAULT_CONTEXT = 262144
-CONTEXT_CONFIG_FILE = Path(__file__).resolve().parents[1] / "config" / "context.txt"
+RUNTIME_CONFIG = load_config()
+MAX_CONTEXT = RUNTIME_CONFIG["model"]["max_context"]
+DEFAULT_CONTEXT = RUNTIME_CONFIG["model"]["context_default"]
+CONTEXT_CONFIG_FILE = repo_path(RUNTIME_CONFIG["paths"]["context_file"])
 EDITION = json.loads(Path(__file__).with_name("edition.json").read_bytes())["edition"]
 if EDITION not in ("original", "heretic-v3"):
     raise ValueError("Unknown model edition")
@@ -86,7 +89,7 @@ def parse_context_value(raw_value: str, *, source: str = "configuration") -> int
 
 
 def resolve_context(explicit: int | None = None, *, path: Path | None = None) -> tuple[int, str]:
-    """Resolve context length with precedence: explicit CLI flag > config/context.txt > QWEN_CONTEXT > default."""
+    """Resolve context length with precedence from explicit user overrides to config.md defaults."""
     if explicit is not None:
         return parse_context_value(str(explicit), source="--context"), "cli"
     target = Path(path) if path is not None else CONTEXT_CONFIG_FILE
@@ -118,19 +121,22 @@ def setup_production():
         "QWEN_PARALLEL",
         "QWEN_THREADS",
         "QWEN_CONTEXT",
+        "QWEN_CUDA_ARCH",
+        "QWEN_DF2_SCREEN_VOCAB",
         "QWEN_VRAM_RESERVE_MIB",
         "QWEN_ALLOW_ANONYMOUS",
     }
     for key in list(os.environ):
         if key.startswith(("QWEN_", "STRATA_")) and key not in keep:
             del os.environ[key]
-    if not LOCAL_ENGINE.is_file():
-        raise RuntimeError("Missing deployed SM89 engine")
+    engine = executable()
+    if not engine.is_file():
+        raise RuntimeError(f"Missing deployed native engine for {engine.stem}")
     if not available("q4", "df2") or not model_path("ple").is_file():
         raise RuntimeError(f"Incomplete {EDITION} package. Run `python local.py check --full`.")
     if not second_shard(model_path("q4")).samefile(model_path("q4-ple")):
         raise RuntimeError("Mismatched n-gram companion file")
-    os.environ["QWEN_POLY_EXE"] = str(LOCAL_ENGINE)
+    os.environ["QWEN_POLY_EXE"] = str(engine)
     os.environ["QWEN_KV_INDEX_BF16"] = "1"
 
 
@@ -162,13 +168,19 @@ def production_files():
         yield path, local[path.name]
     info_name = "build-info.json" if IS_WINDOWS else "build-info-linux.json"
     info_path = BASE.parent / "native" / info_name
+    if not IS_WINDOWS:
+        arch_info = info_path.with_name(
+            f"build-info-linux-{executable().stem.removeprefix('qwen4-')}.json"
+        )
+        if arch_info.is_file():
+            info_path = arch_info
     if info_path.is_file():
-        yield LOCAL_ENGINE, json.loads(info_path.read_bytes())["installed_sha256"]
+        yield executable(), json.loads(info_path.read_bytes())["installed_sha256"]
 
 
 def verify_package(*, full=False):
     """Hash changed files before loading. Cache by filesystem identity and time."""
-    stamp = BASE.parent / "runtime" / "verified.json"
+    stamp = repo_path(RUNTIME_CONFIG["paths"]["runtime_dir"]) / "verified.json"
     try:
         known = json.loads(stamp.read_bytes()) if not full else {}
     except (OSError, ValueError):
@@ -199,9 +211,51 @@ def verify_package(*, full=False):
         Path(f.name).replace(stamp)
 
 
+def _normalize_cuda_arch(raw):
+    value = str(raw or "").strip().lower().removeprefix("sm")
+    if "." in value:
+        major, minor = value.split(".", 1)
+        value = major + minor[:1]
+    return f"sm{value}" if value.isdigit() and len(value) in (2, 3) else None
+
+
+def detected_cuda_arch():
+    override = _normalize_cuda_arch(os.environ.get("QWEN_CUDA_ARCH"))
+    if override:
+        return override
+    return _probe_cuda_arch()
+
+
+@lru_cache(maxsize=1)
+def _probe_cuda_arch():
+    try:
+        probe = subprocess.run(
+            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        return _normalize_cuda_arch(
+            next((line.strip() for line in probe.stdout.splitlines() if line.strip()), "")
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def executable():
-    default = LOCAL_ENGINE if LOCAL_ENGINE.is_file() else POLY / f"strata-poly{EXE}"
-    return Path(os.environ.get("QWEN_POLY_EXE", str(default)))
+    override = os.environ.get("QWEN_POLY_EXE")
+    if override:
+        return Path(override)
+    arch = detected_cuda_arch()
+    candidates = []
+    if arch:
+        candidates.append(POLY / f"qwen4-{arch}{EXE}")
+    candidates.extend((LOCAL_ENGINE, POLY / f"strata-poly{EXE}"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
 
 
 def model_path(key):
@@ -237,7 +291,7 @@ def second_shard(model):
     return companion
 
 
-def env(context=262144, slots=1):
+def env(context=DEFAULT_CONTEXT, slots=1):
     variables = os.environ.copy()
     for secret in ("QWEN_LOCAL_KEY", "QWEN_LOCAL_ADMIN", "QWEN_API_KEY", "QWEN_API_KEYS"):
         variables.pop(secret, None)
@@ -269,36 +323,14 @@ def env(context=262144, slots=1):
         if os.name == "nt":
             variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", "3.0")
     variables.setdefault("STRATA_POLY_MIRROR_MAX_GIB", str(mirror_gib))
-    variables.setdefault("STRATA_POLY_DF2_CB_UVA", "1")
-    variables.setdefault("STRATA_POLY_OUTPUT_UVA", "1")
-    variables.setdefault("STRATA_POLY_MOE_SKIP_NULL", "1")
-    variables.setdefault("STRATA_POLY_SKIP_COUNT_PICKS", "1")
-    variables.setdefault("STRATA_POLY_PROFILE_RO", "1")
-    variables.setdefault("STRATA_POLY_HYBRID_COLD_PCT", "0")
-    variables.setdefault("STRATA_POLY_TARGET_SCREEN", "1")
-    variables.setdefault("STRATA_POLY_DF2_SCREEN_VOCAB", "98304")
-    variables.setdefault("STRATA_POLY_DF2_GEMM_TC", "1")
-    variables.setdefault("STRATA_POLY_OMNI_TREE", "0")
-    variables.setdefault("STRATA_POLY_LOOKUP_AIMD", "0")
-    variables.setdefault("STRATA_POLY_STACK_LIMIT", "256")
+    for key, value in RUNTIME_CONFIG["native"]["environment_defaults"].items():
+        variables.setdefault(key, value)
+    screen_override = os.environ.get("QWEN_DF2_SCREEN_VOCAB", "").strip()
+    if screen_override:
+        if not screen_override.isdigit():
+            raise ValueError("QWEN_DF2_SCREEN_VOCAB must be a non-negative integer")
+        variables["STRATA_POLY_DF2_SCREEN_VOCAB"] = screen_override
     variables.setdefault("STRATA_PLE_CACHE_FILE", str(DEFAULT_PLE_CACHE))
-    variables.setdefault("STRATA_PLE_CACHE_ROWS", "8388608")
-    variables.setdefault("STRATA_QWEN4_PLE_AHEAD", "0")
-    variables.setdefault("STRATA_DCUT", "0")
-    variables.setdefault("STRATA_POLY_HYBRID_MEGA", "0")
-    variables.setdefault("STRATA_POLY_GR_FUSED", "1")
-    variables.setdefault("STRATA_POLY_PASS_GRAPHS", "16")
-    variables.setdefault("STRATA_POLY_WIDE_MMA", "1")
-    variables.setdefault("STRATA_POLY_STOCHASTIC_MTP", "1")
-    variables.setdefault("QWEN_KV_DEVICE_ROWS", "16384")
-    variables.setdefault("QWEN_KV_INDEX_BF16", "1")
-    variables.setdefault("QWEN_QSA_STAGE_MIB", "64")
-    variables.setdefault("STRATA_POLY_READ_MIB", "256")
-    variables.setdefault("STRATA_QSA_V3", "1")
-    variables.setdefault("STRATA_POLY_PREFILL_FAST", "1")
-    variables.setdefault("STRATA_POLY_HC_UP_FUSED", "1")
-    # Hyper-Connection rows stay native Q8_0 (FP8 E4M3: +2.6% row error, Q6_K: +2.0%).
-    variables.setdefault("STRATA_POLY_HC_NATIVE", "1")
     return variables
 
 
@@ -312,9 +344,12 @@ def vram_reserve_mib(context, multi_batch):
     override = os.environ.get("QWEN_VRAM_RESERVE_MIB", "").strip()
     if override.isdigit() and int(override) >= 64:
         return override
+    reserve = RUNTIME_CONFIG["native"]["vram_reserve_mib"]
     if not IS_WINDOWS:
-        return "192"
-    return ("384" if context <= 262144 else "512") if multi_batch else ("448" if context <= 262144 else "512")
+        return str(reserve["linux"])
+    if context > DEFAULT_CONTEXT:
+        return str(reserve["windows_long"])
+    return str(reserve["windows_multi_short"] if multi_batch else reserve["windows_single_short"])
 
 
 def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slots=0):
@@ -329,8 +364,8 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
     large = context > 524288
     kv = "q8_0" if slots else kv_format(context, key)
     engine = str(executable())
-    prefix_dir = BASE.parent / "runtime" / "prefix-cache"
-    conv_dir = BASE.parent / "runtime" / "conv-cache"
+    prefix_dir = repo_path(RUNTIME_CONFIG["paths"]["prefix_cache_dir"])
+    conv_dir = repo_path(RUNTIME_CONFIG["paths"]["conversation_cache_dir"])
     prefix_dir.mkdir(parents=True, exist_ok=True)
     conv_dir.mkdir(parents=True, exist_ok=True)
     multi_batch = slots > 1
@@ -347,57 +382,62 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--vram-reserve-mib",
         vram_reserve_mib(context, multi_batch),
         "--dense-requant",
-        "q6_k",
+        RUNTIME_CONFIG["native"]["dense_requant"],
         "--snap-dtype",
-        "bf16",
+        RUNTIME_CONFIG["native"]["snap_dtype"],
         "--expert-profile",
         str(profile),
         "--threads",
         str(threads),
         "--eos-ids",
-        "248044,248046",
+        ",".join(str(x) for x in RUNTIME_CONFIG["native"]["eos_ids"]),
         "--ple-direct" if large or key == "q4" or ple in ("bf16", PACKAGE_PLE) else "--ple-mmap",
         "--expert-swaps",
         "0",
         "--window",
-        "6",
+        str(RUNTIME_CONFIG["native"]["window"]),
         "--prompt-batch",
-        "1536" if multi_batch else "2048",
+        str(RUNTIME_CONFIG["native"]["prompt_batch_multi"] if multi_batch else RUNTIME_CONFIG["native"]["prompt_batch_single"]),
         "--stage-ahead",
-        "512",
+        str(RUNTIME_CONFIG["native"]["stage_ahead"]),
         "--stage-ring",
-        "1",
+        str(RUNTIME_CONFIG["native"]["stage_ring"]),
         "--stage-next",
-        "0",
+        str(RUNTIME_CONFIG["native"]["stage_next"]),
         "--tail-skip",
-        "0",
+        str(RUNTIME_CONFIG["native"]["tail_skip"]),
         "--defer-rank",
-        "off",
+        RUNTIME_CONFIG["native"]["defer_rank"],
         "--radix-prefix",
         "--radix-fork-min",
-        "64",
+        str(RUNTIME_CONFIG["native"]["radix_fork_min"]),
         "--checkpoint-dtype",
-        "q8_0",
+        RUNTIME_CONFIG["native"]["checkpoint_dtype"],
         "--shared-prefix-mib",
-        "512",
+        str(RUNTIME_CONFIG["native"]["shared_prefix_mib"]),
         "--conversation-cache-mib",
-        "1024",
+        str(RUNTIME_CONFIG["native"]["conversation_cache_mib"]),
         "--conversation-cache-slots",
-        str(max(8, slots * 2)),
+        str(max(RUNTIME_CONFIG["native"]["conversation_cache_slots_min"], slots * RUNTIME_CONFIG["native"]["conversation_cache_slots_multiplier"])),
         "--conversation-cache-min-tokens",
-        "256",
+        str(RUNTIME_CONFIG["native"]["conversation_cache_min_tokens"]),
         "--conversation-cache-min-free-mib",
-        "2048",
+        str(RUNTIME_CONFIG["native"]["conversation_cache_min_free_mib"]),
         "--conversation-cache-disk-dir",
         str(conv_dir),
         "--conversation-cache-disk-mib",
-        "24576",
+        str(RUNTIME_CONFIG["native"]["conversation_cache_disk_mib"]),
         "--conversation-cache-disk-min-tokens",
-        "512",
+        str(RUNTIME_CONFIG["native"]["conversation_cache_disk_min_tokens"]),
     ]
-    if not multi_batch and context >= 65536:
+    if not multi_batch and context >= RUNTIME_CONFIG["native"]["kv_block_cache_threshold"]:
         # Bit-exact Q8_0 4K VRAM ring + 4096x4-cell VRAM LRU block cache (keeps CUDA graphs + DFlash2 active).
-        cmd += ["--kv-block-cache", "4096", "--kv-block-stage-above", "0"]
+        cmd += [
+            "--kv-block-cache",
+            str(RUNTIME_CONFIG["native"]["kv_block_cache_size"]),
+            "--kv-block-stage-above",
+            str(RUNTIME_CONFIG["native"]["kv_block_stage_above"]),
+        ]
     if multi_batch:
         cmd += [
             "--batch",
@@ -422,7 +462,13 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         else:
             cmd += ["--draft-vocab-file", str(POLY / "draft_vocab.bin"), "--draft-head-q4"]
         if not greedy:
-            cmd += ["--leviathan", "--draw-temp", "0.7"]
+            cmd += ["--leviathan", "--draw-temp", str(RUNTIME_CONFIG["native"]["draw_temp"])]
+    if RUNTIME_CONFIG["native"]["cold_lut"] == "q4":
+        cmd.append("--cold-lut")
+    elif RUNTIME_CONFIG["native"]["cold_lut"] == "q2":
+        cmd.append("--cold-q2-lut")
+    if RUNTIME_CONFIG["native"]["cold_lut_ram_mib"] > 0:
+        cmd += ["--ram-experts-mib", str(RUNTIME_CONFIG["native"]["cold_lut_ram_mib"])]
     return cmd
 
 

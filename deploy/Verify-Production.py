@@ -35,20 +35,20 @@ def main():
         base = base[:-3]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    print(f"[1/6] Checking public probes (/health & /v1/ready) on {base} ...")
+    print(f"[1/8] Checking public probes (/health & /v1/ready) on {base} ...")
     c_h, _, b_h = req_http(opener, base, "GET", "/health")
     c_r, _, b_r = req_http(opener, base, "GET", "/v1/ready")
     if c_h != 200 or c_r != 200:
         raise SystemExit(f"Probe failure: /health={c_h} ({b_h}), /v1/ready={c_r} ({b_r})")
     print("  PASS: Public liveness & readiness probes returned 200 OK.")
 
-    print("[2/6] Verifying Bearer authentication gate (reject missing/wrong API key) ...")
+    print("[2/8] Verifying Bearer authentication gate (reject missing/wrong API key) ...")
     c_unauth, _, _ = req_http(opener, base, "POST", "/v1/responses", {"input": "ping"}, api_key=None)
     if c_unauth != 401:
         raise SystemExit(f"Security check failed: expected HTTP 401 without Bearer key, got {c_unauth}")
     print("  PASS: Unauthenticated request rejected with HTTP 401.")
 
-    print("[3/6] Verifying legacy /v1/chat/completions removal ...")
+    print("[3/8] Verifying legacy /v1/chat/completions removal ...")
     c_legacy, _, _ = req_http(
         opener, base, "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}, api_key=args.api_key
     )
@@ -56,7 +56,7 @@ def main():
         raise SystemExit(f"Protocol purity check failed: expected HTTP 404 on /v1/chat/completions, got {c_legacy}")
     print("  PASS: Legacy /v1/chat/completions cleanly returns HTTP 404.")
 
-    print("[4/6] Testing streaming POST /v1/responses (reasoning + summary) ...")
+    print("[4/8] Testing streaming POST /v1/responses (reasoning + summary) ...")
     t0 = time.perf_counter()
     c_sse, hdrs, raw_sse = req_http(
         opener,
@@ -92,7 +92,7 @@ def main():
         f"events={len(events)}"
     )
 
-    print("[5/6] Testing function calling with allowed_tools ...")
+    print("[5/8] Testing function calling with allowed_tools ...")
     c_fn, _, raw_fn = req_http(
         opener,
         base,
@@ -122,7 +122,7 @@ def main():
         raise SystemExit(f"Expected single function_call to get_clock, got: {fn_out}")
     print(f"  PASS: Function call succeeded (call_id={fn_out[0]['call_id']}, name={fn_out[0]['name']}).")
 
-    print("[6/6] Testing /v1/conversations stateful chaining ...")
+    print("[6/8] Testing /v1/conversations stateful chaining ...")
     c_cv, _, raw_cv = req_http(opener, base, "POST", "/v1/conversations", {"metadata": {"smoke": "1"}}, api_key=args.api_key)
     if c_cv != 200:
         raise SystemExit(f"Conversation create failed ({c_cv}): {raw_cv}")
@@ -131,7 +131,29 @@ def main():
     if c_del != 200:
         raise SystemExit(f"Conversation delete failed ({c_del})")
     print(f"  PASS: Conversation lifecycle verified ({conv_id}).")
-    print("\nALL 6 PRODUCTION ACCEPTANCE CHECKS PASSED.")
+
+    print("[7/8] Checking authenticated metrics ...")
+    c_metrics, _, raw_metrics = req_http(opener, base, "GET", "/v1/metrics", api_key=args.api_key)
+    if c_metrics != 200:
+        raise SystemExit(f"Metrics endpoint failed ({c_metrics}): {raw_metrics}")
+    metrics = json.loads(raw_metrics)
+    if not isinstance(metrics.get("inference"), dict):
+        raise SystemExit(f"Metrics response omitted inference status: {metrics}")
+    print("  PASS: Authenticated /v1/metrics returned inference status.")
+
+    print("[8/8] Checking read-only monitoring dashboard ...")
+    c_dash, _, raw_dash = req_http(opener, base, "GET", "/dashboard")
+    c_data, _, raw_data = req_http(opener, base, "GET", "/dashboard/data")
+    if c_dash != 200 or "Qwen4 monitor" not in raw_dash:
+        raise SystemExit(f"Dashboard page failed ({c_dash}): {raw_dash[:300]}")
+    if c_data != 200:
+        raise SystemExit(f"Dashboard data failed ({c_data}): {raw_data[:300]}")
+    dashboard = json.loads(raw_data)
+    for section in ("availability", "performance", "experts", "hardware"):
+        if not isinstance(dashboard.get(section), dict):
+            raise SystemExit(f"Dashboard data omitted {section}: {dashboard}")
+    print("  PASS: Read-only dashboard and data endpoint are available.")
+    print("\nALL 8 PRODUCTION ACCEPTANCE CHECKS PASSED.")
 
 
 if __name__ == "__main__":

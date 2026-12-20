@@ -14,6 +14,7 @@ from qwen_local.lowbit_engine import (
     CONTEXT_CONFIG_FILE,
     EDITION,
     MAX_CONTEXT,
+    executable,
     model_path,
     resolve_context,
     verify_package,
@@ -24,8 +25,7 @@ NAME = "Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64" if COMMUNITY else "Qwen4-35B-A
 LIVE = Path(os.getenv("QWEN_LIVE_DIR", str(ROOT / "release" / NAME)))
 CONTROL = LIVE / "Qwen4.cmd"
 REPORT = ROOT / "results" / "deployment.json"
-FILES = (
-    "lowbit/poly/qwen4-sm89.exe",
+STATIC_FILES = (
     "lowbit/poly/profiles/heretic-v3-q4k-pure.prof",
     "lowbit/poly/ple-cache-q4k.bin",
     "native/build-info.json",
@@ -35,7 +35,14 @@ FILES = (
     "serve.py",
     "client_example.py",
     "DEPLOYMENT.md",
+    "config.md",
+    "benchmarks/agent_e2e.py",
+    "benchmarks/README.md",
+    "deploy/Watchdog-Server.ps1",
+    "deploy/Install-WindowsProduction.ps1",
+    "deploy/Verify-Production.py",
     "qwen_local/__init__.py",
+    "qwen_local/config.py",
     "qwen_local/edition.json",
     "qwen_local/package.json",
     "qwen_local/api_protocol.py",
@@ -53,6 +60,29 @@ FILES = (
 )
 
 
+def selected_engine() -> Path:
+    """Select one architecture-specific native binary for this deployment host."""
+    candidate = executable()
+    if candidate.is_file():
+        return candidate
+    binaries = sorted((ROOT / "lowbit" / "poly").glob("qwen4-sm*.exe"))
+    if len(binaries) == 1:
+        return binaries[0]
+    if not binaries:
+        raise FileNotFoundError("No lowbit/poly/qwen4-sm*.exe native engine found")
+    raise RuntimeError(
+        "Multiple native engines found. Set QWEN_CUDA_ARCH or QWEN_POLY_EXE before deployment."
+    )
+
+
+def deployment_files(engine: Path) -> tuple[str, ...]:
+    try:
+        engine_name = str(engine.relative_to(ROOT))
+    except ValueError:
+        raise RuntimeError("Selected native engine must be inside the repository") from None
+    return (engine_name, *STATIC_FILES)
+
+
 def replace(src: Path, dst: Path):
     tmp = dst.with_suffix(dst.suffix + ".incoming")
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +95,7 @@ def replace(src: Path, dst: Path):
 
 def start():
     subprocess.run(
-        [str(CONTROL), "start", "--parallel", "1", "--idle-seconds", "0"], cwd=LIVE, check=True, timeout=420
+        [str(CONTROL), "start"], cwd=LIVE, check=True, timeout=420
     )
     state = get("/health")
     if not state or not state.get("loaded") or state.get("native_fault"):
@@ -83,7 +113,11 @@ def stop():
 
 
 def deploy():
-    for file in FILES:
+    engine = selected_engine()
+    files = deployment_files(engine)
+    with engine.open("rb") as stream:
+        engine_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    for file in files:
         src = ROOT / file
         if not src.is_file():
             raise FileNotFoundError(src)
@@ -100,29 +134,28 @@ def deploy():
             raise RuntimeError("Conflicting weight in live folder")
     archive = LIVE.with_name(LIVE.name + ".previous") / time.strftime("engine-%Y%m%d-%H%M%S")
     archive.mkdir(parents=True, exist_ok=True)
-    for file in FILES:
+    for file in files:
         if (LIVE / file).is_file():
             replace(LIVE / file, archive / file)
     stop()
     try:
-        for file in FILES:
+        for file in files:
             replace(ROOT / file, LIVE / file)
         live_ctx_cfg = LIVE / "config" / "context.txt"
         if not live_ctx_cfg.is_file() and CONTEXT_CONFIG_FILE.is_file():
             replace(CONTEXT_CONFIG_FILE, live_ctx_cfg)
         state = start()
-        digest = json.loads((ROOT / "native/build-info.json").read_bytes())["installed_sha256"]
         expected_ctx = resolve_context(path=live_ctx_cfg)[0] or MAX_CONTEXT
         if (
             state["edition"] != EDITION
-            or state["engine_sha256"] != digest
+            or state["engine_sha256"] != engine_digest
             or state["context"] != expected_ctx
             or state["parallel"] != 1
         ):
             raise RuntimeError("Unexpected worker identity or capacity")
     except Exception:
         stop()
-        for file in FILES:
+        for file in files:
             if (archive / file).exists():
                 replace(archive / file, LIVE / file)
         start()

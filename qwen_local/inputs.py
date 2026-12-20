@@ -23,9 +23,13 @@ from urllib.parse import unquote, urlsplit
 
 from python_multipart.multipart import parse_options_header
 
+from qwen_local.config import load_config
 from qwen_local.extract import BINARY, OFFICE, SPREADSHEETS, TEXT_LIMIT, VIDEO
 from qwen_local.lowbit_engine import env
 from qwen_local.vision import MAX_IMAGES, ROOT, Picture, project
+
+RUNTIME_CONFIG = load_config()
+MAX_BODY_BYTES = RUNTIME_CONFIG["server"]["max_body_mib"] << 20
 
 MAX_FILE = 20 << 20
 MAX_REQUEST_MEDIA_BYTES = 256 << 20
@@ -49,6 +53,7 @@ CAPABILITIES = dict(
         "/v1/models",
         "/v1/capabilities",
         "/v1/metrics",
+        RUNTIME_CONFIG["monitoring"]["dashboard_path"],
         "/v1/ready",
         "/health",
     ],
@@ -71,7 +76,7 @@ CAPABILITIES = dict(
     text_verbosity=["low", "medium", "high"],
     stream=True,
     background=True,
-    max_body_bytes=128 << 20,
+    max_body_bytes=MAX_BODY_BYTES,
     max_file_bytes=MAX_FILE,
     max_images=MAX_IMAGES,
     active_visual_window_images=MAX_IMAGES,

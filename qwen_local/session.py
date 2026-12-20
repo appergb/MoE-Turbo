@@ -11,10 +11,12 @@ import sys
 import tempfile
 import threading
 import time
+from functools import lru_cache
 from collections import OrderedDict
 from types import SimpleNamespace
 
 from qwen_local.chat import TextTokenizer, append_turn, chat_ids
+from qwen_local.config import load_config
 from qwen_local.dispatch import Cancelled, EngineError, NativeBatch, Turn
 from qwen_local.lowbit_engine import (
     BASE,
@@ -32,6 +34,7 @@ from qwen_local.vision import Picture, expand
 
 MODEL = "Qwen4-35B-A3B"
 RESIDENT_CONTEXT = MAX_CONTEXT
+RUNTIME_CONFIG = load_config()
 
 
 @contextlib.contextmanager
@@ -59,7 +62,7 @@ class BudgetError(ValueError):
 
 
 def output_budget(requested, input_tokens, context, default=16384):
-    """Only the actual prompt consumes capacity at admission. Never drop input tokens."""
+    """Admit only a generation budget the caller explicitly asked the model to keep."""
     remaining = context - input_tokens
     if remaining <= 0:
         raise BudgetError(
@@ -76,7 +79,14 @@ def output_budget(requested, input_tokens, context, default=16384):
         raise BudgetError(
             "The output token limit must be a positive integer.", "invalid_output_limit", input_tokens
         )
-    return min(requested, remaining)
+    if requested > remaining:
+        raise BudgetError(
+            f"Requested output uses {requested} tokens, but only {remaining} remain in the context. "
+            f"Reduce input to at most {context - requested} tokens or lower max_output_tokens.",
+            "context_length_exceeded",
+            input_tokens,
+        )
+    return requested
 
 
 def prompt_anchor(ids):
@@ -87,8 +97,8 @@ def prompt_anchor(ids):
     return None
 
 
-DEFAULT_EFFORT = None
-DEFAULT_MAX_OUTPUT_TOKENS = 131072
+DEFAULT_EFFORT = RUNTIME_CONFIG["model"]["default_reasoning_effort"]
+DEFAULT_MAX_OUTPUT_TOKENS = RUNTIME_CONFIG["model"]["default_max_output_tokens"]
 EFFORT = {
     "high": "high",
     "xhigh": "xhigh",
@@ -423,6 +433,19 @@ def sampling(req):
     return opts
 
 
+@lru_cache(maxsize=256)
+def _compiled_json_validator(schema_text):
+    """Compile a validated schema once for repeated Agent/tool turns."""
+    from jsonschema import Draft202012Validator, SchemaError
+
+    schema = json.loads(schema_text)
+    try:
+        Draft202012Validator.check_schema(schema)
+    except SchemaError:
+        raise ValueError("Invalid JSON schema") from None
+    return Draft202012Validator(schema)
+
+
 def response_validator(spec):
     kind = spec.get("type", "text")
     if kind == "text":
@@ -435,8 +458,6 @@ def response_validator(spec):
         raise ValueError("Expected text, json_object or json_schema")
     if not isinstance(schema, dict) or len(json_text(schema)) > 16384:
         raise ValueError("Expected a JSON schema of up to 16384 characters")
-    from jsonschema import Draft202012Validator, SchemaError
-
     def check(item, depth=0):
         if depth > 24:
             raise ValueError("Schema too deep")
@@ -458,11 +479,7 @@ def response_validator(spec):
                 check(child, depth + 1)
 
     check(schema)
-    try:
-        Draft202012Validator.check_schema(schema)
-    except SchemaError:
-        raise ValueError("Invalid JSON schema") from None
-    return Draft202012Validator(schema)
+    return _compiled_json_validator(json_text(schema))
 
 
 class LocalSession:
@@ -554,7 +571,7 @@ class LocalSession:
             threads=self.threads,
             greedy=False,
             ple=SERVING_PLE,
-            draft="df2",
+            draft=RUNTIME_CONFIG["model"]["draft"],
             result=self.verbose,
             fresh_profile=False,
             production=True,
@@ -695,7 +712,12 @@ class LocalSession:
         if type(store) is not bool:
             raise ValueError("store must be boolean")
         checkpoint = turn if turn is not None else prompt_anchor(ids)
-        max_new = output_budget(requested, len(ids), self.capacity, 131072 if effort == "xhigh" else 16384)
+        max_new = output_budget(
+            requested,
+            len(ids),
+            self.capacity,
+            DEFAULT_MAX_OUTPUT_TOKENS if effort == "xhigh" else min(DEFAULT_MAX_OUTPUT_TOKENS, 16384),
+        )
         args = SimpleNamespace(
             seed=seed % (1 << 64),
             effort=effort,

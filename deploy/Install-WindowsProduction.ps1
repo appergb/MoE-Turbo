@@ -1,12 +1,12 @@
 #Requires -RunAsAdministrator
 param(
     [string]$InstallDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-    [string]$BindHost = "127.0.0.1",
-    [int]$Port = 8051,
+    [string]$BindHost = "",
+    [int]$Port = -1,
     [int]$Context = -1,
-    [int]$Parallel = 1,
-    [int]$MaxQueue = 64,
-    [int]$Threads = 24,
+    [int]$Parallel = -1,
+    [int]$MaxQueue = -1,
+    [int]$Threads = -1,
     [string]$InitialTenant = "primary",
     [switch]$EnableOpenSSH = $true,
     [switch]$OpenLanPort = $false
@@ -14,6 +14,19 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location $InstallDir
+
+$ConfigPath = Join-Path $InstallDir "config.md"
+if (-not (Test-Path $ConfigPath)) {
+    throw "Missing versioned runtime configuration: $ConfigPath"
+}
+$ConfigText = [System.IO.File]::ReadAllText($ConfigPath, [System.Text.Encoding]::UTF8)
+$ConfigMatch = [regex]::Match($ConfigText, '(?s)```json\s*(.*?)\s*```')
+if (-not $ConfigMatch.Success) {
+    throw "config.md does not contain a JSON configuration block"
+}
+$RuntimeConfig = $ConfigMatch.Groups[1].Value | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($BindHost)) { $BindHost = [string]$RuntimeConfig.server.host }
+if ($Port -lt 0) { $Port = [int]$RuntimeConfig.server.port }
 Write-Host "=== [1/6] Hardening Windows Power & Memory Settings for 24x7 RTX 4070 Production ===" -ForegroundColor Cyan
 
 # Disable AC sleep/hibernate so the server never drops offline during idle hours
@@ -68,7 +81,7 @@ $KeysFile = Join-Path $ConfigDir "api_keys.txt"
 $ContextFile = Join-Path $ConfigDir "context.txt"
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 if (-not (Test-Path $ContextFile)) {
-    $InitCtx = if ($Context -ge 0) { "$Context" } else { "262144" }
+    $InitCtx = if ($Context -ge 0) { "$Context" } else { "$($RuntimeConfig.model.context_default)" }
     $CtxTemplate = @(
         "# Qwen4-8G-Turbo context length configuration (tokens; edit and restart to apply)"
         "# Supported: 8192 ~ 1048576, 0 (= 1M), or shorthand like 128k / 256k / 1m"
@@ -87,19 +100,10 @@ if (-not (Test-Path $KeysFile)) {
 icacls $KeysFile /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" "$($env:USERNAME):(F)" | Out-Null
 
 $ActiveKeys = @(Get-Content -Encoding UTF8 $KeysFile | ForEach-Object { $_.TrimStart([char]0xFEFF) } | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") })
-$GeneratedKey = ""
 if ($ActiveKeys.Count -eq 0) {
-    $Bytes = New-Object byte[] 24
-    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($Bytes)
-    $Hex = -join ($Bytes | ForEach-Object { $_.ToString("x2") })
-    $GeneratedKey = "sk-qwen4-$InitialTenant-$Hex"
-    $Stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    [System.IO.File]::AppendAllText($KeysFile, "$GeneratedKey  # tenant=$InitialTenant created=$Stamp`r`n", $Utf8NoBom)
-    Write-Host "  + Generated initial production API key for tenant '$InitialTenant':" -ForegroundColor Green
-    Write-Host "    $GeneratedKey" -ForegroundColor Yellow
-} else {
-    Write-Host "  + Loaded $($ActiveKeys.Count) existing tenant API key(s) from $KeysFile"
+    throw "No active API key found in $KeysFile. Restore the existing production key file before installing."
 }
+Write-Host "  + Loaded $($ActiveKeys.Count) existing tenant API key(s) from $KeysFile"
 
 Write-Host "=== [4/6] Verifying Model Weights & SM89 CUDA Engine Integrity ===" -ForegroundColor Cyan
 $PythonExe = Join-Path $InstallDir "python\python.exe"
@@ -128,11 +132,15 @@ $ServiceName = "Qwen4ResponsesAPI"
 if ($Nssm) {
     & $Nssm.Source stop $ServiceName 2>$null | Out-Null
     & $Nssm.Source remove $ServiceName confirm 2>$null | Out-Null
-    $ServeArgs = "-B -E -s -X utf8 -u `"$InstallDir\serve.py`" --host $BindHost --port $Port --api-keys-file `"$KeysFile`" --context-file `"$ContextFile`" --parallel $Parallel --max-queue $MaxQueue --threads $Threads --warm"
-    if ($Context -ge 0) {
-        $ServeArgs += " --context $Context"
-    }
-    & $Nssm.Source install $ServiceName $PythonExe $ServeArgs | Out-Null
+    $WatchdogScript = Join-Path $InstallDir "deploy\Watchdog-Server.ps1"
+    $WatchdogArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$WatchdogScript`" -InstallDir `"$InstallDir`""
+    if ($BindHost) { $WatchdogArgs += " -BindHost $BindHost" }
+    if ($Port -ge 0) { $WatchdogArgs += " -Port $Port" }
+    if ($Context -ge 0) { $WatchdogArgs += " -Context $Context" }
+    if ($Parallel -ge 1) { $WatchdogArgs += " -Parallel $Parallel" }
+    if ($MaxQueue -ge 0) { $WatchdogArgs += " -MaxQueue $MaxQueue" }
+    if ($Threads -ge 0) { $WatchdogArgs += " -Threads $Threads" }
+    & $Nssm.Source install $ServiceName "powershell.exe" $WatchdogArgs | Out-Null
     & $Nssm.Source set $ServiceName AppDirectory $InstallDir | Out-Null
     & $Nssm.Source set $ServiceName AppStdout (Join-Path $RuntimeDir "server.log") | Out-Null
     & $Nssm.Source set $ServiceName AppStderr (Join-Path $RuntimeDir "server.err.log") | Out-Null
@@ -146,10 +154,13 @@ if ($Nssm) {
 } else {
     Unregister-ScheduledTask -TaskName $ServiceName -Confirm:$false -ErrorAction SilentlyContinue
     $WatchdogScript = Join-Path $InstallDir "deploy\Watchdog-Server.ps1"
-    $TaskArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WatchdogScript`" -InstallDir `"$InstallDir`" -BindHost $BindHost -Port $Port -Parallel $Parallel -MaxQueue $MaxQueue -Threads $Threads -KeysFile `"$KeysFile`" -ContextFile `"$ContextFile`""
-    if ($Context -ge 0) {
-        $TaskArgs += " -Context $Context"
-    }
+    $TaskArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WatchdogScript`" -InstallDir `"$InstallDir`""
+    if ($BindHost) { $TaskArgs += " -BindHost $BindHost" }
+    if ($Port -ge 0) { $TaskArgs += " -Port $Port" }
+    if ($Context -ge 0) { $TaskArgs += " -Context $Context" }
+    if ($Parallel -ge 1) { $TaskArgs += " -Parallel $Parallel" }
+    if ($MaxQueue -ge 0) { $TaskArgs += " -MaxQueue $MaxQueue" }
+    if ($Threads -ge 0) { $TaskArgs += " -Threads $Threads" }
     $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $TaskArgs -WorkingDirectory $InstallDir
     $Trigger = New-ScheduledTaskTrigger -AtStartup
     $Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
@@ -179,7 +190,10 @@ if (-not $Ready) {
     throw "Service did not become ready within 4 minutes. Inspect $RuntimeDir\server.log and $RuntimeDir\server.err.log"
 }
 
-$FirstKey = (Get-Content -Encoding UTF8 $KeysFile | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } | Select-Object -First 1).Split("#")[0].Trim()
+$FirstKey = (Get-Content -Encoding UTF8 $KeysFile |
+    ForEach-Object { $_.TrimStart([char]0xFEFF) } |
+    Where-Object { $_.Trim() -and -not $_.Trim().StartsWith("#") } |
+    Select-Object -First 1).Split("#")[0].Trim()
 $BaseEndpoint = "http://" + $ProbeHost + ":" + $Port
 & $PythonExe -B (Join-Path $InstallDir "deploy\Verify-Production.py") --base-url $BaseEndpoint --api-key $FirstKey
 Write-Host "`n[PRODUCTION READY] Qwen4-35B-A3B Responses API is live on $BaseEndpoint/v1/responses" -ForegroundColor Green
