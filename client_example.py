@@ -8,8 +8,11 @@ from pathlib import Path
 
 from openai import OpenAI
 
+DEFAULT_EFFORT = "high"
+DEFAULT_MAX_OUTPUT_TOKENS = 16384
 
-def main():
+
+def build_parser():
     parser = argparse.ArgumentParser(description="Call the Qwen4 production Responses API")
     parser.add_argument(
         "--base-url",
@@ -22,11 +25,60 @@ def main():
         help="Bearer API key (or set QWEN_API_KEY)",
     )
     parser.add_argument("--file", type=Path, help="Optional screenshot, image, video, or document")
-    parser.add_argument("--effort", choices=("none", "low", "high", "xhigh"), default="xhigh")
+    parser.add_argument(
+        "--effort",
+        choices=("none", "low", "high", "xhigh"),
+        default=DEFAULT_EFFORT,
+        help=f"Reasoning effort (default: {DEFAULT_EFFORT}; xhigh needs a much larger output budget)",
+    )
     parser.add_argument("--cache-key", help="Optional prompt_cache_key for multi-turn state")
-    parser.add_argument("--max-output-tokens", type=int, default=131072)
+    parser.add_argument(
+        "--max-output-tokens",
+        type=int,
+        default=DEFAULT_MAX_OUTPUT_TOKENS,
+        help=f"Output budget including reasoning (default: {DEFAULT_MAX_OUTPUT_TOKENS}; xhigh often needs 131072)",
+    )
     parser.add_argument("--show-reasoning", action=argparse.BooleanOptionalAction, default=sys.stderr.isatty())
     parser.add_argument("--prompt", default="Briefly describe the input. If no attachment, reply: Service OK.")
+    return parser
+
+
+def _field(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def incomplete_message(result, has_text: bool) -> str:
+    status = _field(result, "status", "incomplete")
+    if status != "incomplete":
+        return f"Response ended with status {status}."
+    details = _field(result, "incomplete_details")
+    reason = _field(details, "reason", "max_output_tokens") or "max_output_tokens"
+    usage = _field(result, "usage")
+    total = _field(usage, "output_tokens", 0) or 0
+    reasoning = _field(_field(usage, "output_tokens_details"), "reasoning_tokens", 0) or 0
+    effort = _field(_field(result, "reasoning"), "effort") or DEFAULT_EFFORT
+    if has_text:
+        return (
+            f"Response truncated at the output limit ({reason}) after {total} tokens "
+            f"({reasoning} reasoning). The text above is partial; this is not a server failure. "
+            "Raise --max-output-tokens or lower --effort."
+        )
+    if reasoning:
+        return (
+            f"No final answer: the model spent the whole output budget on reasoning "
+            f"({reasoning}/{total} tokens at effort '{effort}') and was truncated ({reason}). "
+            "This is not a server failure; raise --max-output-tokens or lower --effort."
+        )
+    return (
+        f"No final answer before the output limit ({reason}, {total} tokens). "
+        "Raise --max-output-tokens or lower --effort."
+    )
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
 
     if not args.api_key:
@@ -50,6 +102,7 @@ def main():
             content.append(dict(type="input_text", text=args.prompt))
             start = time.perf_counter()
             first_text = None
+            has_text = False
             with api.responses.stream(
                 model="Qwen4-35B-A3B",
                 input=[dict(role="user", content=content)],
@@ -65,15 +118,18 @@ def main():
                     elif event.type == "response.reasoning_text.done" and args.show_reasoning:
                         print(file=sys.stderr, flush=True)
                     elif event.type == "response.output_text.delta":
+                        if event.delta:
+                            has_text = True
                         if first_text is None and event.delta.strip():
                             first_text = time.perf_counter() - start
                         print(event.delta, end="", flush=True)
                     elif event.type == "response.failed":
                         raise SystemExit("\n" + event.response.error.message)
                 result = stream.get_final_response()
-            print()
+            if has_text:
+                print()
             if result.status != "completed":
-                raise SystemExit(f"Status {result.status}")
+                raise SystemExit(incomplete_message(result, has_text))
         finally:
             if uploaded is not None:
                 api.files.delete(uploaded.id)

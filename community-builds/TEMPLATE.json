@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "id": "linux-x64-sm89-example",
+  "display_name": "Qwen4-8G-Turbo Heretic-v3 (Linux x86_64 / SM89)",
+  "builder": "your-github-handle",
+  "platform": "linux",
+  "architecture": "x86_64",
+  "gpu_architecture": "sm_89",
+  "submitted_at": "2026-12-22",
+  "source": {
+    "repository": "https://github.com/appergb/Qwen4-8G-Turbo",
+    "commit": "362ef55ca8a7756e083e53054d406b34e4709b3e",
+    "patch_sha256": "d60418a98d4971b9e5e32234f4adcc7eab5cf212d73f61b0a658e2c5478e62ea",
+    "upstream_repository": "https://github.com/simplexai-labs/PolyStrata",
+    "upstream_commit": "5d1dc8a09b4fb8dacd18886c2c6e1a72d9dd0c30",
+    "local_modifications": "none"
+  },
+  "toolchain": {
+    "os": "Ubuntu 24.04",
+    "gpu": "RTX 4070 Laptop 8GB",
+    "driver": "NVIDIA driver version",
+    "cuda": "12.6",
+    "compiler": "gcc-13 / g++-13",
+    "cmake": "3.28",
+    "generator": "Ninja",
+    "build_flags": [
+      "-DCMAKE_BUILD_TYPE=Release",
+      "-DSTRATA_ENABLE_CUDA=ON",
+      "-DSTRATA_NATIVE_EXPERTS=ON",
+      "-DSTRATA_PORTABLE=ON",
+      "-DCMAKE_CUDA_ARCHITECTURES=89-real"
+    ]
+  },
+  "artifacts": {
+    "engine": {
+      "filename": "qwen4-sm89",
+      "size_bytes": 12345678,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "url": "https://example.invalid/releases/download/tag/qwen4-sm89"
+    },
+    "vision_encoder": {
+      "filename": "strata-vision",
+      "size_bytes": 1234567,
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "url": "https://example.invalid/releases/download/tag/strata-vision"
+    }
+  },
+  "verification": {
+    "local_check_full": true,
+    "verify_production": true,
+    "notes": "Describe smoke test, GPU, context length and any observed limitations."
+  },
+  "license": "Repository code Apache-2.0; PolyStrata MIT; model weights under their upstream licenses."
+}

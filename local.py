@@ -18,8 +18,9 @@ from qwen_local.lowbit_engine import (
     PACKAGE_PLE,
     QUANTIZATION,
     SERVING_PLE,
-    available,
     executable,
+    missing_runtime_files,
+    missing_runtime_message,
     model_path,
     ple_table_path,
     production_files,
@@ -42,6 +43,35 @@ if not PYTHON.is_file():
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _api_keys_file():
+    raw = os.getenv("QWEN_API_KEYS_FILE", "").strip()
+    return Path(raw) if raw else repo_path(RUNTIME_CONFIG["paths"]["api_keys_file"])
+
+
+def _read_api_key_file(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except OSError:
+        return []
+    keys = []
+    for line in text.splitlines():
+        clean = line.split("#", 1)[0].strip()
+        if clean:
+            keys.append(clean)
+    return keys
+
+
+def _configured_api_keys():
+    keys = []
+    for name in ("QWEN_API_KEY", "QWEN_LOCAL_KEY"):
+        if value := os.getenv(name, "").strip():
+            keys.append(value)
+    if raw := os.getenv("QWEN_API_KEYS", ""):
+        keys.extend(part.strip() for part in raw.replace(",", " ").split() if part.strip())
+    keys.extend(_read_api_key_file(_api_keys_file()))
+    return list(dict.fromkeys(keys))
+
+
 def _active_api_key() -> str:
     if k := os.getenv("QWEN_API_KEY") or os.getenv("QWEN_LOCAL_KEY"):
         return k.strip()
@@ -56,7 +86,37 @@ def _active_api_key() -> str:
                 return st["generated_api_key"]
         except Exception:
             pass
+    if keys := _read_api_key_file(_api_keys_file()):
+        return keys[0]
     return ""
+
+
+def incomplete_notice(response, *, printed_text, show_reasoning=False):
+    """Explain an incomplete response: reasoning-only truncation is not a server crash."""
+    response = response if isinstance(response, dict) else {}
+    usage = response.get("usage") or {}
+    output_tokens = usage.get("output_tokens") or 0
+    reasoning_tokens = (usage.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
+    effort = (response.get("reasoning") or {}).get("effort") or "high"
+    details = response.get("incomplete_details") or {}
+    reason = details.get("reason") or "max_output_tokens"
+    if printed_text:
+        return (
+            f"Response truncated ({reason}) after {output_tokens} output tokens "
+            f"({reasoning_tokens} reasoning). The text above is partial; this is not a server crash. "
+            "Increase --max-new or lower --effort."
+        )
+    if reasoning_tokens:
+        hint = " Re-run with --show-reasoning to inspect the reasoning trace." if not show_reasoning else ""
+        return (
+            f"No final answer: the model used the whole output budget on reasoning "
+            f"({reasoning_tokens}/{output_tokens} tokens at effort '{effort}') and was truncated ({reason}). "
+            "This is not a server crash. Increase --max-new or lower --effort." + hint
+        )
+    return (
+        f"No final answer before the output budget ran out ({reason}, {output_tokens} tokens). "
+        "This is not a server crash. Increase --max-new or lower --effort."
+    )
 
 
 def get(route="/v1/health", admin=None, *, timeout=3):
@@ -81,7 +141,8 @@ def get(route="/v1/health", admin=None, *, timeout=3):
             return json.load(r)
     except urllib.error.HTTPError as e:
         raise RuntimeError(
-            f"Endpoint returned HTTP {e.code}. Verify QWEN_API_KEY and port {PORT}."
+            f"Endpoint returned HTTP {e.code}. Verify the API key "
+            f"(QWEN_API_KEY, QWEN_API_KEYS_FILE or config/api_keys.txt) and port {PORT}."
         ) from None
     except (urllib.error.URLError, TimeoutError):
         return None
@@ -110,15 +171,15 @@ def start(args):
     if current is not None:
         show(current)
         return
-    if not available(args.backend, "df2"):
-        raise RuntimeError("Model or native runtime missing. Run `python local.py check`.")
+    missing = missing_runtime_files(args.backend, "df2")
+    if missing:
+        raise RuntimeError(missing_runtime_message(missing))
     resolve_context(args.context, path=getattr(args, "context_file", None))
     RUNTIME.mkdir(exist_ok=True)
     admin = secrets.token_urlsafe(32)
-    api_key = _active_api_key()
     generated_key = ""
     child_env = dict(os.environ, QWEN_LOCAL_ADMIN=admin)
-    if not api_key and not os.getenv("QWEN_API_KEYS_FILE") and not getattr(args, "allow_anonymous", False):
+    if not _configured_api_keys() and not getattr(args, "allow_anonymous", False):
         generated_key = "sk-qwen4-" + secrets.token_urlsafe(32)
         child_env["QWEN_API_KEY"] = generated_key
         print(f"Generated production API key: {generated_key}")
@@ -220,8 +281,9 @@ def check(args):
     from setup_tools.gguf_info import GGUF
 
     print(sys.version, executable())
-    if not available(args.backend, "df2"):
-        raise RuntimeError("Missing native runtime or draft files")
+    missing = missing_runtime_files(args.backend, "df2")
+    if missing:
+        raise RuntimeError(missing_runtime_message(missing))
     if args.full:
         verify_package(full=True)
     for path, _ in production_files():
@@ -274,6 +336,7 @@ def ask(args):
     req = urllib.request.Request(
         ENDPOINT + "/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers
     )
+    printed_text = False
     try:
         with HTTP.open(req, timeout=RUNTIME_CONFIG["server"]["startup_timeout_seconds"]) as r:
             for line in r:
@@ -288,13 +351,23 @@ def ask(args):
                 elif event == "response.reasoning_text.done" and getattr(args, "show_reasoning", False):
                     print(file=sys.stderr, flush=True)
                 elif event == "response.output_text.delta":
+                    if frame.get("delta"):
+                        printed_text = True
                     print(frame["delta"], end="", flush=True)
                 elif event == "response.failed":
                     raise RuntimeError(frame["response"]["error"]["message"])
                 elif event in ("response.completed", "response.incomplete"):
-                    print()
+                    if printed_text:
+                        print()
                     if event == "response.incomplete":
-                        print("Generation budget reached. Increase --max-new.", file=sys.stderr)
+                        print(
+                            incomplete_notice(
+                                frame.get("response"),
+                                printed_text=printed_text,
+                                show_reasoning=getattr(args, "show_reasoning", False),
+                            ),
+                            file=sys.stderr,
+                        )
                     return
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"HTTP {e.code}: " + json.load(e)["error"]["message"]) from None
@@ -319,6 +392,7 @@ def chat_turn(args, prompt, session, prior):
     request = urllib.request.Request(
         ENDPOINT + "/v1/responses", data=json.dumps(body, ensure_ascii=False).encode("utf-8"), headers=headers
     )
+    printed_text = False
     try:
         with HTTP.open(request, timeout=3600) as response:
             for line in response:
@@ -335,10 +409,23 @@ def chat_turn(args, prompt, session, prior):
                 elif event == "response.failed":
                     raise RuntimeError(frame["response"]["error"]["message"])
                 elif event == "response.output_text.delta":
+                    if frame.get("delta"):
+                        printed_text = True
                     print(frame["delta"], end="", flush=True)
                 elif event in ("response.completed", "response.incomplete"):
-                    print()
-                    return prior if event == "response.incomplete" else frame["response"]["id"]
+                    if printed_text:
+                        print()
+                    if event == "response.incomplete":
+                        print(
+                            incomplete_notice(
+                                frame.get("response"),
+                                printed_text=printed_text,
+                                show_reasoning=getattr(args, "show_reasoning", False),
+                            ),
+                            file=sys.stderr,
+                        )
+                        return prior
+                    return frame["response"]["id"]
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             print("Session expired. Starting fresh turn.", file=sys.stderr)

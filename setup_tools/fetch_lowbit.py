@@ -5,6 +5,7 @@ import concurrent.futures
 import ctypes
 import hashlib
 import http.client
+import os
 import threading
 import time
 import urllib.request
@@ -15,6 +16,8 @@ UNSLOTH = "unsloth/Qwen4-35B-A3B-GGUF"
 HERETIC = "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF"
 HERETIC_REVISION = "a31d2884817f3a887bf3df014d9ac4106a287b18"
 HERETIC_DIR = "Heretic-v3-Q4_K_Pure"
+AUX = "TRIPqing/Qwen4-8G-Turbo-Win64"
+AUX_REVISION = "e04e0748498411781bb44f70b098824129bc0fbf"
 TERNARY = "TernaryNet/T-Qwen4-35B-A3B-GGUF"
 GSQ = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
 FILES = {
@@ -58,11 +61,6 @@ FILES = {
         "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
         "7a514ffeccea084e8e3713aac9b63f0df1d14c39b2aa806b845ae2645d4d550a",
     ),
-    "t3-runtime": (
-        "https://github.com/km6slf/t-qwen4-windows/releases/download/v1.1/",
-        "t-qwen4-llama-server-win-x64-cuda13-rtx20-50.zip",
-        "8e29e7bd7bad2274251a3ac0cdc486c72287e83b5dbf2144570f1aac02ecca7a",
-    ),
     "iq2": (
         GSQ,
         "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
@@ -103,36 +101,73 @@ FILES = {
         "ngram/Qwen4-35B-A3B-ngram-BF16.gguf",
         "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49",
     ),
-    "poly": (
-        "https://github.com/simplexai-labs/PolyStrata/releases/download/v0.2.20-poly.14/",
-        "strata-poly-windows-x64-dc9e3897afb92939.zip",
-        "5d55e12eea6eebee67d13cff0a51bbcb7ede78858e3d108895553bbd66d70fdf",
+    "profile": (
+        AUX,
+        "lowbit/poly/profiles/heretic-v3-q4k-pure.prof",
+        "48aa8687422ba778c7b3407e72c30686bd5b20208185b065bd64cb7dfaf132af",
+    ),
+    "draft-vocab": (
+        AUX,
+        "lowbit/poly/draft_vocab.bin",
+        "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91",
     ),
 }
 
+# The complete official asset set for the current heretic-v3 reference integration.
+DEFAULT_KEYS = (
+    "heretic",
+    "heretic-ple",
+    "ple",
+    "vision",
+    "df2",
+    "df2-cfg",
+    "profile",
+    "draft-vocab",
+)
 
-def fetch(key, workers):
-    repo, name, digest = FILES[key]
+
+def destination(key):
+    """Return the repository-local destination for a download key."""
+    if key not in FILES:
+        raise KeyError(key)
+    _, name, _ = FILES[key]
+    filename = Path(name).name
+    if key in ("heretic", "heretic-ple"):
+        return BASE / HERETIC_DIR / filename
+    if key in ("q4", "q4-ple"):
+        return BASE / "UD-Q4_K_M" / filename
+    if key.startswith("df2"):
+        return BASE / "df2" / filename
+    if key == "profile":
+        return BASE / "poly" / "profiles" / filename
+    if key == "draft-vocab":
+        return BASE / "poly" / filename
+    return BASE / filename
+
+
+def source_urls(key):
+    repo, name, _ = FILES[key]
     if key in ("q4", "q4-ple", "vision"):
-        urls = [
+        return [
             f"https://modelscope.cn/models/{repo}/resolve/master/{name}",
             f"https://huggingface.co/{repo}/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/{name}",
         ]
-    elif repo == HERETIC:
-        urls = [f"https://huggingface.co/{repo}/resolve/{HERETIC_REVISION}/{name}"]
-    elif repo.startswith("https:"):
-        urls = [repo + name]
-    else:
-        urls = [f"https://huggingface.co/{repo}/resolve/main/{name}"]
-        if repo != TERNARY:
-            urls.insert(0, f"https://modelscope.cn/models/{repo}/resolve/master/{name}")
-    folder = BASE / "df2" if key.startswith("df2") else BASE
-    if key in ("q4", "q4-ple"):
-        folder = BASE / "UD-Q4_K_M"
-    if repo == HERETIC:
-        folder = BASE / HERETIC_DIR
-    folder.mkdir(exist_ok=True)
-    dest = folder / Path(name).name
+    pinned = {HERETIC: HERETIC_REVISION, AUX: AUX_REVISION}
+    if repo in pinned:
+        return [f"https://huggingface.co/{repo}/resolve/{pinned[repo]}/{name}"]
+    if repo.startswith("https:"):
+        return [repo + name]
+    urls = [f"https://huggingface.co/{repo}/resolve/main/{name}"]
+    if repo != TERNARY:
+        urls.insert(0, f"https://modelscope.cn/models/{repo}/resolve/master/{name}")
+    return urls
+
+
+def fetch(key, workers):
+    _, _, digest = FILES[key]
+    urls = source_urls(key)
+    dest = destination(key)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_suffix(dest.suffix + ".part")
     state = dest.with_suffix(dest.suffix + ".ranges")
     if dest.exists():
@@ -203,12 +238,30 @@ def fetch(key, workers):
     print(key, "verified", actual, flush=True)
 
 
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Download pinned official weights and auxiliary assets.")
+    ap.add_argument("keys", metavar="KEY", nargs="*", choices=list(FILES), help="keys to download (default: heretic-v3 set)")
+    ap.add_argument("-j", "--jobs", type=int, default=8, help="parallel range workers (default: 8)")
+    ap.add_argument("--list", action="store_true", help="list keys and destinations, then exit")
+    args = ap.parse_args(argv)
+    if args.list:
+        for key in FILES:
+            mark = "*" if key in DEFAULT_KEYS else " "
+            print(f"{mark} {key:12} {destination(key).relative_to(BASE.parent)}")
+        return 0
+    if args.jobs < 1:
+        ap.error("--jobs must be at least 1")
+    keys = args.keys or list(DEFAULT_KEYS)
+    BASE.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        try:
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+        except (AttributeError, OSError):
+            pass
+    for key in keys:
+        fetch(key, args.jobs)
+    return 0
+
+
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("keys", choices=list(FILES), nargs="+")
-    ap.add_argument("-j", type=int, default=8)
-    args = ap.parse_args()
-    BASE.mkdir(exist_ok=True)
-    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
-    for key in args.keys:
-        fetch(key, args.j)
+    raise SystemExit(main())

@@ -1,4 +1,4 @@
-"""Fetch the complete official checkpoint, resuming partial shards on Windows."""
+"""Fetch the complete official checkpoint, resuming partial shards."""
 
 import hashlib
 import json

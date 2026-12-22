@@ -1,4 +1,4 @@
-# Windows CPython 3.12, local multimodal service and its SDK/WASI checks
+# CPython 3.12 local multimodal service and SDK/WASI checks (Linux and Windows)
 pillow==13.0.0
 av==19.1.0
 pypdfium2==5.15.2

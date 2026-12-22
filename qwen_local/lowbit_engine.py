@@ -46,6 +46,12 @@ PLE_CACHE = {
     "q8": POLY / "ple-cache-q8.bin",
     "bf16": POLY / "ple-cache-bf16.bin",
 }
+TOKENIZER_FILES = (
+    "encoding_qwen4.py",
+    "tokenization_qwen4.py",
+    "tiktoken.model",
+    "tokenizer_config.json",
+)
 
 
 def load_context_config(path: Path | None = None, *, default: int = DEFAULT_CONTEXT) -> int:
@@ -165,76 +171,90 @@ def setup_production():
     for key in list(os.environ):
         if key.startswith(("QWEN_", "STRATA_")) and key not in keep:
             del os.environ[key]
-    engine = executable()
-    if not engine.is_file():
-        raise RuntimeError(f"Missing deployed native engine for {engine.stem}")
-    if not available("q4", "df2"):
-        raise RuntimeError(f"Incomplete {EDITION} package. Run `python local.py check --full`.")
+    missing = missing_runtime_files("q4", "df2")
+    if missing:
+        raise RuntimeError(missing_runtime_message(missing))
     legacy = model_path("q4-ple")
     if legacy.is_file() and not second_shard(model_path("q4")).samefile(legacy):
         raise RuntimeError("Mismatched n-gram companion file")
     if not ple_table_path().is_file():
         second_shard(model_path("q4"))
         raise RuntimeError("Missing n-gram table")
+    engine = executable()
     os.environ["QWEN_POLY_EXE"] = str(engine)
     os.environ["QWEN_KV_INDEX_BF16"] = "1"
 
 
-def build_info_path():
-    """Return the build metadata that matches the executable for this host and architecture."""
+def platform_build_info_path():
+    """Return this host's source-build metadata, or None when it was not generated."""
     info_dir = BASE.parent / "native"
-    if not IS_WINDOWS:
-        arch = detected_cuda_arch()
-        stem = executable().stem.removeprefix("qwen4-")
-        candidates = []
-        if arch:
-            candidates.append(info_dir / f"build-info-linux-{arch}.json")
-        if stem:
-            candidates.append(info_dir / f"build-info-linux-{stem}.json")
-        candidates.append(info_dir / "build-info-linux.json")
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-    return info_dir / "build-info.json"
+    prefix = "build-info-windows" if IS_WINDOWS else "build-info-linux"
+    arch = detected_cuda_arch()
+    stem = executable().stem.removeprefix("qwen4-")
+    candidates = []
+    if arch:
+        candidates.append(info_dir / f"{prefix}-{arch}.json")
+        if "_" in arch:
+            candidates.append(info_dir / f"{prefix}-{arch.replace('_', '')}.json")
+    if stem:
+        candidates.append(info_dir / f"{prefix}-{stem}.json")
+    candidates.append(info_dir / f"{prefix}.json")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def build_info_path():
+    """Return platform metadata when present, otherwise the checked-in source metadata."""
+    return platform_build_info_path() or (BASE.parent / "native" / "build-info.json")
 
 
 def build_info():
-    return json.loads(build_info_path().read_bytes())
+    """Return build identity without treating historical Windows binary hashes as current."""
+    path = platform_build_info_path()
+    if path is not None:
+        return json.loads(path.read_bytes())
+    source = json.loads(build_info_path().read_bytes())
+    # The checked-in metadata pins source and records the historical Windows
+    # reference binary; it is not a hash of the executable built on this host.
+    for key in (
+        "platform",
+        "target_arch",
+        "cuda_version",
+        "msvc_version",
+        "built_at",
+        "installed_path",
+        "installed_sha256",
+        "vision_path",
+        "vision_sha256",
+    ):
+        source.pop(key, None)
+    return source
 
 
 def production_files():
     yield BASE / "mmproj-BF16.gguf", FILES["vision"][2]
-    if IS_WINDOWS:
-        yield VISION_ENGINE, "7e32d7816b834981498c4a998d1794182295470f9d1ef404da76d17da0281d4b"
-        yield TN / "cublas64_13.dll", "5add17ca3a604bc2ab87dae529bfeee92d03ff02d080356a8a063c8cda59d935"
-        yield TN / "cublasLt64_13.dll", "b956f770feb0005a087a7c8f7becf0c2f51496997dc4bbc3080f4a4feee16a03"
+    # The vision encoder is built from source on both Linux and Windows. Require
+    # the executable to exist, but never pin it to a historical release hash.
+    yield VISION_ENGINE, None
     for key in ("q4", "q4-ple"):
-        path = model_path(key)
-        if key == "q4-ple" and not path.is_file() and model_path("ple").is_file():
-            continue
-        yield path, FILES[key.replace("q4", WEIGHT_SOURCE)][2]
-    if model_path("ple").is_file():
-        yield model_path("ple"), FILES["ple"][2]
+        yield model_path(key), FILES[key.replace("q4", WEIGHT_SOURCE)][2]
+    yield model_path("ple"), FILES["ple"][2]
     for key in ("df2", "df2-cfg"):
         yield BASE / "df2" / FILES[key][1], FILES[key][2]
     local = json.loads(Path(__file__).with_name("package.json").read_bytes())["files"]
     for path in (
         DEFAULT_PROFILE,
         POLY / "draft_vocab.bin",
-        *(
-            TOKENIZER_DIR / name
-            for name in (
-                "encoding_qwen4.py",
-                "tokenization_qwen4.py",
-                "tiktoken.model",
-                "tokenizer_config.json",
-            )
-        ),
+        *(TOKENIZER_DIR / name for name in TOKENIZER_FILES),
     ):
         yield path, local[path.name]
-    info_path = build_info_path()
-    if info_path.is_file():
-        yield executable(), json.loads(info_path.read_bytes())["installed_sha256"]
+    info_path = platform_build_info_path()
+    if info_path is not None:
+        installed_sha256 = json.loads(info_path.read_bytes()).get("installed_sha256")
+        if installed_sha256:
+            yield executable(), installed_sha256
 
 
 def verify_package(*, full=False):
@@ -259,6 +279,11 @@ def verify_package(*, full=False):
     elif not ple_table_path().is_file():
         second_shard(model_path("q4"))   # raises Missing published n-gram shard 2
     for path, digest in production_files():
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing required runtime file: {path}")
+        if digest is None:
+            verified[path.name] = identity(path, None)
+            continue
         current = identity(path, digest)
         if current != known.get(path.name):
             with path.open("rb") as src:
@@ -329,18 +354,54 @@ def model_path(key):
     return BASE / Path(FILES[key][1]).name
 
 
-def available(key, draft):
-    second = model_path("q4-ple") if key == "q4" else model_path("ple")
-    if key == "q4" and not second.is_file() and model_path("ple").is_file():
-        second = model_path("ple")
-    paths = [executable(), DEFAULT_PROFILE, model_path(key), second]
+def required_runtime_files(key, draft):
+    """Return every file the reference service needs for the selected backend and draft."""
+    paths = [
+        executable(),
+        VISION_ENGINE,
+        BASE / FILES["vision"][1],
+        DEFAULT_PROFILE,
+        model_path(key),
+        model_path("ple"),
+        *(TOKENIZER_DIR / name for name in TOKENIZER_FILES),
+    ]
+    if key == "q4":
+        paths.append(model_path("q4-ple"))
     if executable().name == f"strata-poly{EXE}" and IS_WINDOWS:
         paths.extend(TN / dll for dll in ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll"))
     if draft != "none":
         paths.append(POLY / "draft_vocab.bin")
     if draft == "df2":
         paths += [BASE / "df2" / name for name in ("model.safetensors", "config.json")]
-    return all(p.is_file() for p in paths)
+    return list(dict.fromkeys(paths))
+
+
+def missing_runtime_files(key="q4", draft="df2"):
+    return [path for path in required_runtime_files(key, draft) if not path.is_file()]
+
+
+def missing_runtime_message(missing):
+    if not missing:
+        return ""
+    root = BASE.parent
+    lines = ["Missing required runtime file(s):"]
+    for path in missing:
+        try:
+            shown = path.relative_to(root).as_posix()
+        except ValueError:
+            shown = str(path)
+        lines.append(f"  - {shown}")
+    lines.append(
+        "Download official weights/assets with `python3 setup_tools/fetch_lowbit.py` "
+        "(Windows: `python setup_tools\\fetch_lowbit.py`) and build the engine with "
+        "`deploy/linux/build-engine.sh` or `deploy/windows/build-engine.ps1`; "
+        "then rerun `python local.py check --full`."
+    )
+    return "\n".join(lines)
+
+
+def available(key, draft):
+    return not missing_runtime_files(key, draft)
 
 
 def second_shard(model):

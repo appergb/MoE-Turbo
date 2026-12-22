@@ -394,19 +394,34 @@ class DeployInvariants(unittest.TestCase):
     def _read(self, rel):
         return (ROOT / rel).read_text(encoding="utf-8-sig")
 
-    def test_push_script_is_mac_safe_and_prefers_full_install_dir(self):
-        text = self._read("deploy/push_to_windows.sh")
-        self.assertIn("COPYFILE_DISABLE=1 tar", text)
-        self.assertRegex(text, r"python\\+python\.exe")
-        self.assertRegex(text, r"config\\+context\.txt")
-
     def test_powershell_scripts_write_config_without_bom(self):
-        for name in ("deploy/Install-WindowsProduction.ps1", "deploy/Manage-ApiKeys.ps1"):
+        for name in (
+            "deploy/Install-WindowsProduction.ps1",
+            "deploy/Manage-ApiKeys.ps1",
+            "deploy/windows/prepare-source.ps1",
+            "deploy/windows/build-engine.ps1",
+        ):
             text = self._read(name)
             self.assertNotIn("Set-Content -Encoding UTF8", text, name)
             self.assertNotIn("Add-Content -Encoding UTF8", text, name)
         self.assertIn("UTF8Encoding($false)", self._read("deploy/Install-WindowsProduction.ps1"))
         self.assertIn("UTF8Encoding($false)", self._read("deploy/Manage-ApiKeys.ps1"))
+        self.assertIn("UTF8Encoding($false)", self._read("deploy/windows/build-engine.ps1"))
+
+    def test_windows_source_build_scripts_are_present_and_versioned(self):
+        prepare = self._read("deploy/windows/prepare-source.ps1")
+        build = self._read("deploy/windows/build-engine.ps1")
+        for token in ("build-info.json", "patch_sha256", "patched_tree", "git apply"):
+            self.assertIn(token, prepare)
+        for token in (
+            "strata-poly",
+            "strata-vision",
+            "CMAKE_CUDA_ARCHITECTURES",
+            "qwen4-sm",
+            "build-info-windows.json",
+            "installed_sha256",
+        ):
+            self.assertIn(token, build)
 
     def test_windows_service_and_watchdog_contract(self):
         install = self._read("deploy/Install-WindowsProduction.ps1")
@@ -430,13 +445,9 @@ class DeployInvariants(unittest.TestCase):
         self.assertIn("Restart=always", service)
         self.assertIn("ExecStart=__PYTHON__ -B serve.py", service)
 
-    def test_deploy_static_files_exist(self):
-        from setup_tools import deploy
-
-        for rel in deploy.STATIC_FILES:
-            if rel.startswith("lowbit/"):
-                continue  # model weights / runtime caches are gitignored host assets
-            self.assertTrue((ROOT / rel).is_file(), rel)
+    def test_removed_portable_distribution_entries_are_gone(self):
+        for rel in ("UPDATE_AGENT.md", "Qwen4.cmd", "deploy/push_to_windows.sh", "setup_tools/deploy.py"):
+            self.assertFalse((ROOT / rel).exists(), rel)
 
     def test_tests_are_self_contained(self):
         for path in (ROOT / "tests").glob("test_*.py"):

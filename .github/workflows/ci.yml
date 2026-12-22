@@ -51,3 +51,5 @@ jobs:
           deploy/linux/build-engine.sh "$RUNNER_TEMP/polystrata" "$RUNNER_TEMP/output"
           test -x "$RUNNER_TEMP/output/lowbit/poly/qwen4-sm89"
           test -x "$RUNNER_TEMP/output/lowbit/poly/strata-vision"
+          test -s "$RUNNER_TEMP/output/native/build-info-linux.json"
+          test -s "$RUNNER_TEMP/output/native/build-info-linux-sm89.json"

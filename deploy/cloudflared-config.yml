@@ -3,11 +3,11 @@
 #   1. cloudflared tunnel login
 #   2. cloudflared tunnel create qwen4-prod
 #   3. cloudflared tunnel route dns qwen4-prod <YOUR_API_DOMAIN>
-#   4. Update tunnel UUID & credentials-file below, copy to C:\Windows\System32\config\systemprofile\.cloudflared\config.yml
+#   4. Update tunnel UUID & credentials-file below (replace <YOUR_USER>), copy to C:\Windows\System32\config\systemprofile\.cloudflared\config.yml
 #   5. cloudflared service install && Start-Service cloudflared
 
 tunnel: 00000000-0000-0000-0000-000000000000
-credentials-file: C:\Users\MR\.cloudflared\00000000-0000-0000-0000-000000000000.json
+credentials-file: 'C:\Users\<YOUR_USER>\.cloudflared\00000000-0000-0000-0000-000000000000.json'
 
 ingress:
   - hostname: <YOUR_API_DOMAIN>

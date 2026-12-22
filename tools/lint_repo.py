@@ -6,13 +6,16 @@ Exit code 0 = clean, 1 = violations printed one per line.
 """
 
 import argparse
+import datetime
 import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 SKIP_DIRS = {".git", ".venv", "runtime", "__pycache__", "node_modules", "assets", "lowbit"}
+ASSET_SKIP_DIRS = {".git", ".venv", "runtime", "__pycache__", "node_modules", "lowbit"}
 TEXT_EXT = {".py", ".md", ".sh", ".ps1", ".yml", ".yaml", ".json", ".txt", ".conf", ".service", ".cfg"}
 SECRET_PATTERNS = [
     re.compile(r"sk-qwen4-[A-Za-z0-9_-]{8,}"),
@@ -24,7 +27,47 @@ STALE_DOC_PATTERNS = [
     (re.compile(r"默认已全局设为\s*\*\*?`?xhigh"), "stale default xhigh claim"),
     (re.compile(r"默认即为\s*xhigh"), "stale default xhigh claim"),
     (re.compile(r"默认推理强度\*\*：`xhigh`"), "stale default xhigh claim"),
+    (re.compile(r"(?i)(?:deploy/)?push_to_windows\.sh"), "reference to removed deployment script"),
+    (re.compile(r"(?i)\bQwen4\.cmd\b"), "reference to removed portable launcher"),
+    (re.compile(r"(?i)\bUPDATE_AGENT\.md\b"), "reference to removed update agent"),
+    (re.compile(r"(?i)setup_tools(?:[./])deploy(?:\.py)?"), "reference to removed portable deployment tool"),
 ]
+FORBIDDEN_SUFFIXES = {
+    ".gguf",
+    ".safetensors",
+    ".exe",
+    ".dll",
+    ".so",
+    ".dylib",
+    ".bin",
+    ".prof",
+    ".zip",
+    ".7z",
+    ".tar",
+    ".tgz",
+    ".gz",
+    ".xz",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+}
+MAX_REPO_FILE_BYTES = 5 * 1024 * 1024
+COMMUNITY_REQUIRED_TOP = (
+    "schema_version",
+    "id",
+    "display_name",
+    "builder",
+    "platform",
+    "architecture",
+    "gpu_architecture",
+    "submitted_at",
+    "source",
+    "toolchain",
+    "artifacts",
+    "verification",
+    "license",
+)
 
 
 def iter_files(root: Path):
@@ -111,14 +154,64 @@ def lint_config(root: Path, problems: list[str]):
 
 
 def lint_powershell(root: Path, problems: list[str]):
-    for path in sorted((root / "deploy").glob("*.ps1")):
+    scripts = sorted((root / "deploy").glob("*.ps1"))
+    windows = root / "deploy" / "windows"
+    if windows.is_dir():
+        scripts.extend(sorted(windows.glob("*.ps1")))
+        for name in ("prepare-source.ps1", "build-engine.ps1"):
+            if not (windows / name).is_file():
+                problems.append(f"deploy/windows/{name} missing")
+    for path in scripts:
         text = path.read_text(encoding="utf-8-sig")
+        rel = path.relative_to(root)
         for bad in ("Set-Content -Encoding UTF8", "Add-Content -Encoding UTF8"):
             if bad in text:
-                problems.append(f"{path.relative_to(root)}: BOM-producing write ({bad}); use UTF8Encoding($false)")
+                problems.append(f"{rel}: BOM-producing write ({bad}); use UTF8Encoding($false)")
     keys = root / "deploy" / "Manage-ApiKeys.ps1"
     if keys.is_file() and "UTF8Encoding($false)" not in keys.read_text(encoding="utf-8-sig"):
         problems.append("deploy/Manage-ApiKeys.ps1 must write api_keys.txt without BOM")
+    prepare = windows / "prepare-source.ps1"
+    if prepare.is_file():
+        text = prepare.read_text(encoding="utf-8-sig")
+        for token in ("build-info.json", "patch_sha256", "upstream_repo", "patched_tree", "git apply"):
+            if token not in text:
+                problems.append(f"deploy/windows/prepare-source.ps1 missing invariant: {token}")
+    build = windows / "build-engine.ps1"
+    if build.is_file():
+        text = build.read_text(encoding="utf-8-sig")
+        for token in (
+            "strata-poly",
+            "strata-vision",
+            "CMAKE_CUDA_ARCHITECTURES",
+            "qwen4-sm",
+            "build-info-windows.json",
+            "installed_sha256",
+            "UTF8Encoding($false)",
+        ):
+            if token not in text:
+                problems.append(f"deploy/windows/build-engine.ps1 missing invariant: {token}")
+    linux_build = root / "deploy" / "linux" / "build-engine.sh"
+    if linux_build.is_file():
+        text = linux_build.read_text(encoding="utf-8")
+        for token in (
+            "strata-poly",
+            "strata-vision",
+            "CMAKE_CUDA_ARCHITECTURES",
+            "qwen4-sm",
+            "build-info.json",
+            "build-info-linux.json",
+            "SCRIPT_REPO",
+            "installed_sha256",
+            "vision_sha256",
+            "upstream_repo",
+            "patch_path",
+            "patch_sha256",
+            "patched_tree",
+        ):
+            if token not in text:
+                problems.append(f"deploy/linux/build-engine.sh missing invariant: {token}")
+        if "5d1dc8a09b4fb8dacd18886c2c6e1a72d9dd0c30" in text:
+            problems.append("deploy/linux/build-engine.sh must read source metadata instead of hardcoding upstream commit")
 
 
 def lint_python_imports(root: Path, problems: list[str]):
@@ -149,6 +242,159 @@ def lint_python_imports(root: Path, problems: list[str]):
                     problems.append(f"{path.relative_to(root)}:{node.lineno}: unresolved local import {name}")
 
 
+def _is_https_url(value) -> bool:
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return False
+    parsed = urlparse(value)
+    return parsed.scheme == "https" and bool(parsed.netloc)
+
+
+def _is_hex(value, length: int) -> bool:
+    return isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is not None
+
+
+def _nonempty_str(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def community_manifest_problems(payload, *, filename: str | None = None, template: bool = False) -> list[str]:
+    """Validate a community build manifest against the documented submission schema."""
+    where = f"community-builds/{filename}" if filename else "community-builds template"
+    problems: list[str] = []
+    if not isinstance(payload, dict):
+        return [f"{where}: manifest must be a JSON object"]
+    for key in COMMUNITY_REQUIRED_TOP:
+        if key not in payload:
+            problems.append(f"{where}: missing field {key}")
+    if problems:
+        return problems
+    if type(payload["schema_version"]) is not int or payload["schema_version"] != 1:
+        problems.append(f"{where}: schema_version must be 1")
+    ident = payload["id"]
+    if not isinstance(ident, str) or re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,63}", ident) is None:
+        problems.append(f"{where}: id must use lowercase letters, digits, '.', '_' or '-'")
+    elif not template and filename and Path(filename).stem != ident:
+        problems.append(f"{where}: filename must match id '{ident}'")
+    if not _nonempty_str(payload["display_name"]):
+        problems.append(f"{where}: display_name must be a non-empty string")
+    if not _nonempty_str(payload["builder"]):
+        problems.append(f"{where}: builder must be a non-empty string")
+    if payload["platform"] not in ("linux", "windows"):
+        problems.append(f"{where}: platform must be 'linux' or 'windows'")
+    if not _nonempty_str(payload["architecture"]):
+        problems.append(f"{where}: architecture must be a non-empty string")
+    gpu = payload["gpu_architecture"]
+    if not isinstance(gpu, str) or re.fullmatch(r"sm_?\d{2,3}[a-z]?", gpu) is None:
+        problems.append(f"{where}: gpu_architecture must look like 'sm_89'")
+    submitted = payload["submitted_at"]
+    try:
+        if not isinstance(submitted, str) or re.fullmatch(r"\d{4}-\d{2}-\d{2}", submitted) is None:
+            raise ValueError
+        datetime.date.fromisoformat(submitted)
+    except ValueError:
+        problems.append(f"{where}: submitted_at must be an ISO date (YYYY-MM-DD)")
+    source = payload["source"]
+    if not isinstance(source, dict):
+        problems.append(f"{where}: source must be an object")
+        source = {}
+    for key in ("repository", "upstream_repository"):
+        if not _is_https_url(source.get(key)):
+            problems.append(f"{where}: source.{key} must be a public https URL")
+    for key in ("commit", "upstream_commit"):
+        if not _is_hex(source.get(key), 40):
+            problems.append(f"{where}: source.{key} must be a 40-character hex commit")
+    if not _is_hex(source.get("patch_sha256"), 64):
+        problems.append(f"{where}: source.patch_sha256 must be a 64-character hex SHA-256")
+    if not isinstance(source.get("local_modifications"), str):
+        problems.append(f"{where}: source.local_modifications must be a string")
+    toolchain = payload["toolchain"]
+    if not isinstance(toolchain, dict):
+        problems.append(f"{where}: toolchain must be an object")
+        toolchain = {}
+    for key in ("os", "gpu", "driver", "cuda", "compiler", "cmake", "generator"):
+        if not _nonempty_str(toolchain.get(key)):
+            problems.append(f"{where}: toolchain.{key} must be a non-empty string")
+    flags = toolchain.get("build_flags")
+    if not isinstance(flags, list) or not flags or not all(_nonempty_str(item) for item in flags):
+        problems.append(f"{where}: toolchain.build_flags must be a non-empty list of strings")
+    artifacts = payload["artifacts"]
+    if not isinstance(artifacts, dict):
+        problems.append(f"{where}: artifacts must be an object")
+        artifacts = {}
+    for kind in ("engine", "vision_encoder"):
+        artifact = artifacts.get(kind)
+        if not isinstance(artifact, dict):
+            problems.append(f"{where}: artifacts.{kind} must be an object")
+            continue
+        if not _nonempty_str(artifact.get("filename")):
+            problems.append(f"{where}: artifacts.{kind}.filename must be a non-empty string")
+        size = artifact.get("size_bytes")
+        if type(size) is not int or size <= 0:
+            problems.append(f"{where}: artifacts.{kind}.size_bytes must be a positive integer")
+        digest = artifact.get("sha256")
+        if not _is_hex(digest, 64):
+            problems.append(f"{where}: artifacts.{kind}.sha256 must be a 64-character hex SHA-256")
+        url = artifact.get("url")
+        if not _is_https_url(url):
+            problems.append(f"{where}: artifacts.{kind}.url must be a public https URL")
+        elif not template and urlparse(url).hostname and urlparse(url).hostname.endswith(".invalid"):
+            problems.append(f"{where}: artifacts.{kind}.url still uses a placeholder host")
+    verification = payload["verification"]
+    if not isinstance(verification, dict):
+        problems.append(f"{where}: verification must be an object")
+        verification = {}
+    for key in ("local_check_full", "verify_production"):
+        if not isinstance(verification.get(key), bool):
+            problems.append(f"{where}: verification.{key} must be true or false")
+    if not isinstance(verification.get("notes"), str):
+        problems.append(f"{where}: verification.notes must be a string")
+    if not _nonempty_str(payload["license"]):
+        problems.append(f"{where}: license must be a non-empty string")
+    return problems
+
+
+def lint_community_builds(root: Path, problems: list[str]):
+    community = root / "community-builds"
+    if not community.is_dir():
+        problems.append("community-builds directory missing")
+        return
+    for name in ("README.md", "TEMPLATE.json"):
+        if not (community / name).is_file():
+            problems.append(f"community-builds/{name} missing")
+    readme = community / "README.md"
+    if readme.is_file():
+        text = readme.read_text(encoding="utf-8", errors="ignore")
+        for token in ("TEMPLATE.json", "lint_repo.py", "SHA-256", "HTTPS"):
+            if token not in text:
+                problems.append(f"community-builds/README.md missing invariant: {token}")
+    for path in sorted(community.glob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            problems.append(f"community-builds/{path.name}: invalid JSON: {exc}")
+            continue
+        template = path.name == "TEMPLATE.json"
+        problems.extend(community_manifest_problems(payload, filename=path.name, template=template))
+
+
+def lint_forbidden_assets(root: Path, problems: list[str]):
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(part in ASSET_SKIP_DIRS for part in rel.parts):
+            continue
+        if path.suffix.lower() in FORBIDDEN_SUFFIXES:
+            problems.append(f"{rel}: forbidden binary, weight or credential file")
+            continue
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        if size > MAX_REPO_FILE_BYTES:
+            problems.append(f"{rel}: file is {size} bytes (limit {MAX_REPO_FILE_BYTES}); host large artifacts externally")
+
+
 def lint_docs(root: Path, workspace: Path | None, problems: list[str]):
     docs = [p for p in iter_files(root) if p.suffix.lower() == ".md"]
     for path in docs:
@@ -156,13 +402,33 @@ def lint_docs(root: Path, workspace: Path | None, problems: list[str]):
         for pattern, message in STALE_DOC_PATTERNS:
             if pattern.search(text):
                 problems.append(f"{path.relative_to(root)}: {message}")
-    push = root / "deploy" / "push_to_windows.sh"
-    if push.is_file():
-        text = push.read_text(encoding="utf-8")
-        if "COPYFILE_DISABLE=1" not in text:
-            problems.append("deploy/push_to_windows.sh must set COPYFILE_DISABLE=1")
-        if not re.search(r"python\\+python\.exe", text):
-            problems.append("deploy/push_to_windows.sh must prefer install dirs containing python\\python.exe")
+    for name in ("README.md", "README_EN.md", "DEPLOYMENT.md"):
+        path = root / name
+        if not path.is_file():
+            problems.append(f"{name} missing")
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for token in (
+            "fetch_lowbit.py",
+            "prepare-source.sh",
+            "build-engine.sh",
+            "prepare-source.ps1",
+            "build-engine.ps1",
+            "community-builds",
+            "SHA-256",
+            "check --full",
+            "local.py ask",
+            "client_example.py",
+        ):
+            if token not in text:
+                problems.append(f"{name} missing required workflow reference: {token}")
+    tunnel = root / "deploy" / "cloudflared-config.yml"
+    if tunnel.is_file():
+        text = tunnel.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"C:\\Users\\(?!<)", text):
+            problems.append("deploy/cloudflared-config.yml contains a personal Windows user path; use <YOUR_USER>")
+        if "<YOUR_USER>" not in text:
+            problems.append("deploy/cloudflared-config.yml must use the <YOUR_USER> placeholder")
     install = root / "deploy" / "Install-WindowsProduction.ps1"
     if install.is_file():
         text = install.read_text(encoding="utf-8-sig")
@@ -191,6 +457,8 @@ def run(root: Path, workspace: Path | None = None) -> list[str]:
     lint_config(root, problems)
     lint_powershell(root, problems)
     lint_python_imports(root, problems)
+    lint_community_builds(root, problems)
+    lint_forbidden_assets(root, problems)
     lint_docs(root, workspace, problems)
     return problems
 

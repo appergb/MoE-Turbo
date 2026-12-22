@@ -5,7 +5,7 @@ backup-pre-*/
 config/api_keys.txt
 config/*.local.*
 
-# Model weights, binaries, and large archives (hosted on Releases / Hugging Face)
+# Model weights and binaries (never commit; download or build locally)
 lowbit/
 python/
 Qwen4-35B-A3B/*
@@ -32,5 +32,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Host-specific Linux build metadata
+# Host-specific source build metadata (never committed)
 /native/build-info-linux*.json
+/native/build-info-windows*.json

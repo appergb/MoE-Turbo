@@ -1,172 +1,203 @@
 <div align="center">
 
-<img src="assets/logo.svg" alt="Qwen4-8G-Turbo Logo" width="128" height="128" />
+<img src="assets/logo.svg" alt="Qwen4-8G-Turbo Logo" width="112" height="112" />
 
 <h1>Qwen4-8G-Turbo</h1>
 
-<p><strong>Flagship 35B Uncensored Local AI Engine — Built to Run on Any 8GB VRAM Laptop</strong></p>
+<p><strong>Source-first local inference for Linux and Windows</strong><br />
+Qwen4-35B-A3B (Heretic-v3 / Q4_K_Pure) + patched PolyStrata engine + reference OpenAI-compatible gateway</p>
 
 <p>
-  No 4090. No cloud subscription. No GPU cluster. Run full-capability <strong>Qwen4-35B-A3B (Uncensored)</strong><br />
-  on an everyday <strong>8GB VRAM laptop</strong> at up to <strong>186.67 tok/s</strong>, with a full <strong>1,048,576 context window</strong>, <strong>99.80% Agent Prefix Cache</strong>, and native multimodality.
-</p>
-
-<p>
-  <strong>8GB VRAM Ready · 186.67 tok/s Peak Decode · 1M Context &amp; 99.80% Agent Prefix Cache</strong>
-</p>
-
-<p>
-  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face Portable</strong></a>
+  <a href="#delivery-model"><strong>Delivery model</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-verified-benchmarks"><strong>Benchmarks</strong></a>
+  <a href="#end-to-end-workflow"><strong>Workflow</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-architecture-highlights"><strong>Architecture</strong></a>
+  <a href="#4-reference-integration-and-customization"><strong>Integrate &amp; customize</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-quick-start"><strong>Quick Start</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#-open-source-roadmap"><strong>Roadmap</strong></a>
+  <a href="community-builds/README.md"><strong>Community builds</strong></a>
   &nbsp;·&nbsp;
   <a href="README.md">简体中文</a> / <strong>English</strong>
 </p>
 
 <p>
   <a href="https://github.com/appergb/Qwen4-8G-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/Qwen4-8G-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.1--turbo-2563eb?style=flat-square" alt="Release v1.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
+  <img src="https://img.shields.io/badge/source%20first-Linux%20%7C%20Windows-0f172a?style=flat-square" alt="Source first: Linux and Windows" />
 </p>
-
-<p>
-  <img src="https://img.shields.io/badge/VRAM-8GB%20Ready-0f172a?style=flat-square&logo=nvidia&logoColor=76b900" alt="8GB VRAM Ready" />
-  <img src="https://img.shields.io/badge/Decode-186.67%20tok%2Fs-06b6d4?style=flat-square" alt="Decode 186.67 tok/s" />
-  <img src="https://img.shields.io/badge/Prefill-2%2C989%20tok%2Fs-3b82f6?style=flat-square" alt="Prefill 2989 tok/s" />
-  <img src="https://img.shields.io/badge/Context-1%2C048%2C576-6366f1?style=flat-square" alt="1M Context" />
-  <img src="https://img.shields.io/badge/Prefix%20Cache-99.80%25%20Hit-10b981?style=flat-square" alt="99.80% Prefix Cache" />
-  <img src="https://img.shields.io/badge/API-OpenAI%20Compatible-111827?style=flat-square" alt="OpenAI Compatible" />
-  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-</p>
-
-<br />
-
-<img src="assets/cover_1920x1080.png" alt="Qwen4-8G-Turbo Flagship Banner" width="100%" />
 
 </div>
-
----
 
 > [!IMPORTANT]
-> **🚀 Latest Update (2026-12-22): Multi-protocol inference gateway, Phase 8 Precision & Long-Context Upgrades, and Chunked Resident Prefill Optimizations are LIVE on `main`!**
->
-> - **Multi-protocol inference gateway**: Serves OpenAI Responses, Chat Completions, text Completions, Anthropic Messages and Gemini content generation with constant-time SHA-256 multi-key Bearer auth & tenant isolation, `/v1/conversations`, plaintext reasoning replay (no encrypted reasoning), and 16-image active vision sliding window. See [DEPLOYMENT.md](DEPLOYMENT.md).
-> - **Precision Upgrades (`all` Top-1 vs BF16 ref, 3,591 positions: `89.17% → 90.09%`, Code `100.00%`)**:
->   - **PLE n-gram table**: `IQ4_NL` → **`Q8_0`** (`7.58% → 0.53%` row error vs BF16, `14×` lower)
->   - **Hyper-Connections (HC)**: `--hc-fp8` removed, native **`Q8_0`** (`STRATA_POLY_HC_NATIVE=1`)
->   - **Dense trunk**: lossless **Q8_0 planar repack** (`--dense-requant off`, no requant loss, faster INT8 Tensor Core prefill)
->   - **KV / Index / Snap / Checkpoint**: KV **`Q8_0`** · QSA `idx_pool` **`BF16`** · `--snap-dtype bf16` · `--checkpoint-dtype q8_0`
-> - **Long-Context & VRAM Budget Upgrades (180K clean benchmark)**:
->   - **Bit-exact block cache**: single-slot `>= 64K` auto-enables **`--kv-block-cache 4096 --kv-block-stage-above 0`** (keeps CUDA graphs & DFlash2; `+60%` bulk at 100K, `+61%` at 160K, `+43%` bulk & `+21%` decode at 180.3K)
->   - **WDDM DXGI protection**: removed `--vram-physical`, dynamic `--vram-reserve-mib` (`448`/`384`/`512`) prevents WDDM spillover to system RAM
->   - **Dynamic cold-expert mirror**: `STRATA_POLY_MIRROR_PIN_GIB` auto-sizes pinned RAM from `(context, slots)` (`~7.98 GiB` / `4,832` experts at 256K single-slot)
-> - **Editable Context Config & Effort Passthrough**:
->   - Context length lives in **[`config/context.txt`](config/context.txt)** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m`), re-read automatically on every restart.
->   - **`DEFAULT_EFFORT = None`** (passes through client `reasoning.effort` instead of forcing server-side `xhigh`).
-> - **2026-12-22 Production Inference Optimizations**: Unified `config.md` profile with **chunked resident prefill** (`STRATA_POLY_READ_MIB=512`, ~16K-token chunks, up to 10 resident packs in VRAM eliminating residual PCIe round-trips) and **per-pack deferred GR residual write**; RTX 4070 Laptop 8GB Linux results: 16K prefill **5.33s** (~3,070 tok/s), 64K **19.28s**, 256K needle TTFT **82.1s** with recall, short decode **157 tok/s**, and all 4-way concurrent Agent quality checks passed.
-> - **Note**: Hugging Face still hosts the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is updated to the 2026-12-22 snapshot (chunked resident prefill, deferred GR write, and Linux/CUDA production optimizations).
->
-> **Build from source**  Run `deploy/linux/prepare-source.sh /tmp/PolyStrata` with a new destination, then `QWEN_CUDA_ARCH=89 QWEN_BUILD_JOBS=3 deploy/linux/build-engine.sh /tmp/PolyStrata` for SM89. Requires Git, Python 3, CUDA 12.x, CMake 3.24+, Ninja and GCC/G++ 13. The pinned patch includes `prefill_prof.hpp`. Profiling is off by default. See the [upstream MIT license](native/PolyStrata-LICENSE).
+> This repository **no longer provides official prebuilt engines, portable packages or bundled model weights**. Linux and Windows users both compile from source. Weights can be supplied by the user or downloaded from official upstream sources with the repository script. The native engine is delivered as a pinned upstream source tree plus a patch, so you can integrate, modify and redistribute it in your own way.
 
----
+## Delivery model
 
-## ✨ Why Qwen4-8G-Turbo?
+| Part | What the repository provides | What the user does |
+| --- | --- | --- |
+| Reference service & gateway | `serve.py`, `local.py`, `qwen_local/`, `config.md`, `config/context.txt` | Install Python dependencies and run it, or modify protocols, UI or scheduling freely |
+| Native engine | Pinned PolyStrata upstream commit, `native/qwen4-sm89.patch` and build scripts | Compile `qwen4-sm<arch>` and `strata-vision` on Linux / Windows |
+| Model & auxiliary assets | Official download manifest with SHA-256 checks in `setup_tools/fetch_lowbit.py` | Run the downloader or provide your own weights in the documented layout; weights are never committed |
+| Reference deployment scripts | `deploy/linux/`, `deploy/windows/`, `deploy/*.ps1` | Optional references for systemd, Windows services, HTTPS reverse proxies and verification |
+| Community supported builds | `community-builds/` template, manifest rules and PR workflow | Submit manifests/artifact links for builds you compiled and verified |
 
-| Metric | Verified Result | Highlights |
-| :--- | :---: | :--- |
-| ⚡ **Peak Decode Speed** | **`186.67 tok/s`** | **`154.24 tok/s`** mean across 12 HumanEval tasks (**`2.16×`** faster than baseline) |
-| 🚀 **Peak Prefill Throughput** | **`2,989 tok/s`** | Nearly 3,000 tok/s at 16K cold start; ~2,000 tok/s sustained at 32K–48K |
-| 🧠 **1M Context Window** | **`1,048,576`** | Full 1M context with **`100%`** Needle-in-a-Haystack recall at 49K / 64K |
-| 🎯 **Agent Prefix Cache** | **`99.80%` Hit Rate** | **`192.4 ms`** warm resume on 15.7K turns (**`17.7×`** TTFT speedup, **7.60M+** cached tokens reused) |
-| 🏆 **Intelligence & Agent Readiness** | **`100%` Pass** | HumanEval **`12/12`** · Autonomous Agent **`32/32`** · Tool Calling **`30/30`** |
-| 💻 **Hardware Requirement** | **`8GB VRAM`** | Runs smoothly on a standard **RTX 4070 Laptop 8GB** (`7,799 / 8,188 MiB`, **`48°C`**) |
-| 🔓 **Uncensored · Reasoning · Multimodal** | **Out of the Box** | Uncensored model · Client-passthrough `reasoning.effort` · Native Vision / PDF / Video |
+The reference integration targets **Qwen4-35B-A3B Heretic-v3 Q4_K_Pure** and NVIDIA **SM89** (reference machine: RTX 4070 Laptop 8GB, CUDA 12.x). Other GPU architectures can adapt the patch, build flags and integration code.
 
----
+## End-to-end workflow
 
-## 📊 Verified Benchmarks
+The full command reference, layout details, Windows service options and API examples are in [DEPLOYMENT.md](DEPLOYMENT.md).
 
-> Every chart below is captured directly from a real **8GB VRAM consumer laptop (NVIDIA GeForce RTX 4070 Laptop GPU 8GB)** running live streaming HTTP inference.
+### 1. Get the source
 
-<p align="center">
-  <img src="assets/benchmarks/01_decode_speed_benchmark.png" alt="Decode Speed Benchmark" width="100%" />
-</p>
-<p align="center">
-  <img src="assets/benchmarks/02_prefill_and_1m_context.png" alt="Prefill & 1M Context Benchmark" width="100%" />
-</p>
-<p align="center">
-  <img src="assets/benchmarks/03_agent_prefix_cache.png" alt="Agent Prefix Cache Benchmark" width="100%" />
-</p>
-<p align="center">
-  <img src="assets/benchmarks/04_intelligence_and_agent_combat.png" alt="Intelligence & Agent Verification" width="100%" />
-</p>
-<p align="center">
-  <img src="assets/benchmarks/05_8gb_vram_live_telemetry.png" alt="8GB VRAM Live Telemetry" width="100%" />
-</p>
-
----
-
-## 🏗️ Architecture Highlights
-
-```mermaid
-flowchart LR
-    A["AI Clients & Agents<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI Responses API<br/>POST /v1/responses"| B["Qwen4-8G-Turbo Gateway<br/>Client Effort Passthrough<br/>16-Image Vision Window"]
-    B --> C{"Prefix Cache Hit?<br/>99.80% Hit"}
-    C -->|"Warm Hit · 192.4 ms"| D["Zero-Recompute Resume<br/>17.7× TTFT Speedup"]
-    C -->|"Cold Start · 2,989 tok/s"| E["High-Throughput Prefill"]
-    D --> F["8GB VRAM Execution Core<br/>Dual-Tier Context Pool<br/>1,048,576 Context Window"]
-    E --> F
-    F -->|"186.67 tok/s Peak Stream"| A
+```bash
+git clone https://github.com/appergb/Qwen4-8G-Turbo.git
+cd Qwen4-8G-Turbo
 ```
 
----
+The pinned PolyStrata upstream commit and patch hash are recorded in [`native/build-info.json`](native/build-info.json). Native changes live in [`native/qwen4-sm89.patch`](native/qwen4-sm89.patch).
 
-## 🚀 Quick Start
+### 2. Prepare the weights (bring your own or download officially)
 
-1. **One-Click Install & Incremental Sync from Hugging Face (Recommended, supports `hf-mirror.com` auto-acceleration + SHA-256 skip)**:
-   - 👉 **[Hugging Face Hub (`TRIPqing/Qwen4-8G-Turbo-Win64`)](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)** (China mirror: **[`hf-mirror.com`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)**)
-   - Run `Install-From-HuggingFace.ps1` (zero prerequisites; uses built-in Windows `curl.exe` & `tar.exe`):
-     ```powershell
-     powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
-     ```
-2. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
+**Option A: official downloader**
 
----
+The script downloads from official Hugging Face / ModelScope repositories, verifies SHA-256 and supports resumable transfers on Linux and Windows:
 
-### Agent integration
+```bash
+python3 setup_tools/fetch_lowbit.py --list     # show all keys and destinations
+python3 setup_tools/fetch_lowbit.py            # download the complete heretic-v3 set
+python3 setup_tools/fetch_lowbit.py heretic heretic-ple ple --jobs 8
+```
 
-Use `/v1/responses` for stateful turns, `/v1/chat/completions` for Chat, `/v1/completions` for single text prompts, `/v1/messages` for Anthropic Messages, or `/v1beta/models/Qwen4-35B-A3B:generateContent` for Gemini. Check `/v1/capabilities` for available routes. Messages also accepts `x-api-key` and Gemini accepts `x-goog-api-key`.
+On Windows use `python setup_tools\fetch_lowbit.py`. With no keys it downloads the eight files needed by the current reference integration: `heretic`, `heretic-ple`, `ple`, `vision`, `df2`, `df2-cfg`, `profile`, `draft-vocab`. Files are placed under `lowbit/` in the repository root.
 
-Tool-enabled requests stream long answers after a short initial buffer. Tool arguments and structured output are validated before delivery. Set `X-Qwen-Stream-Mode: live` for incremental text. A validation failure before headers returns HTTP 502. Once streaming begins, check the terminal event and finish reason before using the result. Treat a missing terminal event as a failure.
+**Option B: provide your own weights**
 
-## 🗺️ Open-Source Roadmap
+Place the files in this layout (the reference integration expects these paths and names):
 
-- [x] **Phase 1**: Verified 8GB VRAM flagship benchmarks & zero-dependency Windows portable package release
-- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, lossless `Q8_0` planar trunk with `--dense-requant off`, `--kv-block-cache 4096`, `config/context.txt`) and multi-protocol gateway
-- [x] **Phase 3 — Cross-Platform Expansion (in progress)**:
-  - [x] Linux / CUDA one-command production deployment (`deploy/linux/`)
-  - [x] Read-only monitoring dashboard `/dashboard` and `/v1/metrics`
-  - [ ] Docker image, multi-GPU presets & 12GB / 16GB / 24GB VRAM auto-tiers
+```text
+lowbit/
+├── Heretic-v3-Q4_K_Pure/
+│   ├── Qwen4-35B-A3B-Uncensored-Heretic-v3-Q4_K_Pure-00001-of-00002.gguf
+│   └── Qwen4-35B-A3B-Uncensored-Heretic-v3-Q4_K_Pure-00002-of-00002.gguf
+├── Qwen4-35B-A3B-ngram-Q8_0.gguf
+├── mmproj-BF16.gguf
+├── poly/
+│   ├── draft_vocab.bin
+│   ├── profiles/heretic-v3-q4k-pure.prof
+│   ├── qwen4-sm89           # built in the next step (qwen4-sm89.exe on Windows)
+│   └── strata-vision        # built in the next step (strata-vision.exe on Windows)
+└── df2/
+    ├── model.safetensors
+    └── config.json
+```
 
----
+`lowbit/poly/ple-cache-*.bin` is a runtime row cache generated by the engine when it starts and does not need to be downloaded. The reference integration pins auxiliary file hashes in `qwen_local/package.json`; if you replace weights or layouts, update `qwen_local/lowbit_engine.py` / `package.json` or integrate the engine directly.
 
-## 📈 Star History
+### 3. Compile the native engine
 
-<div align="center">
-  <a href="https://star-history.com/#appergb/Qwen4-8G-Turbo&Date">
-    <img src="https://api.star-history.com/svg?repos=appergb/Qwen4-8G-Turbo&type=Date" alt="Star History Chart" width="100%" />
-  </a>
-</div>
+**Linux** (requires Git, Python 3, CUDA 12.x toolkit, CMake ≥ 3.24, Ninja and GCC/G++ 13):
 
----
+```bash
+src="$(mktemp -d)/PolyStrata"
+deploy/linux/prepare-source.sh "$src"
+QWEN_CUDA_ARCH=89 QWEN_BUILD_JOBS=3 deploy/linux/build-engine.sh "$src"
+```
 
-## 📄 License
+Outputs: `lowbit/poly/qwen4-sm89`, `lowbit/poly/strata-vision` and `native/build-info-linux*.json` (recording upstream/patch info plus engine and vision encoder SHA-256). Omit `QWEN_CUDA_ARCH` to let the script detect the architecture from `nvidia-smi`. The preparation script creates a fresh directory and verifies the pinned upstream commit, patch SHA-256 and resulting source tree.
 
-Distributed under the [Apache License 2.0](LICENSE).
+**Windows** (requires Python 3, Git, CMake ≥ 3.24, Ninja, Visual Studio 2022 Build Tools / MSVC 14.44, Windows SDK and CUDA 12.8; run from an x64 Native Tools / Developer PowerShell):
+
+```powershell
+$src = Join-Path $env:TEMP "PolyStrata-qwen4"
+.\deploy\windows\prepare-source.ps1 $src
+.\deploy\windows\build-engine.ps1 $src -CudaArch 89
+```
+
+Outputs: `lowbit\poly\qwen4-sm89.exe`, `lowbit\poly\strata-vision.exe`, plus `native\build-info-windows.json` and `native\build-info-windows-sm89.json` (recording upstream/patch info plus engine and vision encoder SHA-256).
+
+On both Linux and Windows, the reference runtime verifies the engine using the **current platform** build metadata's `installed_sha256` and requires the vision encoder (`strata-vision` / `strata-vision.exe`) to exist; the vision encoder is no longer pinned to a historical portable-package hash, and Windows no longer requires legacy fixed DLL/vision hashes. If platform build metadata has not been generated, the runtime still requires the engine and vision encoder files to exist but does **not** reuse the old Windows `.exe` `installed_sha256` from the repository's historical `native/build-info.json` to validate your local build; that file is only the source commit, patch and source-tree metadata. Always prefer generating platform metadata with the build scripts.
+
+> If you modify the native code, maintain your patch/build scripts and keep `installed_sha256` in `native/build-info-<platform>*.json` consistent with the binary. You can also describe your changes in a community build manifest.
+
+### 4. Reference integration and customization
+
+This repository is a **runnable reference implementation**, not a locked distribution. Before verification or when embedding it in your own project, you can change:
+
+- **Configuration**: `config.md` controls server, model and native settings; `config/context.txt` controls context length. Read the validation rules in `qwen_local/config.py` before editing.
+- **The engine**: start from `native/qwen4-sm89.patch` and the `deploy/{linux,windows}` build scripts. Modify C++/CUDA source, the patch or CMake flags, rebuild, and keep `installed_sha256` in `native/build-info-<platform>*.json` consistent with the binary.
+- **The integration**: `serve.py`, `qwen_local/` and `local.py` are ordinary Python source. Replace gateway protocols, auth, UI or scheduling, or call `qwen_local.lowbit_engine.poly_command()` / the native engine CLI directly in your own application.
+- **Weights**: adjust paths/formats and verification manifests in `qwen_local/lowbit_engine.py` and `package.json`. Never commit weights or secrets.
+
+### 5. Install dependencies and verify the reference service
+
+Linux:
+
+```bash
+python3 -m venv venv
+venv/bin/python -m pip install -r setup_tools/requirements-local.txt
+venv/bin/python -B local.py check --full
+venv/bin/python -B local.py start --backend q4
+```
+
+Windows:
+
+```powershell
+py -3.12 -m venv venv
+.\venv\Scripts\python.exe -m pip install -r setup_tools\requirements-local.txt
+.\venv\Scripts\python.exe -B local.py check --full
+.\venv\Scripts\python.exe -B local.py start --backend q4
+```
+
+`check --full` verifies weights, auxiliary files, native engine/vision files and tokenizer structure, and lists missing files with pointers to the downloader and build scripts. Create an API key configuration before serving (never commit `config/api_keys.txt`); for a trusted local smoke test you can also try `--allow-anonymous`.
+
+The service listens on `0.0.0.0:8051` by default (from `config.md`), exposes `/v1`, and uses model name `Qwen4-35B-A3B`. Context length lives in [`config/context.txt`](config/context.txt) (default `262144`; `0`/`1m` and shorthand values are supported) and is re-read on restart. [`config.md`](config.md) is the authoritative runtime configuration.
+
+Basic usage (on Windows use `.\venv\Scripts\python.exe` instead of `venv/bin/python`):
+
+```bash
+venv/bin/python -B local.py ask "Introduce yourself in one sentence"
+venv/bin/python -B local.py ask --effort high --max-new 16384 --show-reasoning "Explain Q4_K_M"
+venv/bin/python -B client_example.py --api-key <YOUR_API_KEY> --prompt "Hello"
+```
+
+`local.py ask` automatically reads the active key from environment variables, generated managed-service state or `config/api_keys.txt`. `client_example.py` defaults to conservative `--effort high` and `--max-output-tokens 16384`; raise them explicitly for longer reasoning, for example `--effort xhigh --max-output-tokens 131072`. If a response ends `incomplete` (usually `max_output_tokens`) with the entire budget spent on reasoning and no final answer text, the server did not crash: the output limit was reached. `local.py ask` and `client_example.py` print an explicit notice; increase `--max-new` / `--max-output-tokens` or lower `--effort`.
+
+Acceptance check:
+
+```bash
+python3 deploy/Verify-Production.py --base-url http://127.0.0.1:8051 --api-key <YOUR_API_KEY>
+```
+
+The gateway supports OpenAI Responses, Chat Completions, Completions, Anthropic Messages and Gemini-compatible endpoints. See [DEPLOYMENT.md](DEPLOYMENT.md) for protocol details, authentication, streaming errors and reverse-proxy examples.
+
+### 6. Submit compiled builds to the supported list
+
+You can submit builds you compiled and verified to [`community-builds/`](community-builds/README.md):
+
+1. Fork this repository and create a branch.
+2. Copy [`community-builds/TEMPLATE.json`](community-builds/TEMPLATE.json) to `community-builds/<id>.json` with platform, GPU, toolchain, repository commit/patch hash, artifact SHA-256/size/public URL and verification results.
+3. Publish compiled engine/vision files on your own GitHub Release, Hugging Face repository or another public HTTPS location. **Do not commit weights, binaries or credentials.**
+4. Describe your build environment and test results in the PR. Run `python3 tools/lint_repo.py` and the unit tests first; maintainers review and merge accepted manifests into the supported list.
+
+## FAQ
+
+- **Why does `local.py ask` / my client show an empty reply or `Localhost: an empty reply ... 167366 tokens`?** Check whether the response status is `incomplete` (`incomplete_details.reason=max_output_tokens`). When the model spends the whole output budget on reasoning and is cut off before producing final text, an empty body/incomplete response is expected behavior, not a server crash; `local.py ask` and `client_example.py` distinguish reasoning-only truncation from partial answer truncation. Increase `--max-new` / `--max-output-tokens` or lower `--effort` to `high` / `low`.
+- **Why do calls return HTTP 401?** Confirm that `config/api_keys.txt`, `QWEN_API_KEYS_FILE` or `QWEN_API_KEY` matches the key loaded when the service started; `local.py ask` reads these sources automatically.
+- **Why does `local.py check` / `start` report missing files?** Follow the listed paths and populate `lowbit/` using `setup_tools/fetch_lowbit.py` for weights/assets and `deploy/linux/build-engine.sh` or `deploy/windows/build-engine.ps1` for the engine and vision encoder, then rerun `local.py check --full`.
+
+## Repository map
+
+```text
+config.md / config/context.txt     Reference runtime configuration
+serve.py / local.py / qwen_local/  Reference OpenAI-compatible gateway and runtime
+native/qwen4-sm89.patch            Native engine source patch
+native/build-info.json             Pinned upstream commit, patch and source tree
+deploy/linux/                     Linux source prep, build and systemd reference scripts
+deploy/windows/                   Windows source prep and build scripts
+deploy/*.ps1 / deploy/Verify-Production.py  Windows service and verification references
+setup_tools/fetch_lowbit.py       Official weights and auxiliary asset downloader
+community-builds/                 Community build manifests and submission template
+```
+
+## License
+
+Repository code is licensed under the [Apache License 2.0](LICENSE). PolyStrata is distributed under the [MIT License](native/PolyStrata-LICENSE). Model weights and third-party assets remain under their upstream licenses; this project does not bundle weights.
