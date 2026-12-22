@@ -20,7 +20,6 @@ SECRET_PATTERNS = [
     re.compile(r"(?i)\b(password|passwd)\s*[:=]\s*['\"]?[^\s'\"<]{6,}"),
 ]
 STALE_DOC_PATTERNS = [
-    (re.compile(r"--snap-dtype\s+f32"), "stale snap-dtype f32 claim (config uses bf16)"),
     (re.compile(r"默认\s*effort\s*=\s*xhigh"), "stale default xhigh claim"),
     (re.compile(r"默认已全局设为\s*\*\*?`?xhigh"), "stale default xhigh claim"),
     (re.compile(r"默认即为\s*xhigh"), "stale default xhigh claim"),
@@ -77,8 +76,9 @@ def lint_config(root: Path, problems: list[str]):
         "model.max_context": 1048576,
         "model.ple": "q8_0",
         "model.default_reasoning_effort": None,
-        "native.dense_requant": "off",
-        "native.snap_dtype": "bf16",
+        "native.dense_requant": "q6_k",
+        "native.snap_dtype": "f32",
+        "native.kv_format": "q8_0",
         "native.checkpoint_dtype": "q8_0",
         "native.kv_block_cache_threshold": 65536,
         "native.kv_block_cache_size": 4096,
@@ -91,7 +91,15 @@ def lint_config(root: Path, problems: list[str]):
         if node != want:
             problems.append(f"config.md {dotted}={node!r}, expected {want!r}")
     env = cfg.get("native", {}).get("environment_defaults", {})
-    for key, want in (("STRATA_POLY_HC_NATIVE", "1"), ("QWEN_KV_INDEX_BF16", "1"), ("STRATA_POLY_DF2_SCREEN_VOCAB", "98304")):
+    for key, want in (
+        ("STRATA_POLY_HC_NATIVE", "1"),
+        ("QWEN_KV_INDEX_BF16", "1"),
+        ("STRATA_POLY_DF2_SCREEN_VOCAB", "0"),
+        ("STRATA_POLY_DF2_TIER_EN", "65536"),
+        ("STRATA_POLY_OMNI_TREE", "1"),
+        ("STRATA_POLY_HYBRID_MEGA", "1"),
+        ("STRATA_POLY_CPU_SPIN_US", "500"),
+    ):
         if env.get(key) != want:
             problems.append(f"config.md environment_defaults.{key}={env.get(key)!r}, expected {want!r}")
     context = root / "config" / "context.txt"

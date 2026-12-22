@@ -5,8 +5,13 @@
   "engine_sha256": "55833aa8bdc42d6473508236f861690632274864a46e17d73ca21474e79f7278",
   "configuration": {
     "server_warm": true,
-    "snap_dtype": "bf16",
-    "STRATA_POLY_DF2_SCREEN_VOCAB": "98304",
+    "dense_requant": "q6_k",
+    "snap_dtype": "f32",
+    "STRATA_POLY_DF2_SCREEN_VOCAB": "0",
+    "STRATA_POLY_DF2_TIER_EN": "65536",
+    "STRATA_POLY_OMNI_TREE": "1",
+    "STRATA_POLY_HYBRID_MEGA": "1",
+    "STRATA_POLY_CPU_SPIN_US": "500",
     "server_parallel": 1,
     "server_threads": 24
   },

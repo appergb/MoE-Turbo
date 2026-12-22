@@ -101,8 +101,19 @@ def resolve_context(explicit: int | None = None, *, path: Path | None = None) ->
     return DEFAULT_CONTEXT, "default"
 
 
+HOST_KV_BYTES_PER_ROW = {
+    "q8_0": 10880,   # 10 QSA layers * 2 planes * 16 Q8_0 blocks * 34 B
+    "k8v4": 8320,    # 10 QSA layers * (16 Q8_0 * 34 B + 16 Q4_0 * 18 B)
+    "nvfp4": 5760,   # 10 QSA layers * 2 planes * 32 NVFP4 groups * 9 B
+}
+
+
 def kv_format(context, backend="q4"):
-    return "q8_0"
+    override = os.environ.get("QWEN_KV_FORMAT", "").strip().lower()
+    fmt = override or RUNTIME_CONFIG["native"]["kv_format"]
+    if fmt not in HOST_KV_BYTES_PER_ROW:
+        raise ValueError(f"Unsupported kv_format: {fmt!r}")
+    return fmt
 
 
 def ple_table_path():
@@ -146,6 +157,8 @@ def setup_production():
         "QWEN_CONTEXT",
         "QWEN_CUDA_ARCH",
         "QWEN_DF2_SCREEN_VOCAB",
+        "QWEN_KV_FORMAT",
+        "QWEN_PIN_WORKERS",
         "QWEN_VRAM_RESERVE_MIB",
         "QWEN_ALLOW_ANONYMOUS",
     }
@@ -365,8 +378,10 @@ def env(context=DEFAULT_CONTEXT, slots=1):
         if IS_WINDOWS and total_gib <= 36.0:
             n_seqs = (slots + 1) if slots > 1 else 1
             kv_dev_rows = 16384 if slots <= 1 else (8192 if slots <= 3 else 6144)
+            active_kv = "q8_0" if slots > 1 else kv_format(context)
+            bytes_per_row = HOST_KV_BYTES_PER_ROW[active_kv]
             host_kv_bytes = sum(
-                max(0, context - min(context, (2 * kv_dev_rows) if s == 0 else kv_dev_rows)) * 10880
+                max(0, context - min(context, (2 * kv_dev_rows) if s == 0 else kv_dev_rows)) * bytes_per_row
                 for s in range(n_seqs)
             )
             host_kv_gib = host_kv_bytes / (1024**3)
@@ -497,6 +512,11 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--conversation-cache-disk-min-tokens",
         str(RUNTIME_CONFIG["native"]["conversation_cache_disk_min_tokens"]),
     ]
+    pin_workers = os.environ.get("QWEN_PIN_WORKERS", "").strip()
+    if not pin_workers and IS_WINDOWS:
+        pin_workers = "auto"
+    if pin_workers and pin_workers.lower() not in ("off", "none", "0"):
+        cmd += ["--pin-workers", pin_workers]
     if uses_kv_block_cache(context, slots):
         # Bit-exact Q8_0 4K VRAM ring + 4096x4-cell VRAM LRU block cache (keeps CUDA graphs + DFlash2 active).
         cmd += [

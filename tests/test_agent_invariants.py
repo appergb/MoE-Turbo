@@ -44,8 +44,9 @@ class ConfigInvariants(unittest.TestCase):
         self.assertIsNone(cfg["model"]["default_reasoning_effort"])
         self.assertIs(cfg["server"]["warm"], True)
         native = cfg["native"]
-        self.assertEqual(native["dense_requant"], "off")
-        self.assertEqual(native["snap_dtype"], "bf16")
+        self.assertEqual(native["dense_requant"], "q6_k")
+        self.assertEqual(native["snap_dtype"], "f32")
+        self.assertEqual(native["kv_format"], "q8_0")
         self.assertEqual(native["checkpoint_dtype"], "q8_0")
         self.assertEqual(native["kv_block_cache_threshold"], 65536)
         self.assertEqual(native["kv_block_cache_size"], 4096)
@@ -57,7 +58,11 @@ class ConfigInvariants(unittest.TestCase):
         env = native["environment_defaults"]
         self.assertEqual(env["STRATA_POLY_HC_NATIVE"], "1")
         self.assertEqual(env["QWEN_KV_INDEX_BF16"], "1")
-        self.assertEqual(env["STRATA_POLY_DF2_SCREEN_VOCAB"], "98304")
+        self.assertEqual(env["STRATA_POLY_DF2_SCREEN_VOCAB"], "0")
+        self.assertEqual(env["STRATA_POLY_DF2_TIER_EN"], "65536")
+        self.assertEqual(env["STRATA_POLY_OMNI_TREE"], "1")
+        self.assertEqual(env["STRATA_POLY_HYBRID_MEGA"], "1")
+        self.assertEqual(env["STRATA_POLY_CPU_SPIN_US"], "500")
 
     def test_config_rejects_unknown_fields_and_bad_types(self):
         cfg = load_config()
@@ -166,8 +171,9 @@ class EngineCommandInvariants(unittest.TestCase):
         cmd = self._command()
         self.assertEqual(_flag(cmd, "--max-context"), "262144")
         self.assertEqual(_flag(cmd, "--kv"), "q8_0")
-        self.assertEqual(_flag(cmd, "--dense-requant"), "off")
-        self.assertEqual(_flag(cmd, "--snap-dtype"), "bf16")
+        self.assertEqual(_flag(cmd, "--dense-requant"), "q6_k")
+        self.assertEqual(_flag(cmd, "--snap-dtype"), "f32")
+        self.assertEqual(_flag(cmd, "--pin-workers"), "auto")
         self.assertEqual(_flag(cmd, "--checkpoint-dtype"), "q8_0")
         self.assertEqual(_flag(cmd, "--vram-reserve-mib"), "448")
         self.assertEqual(_flag(cmd, "--expert-swaps"), "0")
@@ -176,6 +182,12 @@ class EngineCommandInvariants(unittest.TestCase):
         self.assertTrue(_flag(cmd, "--ple-gguf").endswith("Qwen4-35B-A3B-ngram-Q8_0.gguf"))
         for forbidden in ("--vram-physical", "--hc-fp8", "--basinkv-qsa"):
             self.assertNotIn(forbidden, cmd)
+        linux_cmd = self._command(windows=False)
+        self.assertNotIn("--pin-workers", linux_cmd)
+        linux_pinned = self._command(windows=False, env={"QWEN_PIN_WORKERS": "0-23"})
+        self.assertEqual(_flag(linux_pinned, "--pin-workers"), "0-23")
+        win_unpinned = self._command(windows=True, env={"QWEN_PIN_WORKERS": "off"})
+        self.assertNotIn("--pin-workers", win_unpinned)
 
     def test_kv_block_cache_only_for_single_slot_at_least_64k(self):
         below = self._command(context=65535)
@@ -221,7 +233,7 @@ class EngineCommandInvariants(unittest.TestCase):
         self.assertNotIn("QWEN_LOCAL_KEY", env)
         self.assertEqual(env["STRATA_POLY_HC_NATIVE"], "1")
         self.assertEqual(env["QWEN_KV_INDEX_BF16"], "1")
-        self.assertEqual(env["STRATA_POLY_DF2_SCREEN_VOCAB"], "98304")
+        self.assertEqual(env["STRATA_POLY_DF2_SCREEN_VOCAB"], "0")
         self.assertEqual(env["STRATA_PLE_CACHE_FILE"], str(engine.DEFAULT_PLE_CACHE))
 
     def test_windows_32gib_keeps_full_mirror_after_1m_host_kv(self):

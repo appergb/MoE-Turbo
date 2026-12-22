@@ -126,7 +126,7 @@ def validate_config(config: dict) -> dict:
     _reject_unknown(
         native,
         {
-            "dense_requant", "snap_dtype", "checkpoint_dtype", "draw_temp", "cold_lut", "cold_lut_ram_mib", "eos_ids", "window", "prompt_batch_single",
+            "dense_requant", "snap_dtype", "kv_format", "checkpoint_dtype", "draw_temp", "cold_lut", "cold_lut_ram_mib", "eos_ids", "window", "prompt_batch_single",
             "prompt_batch_multi", "stage_ahead", "stage_ring", "stage_next", "tail_skip", "defer_rank",
             "radix_fork_min", "shared_prefix_mib", "conversation_cache_mib", "conversation_cache_slots_min",
             "conversation_cache_slots_multiplier", "conversation_cache_min_tokens", "conversation_cache_min_free_mib",
@@ -136,8 +136,10 @@ def validate_config(config: dict) -> dict:
         },
         "config.md.native",
     )
-    for key in ("dense_requant", "snap_dtype", "checkpoint_dtype", "defer_rank"):
+    for key in ("dense_requant", "snap_dtype", "kv_format", "checkpoint_dtype", "defer_rank"):
         _require(native, key, str, "native")
+    if native["kv_format"] not in {"q8_0", "k8v4", "nvfp4"}:
+        raise ConfigError("native.kv_format must be 'q8_0', 'k8v4' or 'nvfp4'")
     draw_temp = native.get("draw_temp")
     if not isinstance(draw_temp, (int, float)) or isinstance(draw_temp, bool) or not 0.0 < float(draw_temp) <= 2.0:
         raise ConfigError("native.draw_temp must be a number in (0, 2]")
