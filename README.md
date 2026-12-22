@@ -18,8 +18,6 @@
 <p>
   <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face 便携包</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://pan.quark.cn/s/e633f08abe26"><strong>夸克网盘（国内直下）</strong></a>
-  &nbsp;·&nbsp;
   <a href="#-实机压测数据一览"><strong>实机压测</strong></a>
   &nbsp;·&nbsp;
   <a href="#-核心架构亮点"><strong>核心亮点</strong></a>
@@ -73,7 +71,7 @@
 >   - 上下文长度独立存放于 **[`config/context.txt`](config/context.txt)**（默认 **`262144` / 256K**；支持整数、`0`=1M、`128k`/`256k`/`1m` 简写），每次重启服务自动读取生效，无需改动启动脚本或守护任务。
 >   - 思考强度默认值 **`DEFAULT_EFFORT = None`**（透传客户端参数，省略时交由模型原生默认）。
 > - **2026-12-22 生产推理优化**：统一 `config.md` 配置并落地**分块常驻预填充**（`STRATA_POLY_READ_MIB=512`，约 16K token 分块、最多 10 个 pack 常驻显存，消除预填充残差 PCIe 往返）与**逐包延迟 GR 残差写回**；RTX 4070 Laptop 8GB Linux 实测：16K prefill **5.33s**（约 3,070 tok/s）、64K **19.28s**、256K needle TTFT **82.1s** 命中、短请求 decode **157 tok/s**，4 路并发 Agent 质量检查全通过。
-> - **注**：夸克网盘、Hugging Face 上的大包目前仍为 `v1.1.1-turbo` 基线（后续同步更新包，如需启用 `Q8_0` PLE 请搭配 `Qwen4-35B-A3B-ngram-Q8_0.gguf` 与新引擎 `qwen4-sm89.exe`）。`native/qwen4-sm89.patch` 已更新至 2026-12-22（含分块常驻预填充、逐包延迟 GR 写回与 Linux/CUDA 生产优化）。
+> - **注**：Hugging Face 上的大包目前仍为 `v1.1.1-turbo` 基线（后续同步更新包，如需启用 `Q8_0` PLE 请搭配 `Qwen4-35B-A3B-ngram-Q8_0.gguf` 与新引擎 `qwen4-sm89.exe`）。`native/qwen4-sm89.patch` 已更新至 2026-12-22（含分块常驻预填充、逐包延迟 GR 写回与 Linux/CUDA 生产优化）。
 >
 > **历史版本 `v1.1.1-turbo`（2026-12-17）关键基准特性**：混合 DDR5 镜像（32 GB Windows 支持 1M `q8_0` KV）· 单遍 `window=6/8` QSA 评分核 + BF16 `idx_pool` · `STRATA_POLY_WIDE_MMA=1` · L1/L2 SHA-256 视觉缓存 + 方案 B 历史图自适应降采样（`5 × 1080p` 零 HTTP 400）。
 
@@ -149,16 +147,10 @@ flowchart LR
 
 ## 🚀 开箱即用快速上手
 
-### 1. 获取完整离线便携包（国内推荐夸克网盘 / Hugging Face 镜像）
+### 1. 获取完整离线便携包（Hugging Face Hub + 国内镜像）
 
 > [!TIP]
-> **方式一（国内网盘整包直下）：夸克网盘**
->
-> - 👉 **[点击打开夸克网盘下载整包（`Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip`）](https://pan.quark.cn/s/e633f08abe26)**
-> - 夸克网盘 APP 口令：`/~78533d406h~:/`
-> - ⚠️ 解压提示：压缩包为超过 4 GB 的 ZIP64 格式，请使用 **7-Zip**（推荐）或在 PowerShell 中运行 `tar -xf Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip` 解压，**切勿**使用 Windows 资源管理器自带的“全部解压缩”。
->
-> **方式二（推荐 · 支持国内免代理高速下载 & 后续单文件增量升级）：Hugging Face Hub + `hf-mirror.com`**
+> **支持国内免代理高速下载 & 后续单文件增量升级：Hugging Face Hub + `hf-mirror.com`**
 >
 > - 👉 **Hugging Face 官方仓库**：[`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)
 > - 👉 **国内镜像直达（免代理）**：[`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)
@@ -171,7 +163,6 @@ flowchart LR
 ### 2. 三步极速启动（Windows 10 / 11 + NVIDIA GPU）
 
 ```powershell
-# 夸克网盘整包：用 7-Zip 或 tar -xf 解压后进入目录执行 .\Qwen4.cmd start
 # Hugging Face 一键脚本：运行 Install-From-HuggingFace.ps1 后进入目标目录执行 .\Qwen4.cmd start
 # 如使用分卷包：将所有分卷下载至同一文件夹后运行一键校验与解压脚本
 .\Extract-Portable.ps1
