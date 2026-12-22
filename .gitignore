@@ -5,7 +5,7 @@ backup-pre-*/
 config/api_keys.txt
 config/*.local.*
 
-# Model weights, binaries, and large archives (hosted on Google Drive / Releases)
+# Model weights, binaries, and large archives (hosted on Releases / Hugging Face)
 lowbit/
 python/
 Qwen4-35B-A3B/*

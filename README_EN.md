@@ -20,8 +20,6 @@
   &nbsp;·&nbsp;
   <a href="https://pan.quark.cn/s/e633f08abe26"><strong>Quark Drive (CN)</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Google Drive</strong></a>
-  &nbsp;·&nbsp;
   <a href="#-verified-benchmarks"><strong>Benchmarks</strong></a>
   &nbsp;·&nbsp;
   <a href="#-architecture-highlights"><strong>Architecture</strong></a>
@@ -75,7 +73,7 @@
 >   - Context length lives in **[`config/context.txt`](config/context.txt)** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m`), re-read automatically on every restart.
 >   - **`DEFAULT_EFFORT = None`** (passes through client `reasoning.effort` instead of forcing server-side `xhigh`).
 > - **2026-12-22 Production Inference Optimizations**: Unified `config.md` profile with **chunked resident prefill** (`STRATA_POLY_READ_MIB=512`, ~16K-token chunks, up to 10 resident packs in VRAM eliminating residual PCIe round-trips) and **per-pack deferred GR residual write**; RTX 4070 Laptop 8GB Linux results: 16K prefill **5.33s** (~3,070 tok/s), 64K **19.28s**, 256K needle TTFT **82.1s** with recall, short decode **157 tok/s**, and all 4-way concurrent Agent quality checks passed.
-> - **Note**: Cloud mirrors (Quark Drive, Hugging Face, Google Drive) still host the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is updated to the 2026-12-22 snapshot (chunked resident prefill, deferred GR write, and Linux/CUDA production optimizations).
+> - **Note**: Cloud mirrors (Quark Drive, Hugging Face) still host the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is updated to the 2026-12-22 snapshot (chunked resident prefill, deferred GR write, and Linux/CUDA production optimizations).
 
 ---
 
@@ -141,13 +139,7 @@ flowchart LR
 2. **Option B — Single-Archive Direct Download via Quark Cloud Drive (China Fast Mirror)**:
    - 👉 **[Download from Quark Cloud Drive](https://pan.quark.cn/s/e633f08abe26)** (App share code: `/~78533d406h~:/`)
    - Extract the ZIP64 archive using **7-Zip** or built-in Windows `tar -xf` (do not use Windows Explorer's built-in "Extract All" for >4 GB ZIP64 files).
-3. **Option C — All-in-One Split Archive from Google Drive** (includes split archives, SHA-256 manifest, one-click extractor, and setup guide):
-   - 👉 **[Download from Google Drive](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
-   - Verify & extract in one click:
-     ```powershell
-     .\Extract-Portable.ps1
-     ```
-4. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
+3. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
 
 ---
 
