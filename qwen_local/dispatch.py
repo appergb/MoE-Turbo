@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,12 @@ class Turn:
     scope: tuple = ()
     accounted: bool = False
 
+    activity: Callable[["Turn", bool], None] | None = field(default=None, repr=False)
+
+    def processing(self, running):
+        if self.activity is not None:
+            self.activity(self, running)
+
     def check(self):
         if self.cancelled.is_set():
             raise Cancelled
@@ -80,23 +87,40 @@ class Dispatch:
         self.slots = slots
         self.lock = threading.RLock()
         self.jobs = {}
+        self.running = set()
+        self.busy_since = None
+        self.busy_seconds = 0.0
         self.sequence = 0
         self.last = None
         self.aborted_generated = 0
         self.aborted_prefilled = 0
         self.upload_slots = threading.BoundedSemaphore(2)
 
+    def _activity(self, job, running):
+        # Measure the union of native execution intervals across concurrent slots.
+        with self.lock:
+            if running:
+                if not self.running:
+                    self.busy_since = time.monotonic()
+                self.running.add(job)
+            elif job in self.running:
+                self.running.remove(job)
+                if not self.running:
+                    self.busy_seconds += time.monotonic() - self.busy_since
+                    self.busy_since = None
+
     def reserve(self):
         with self.lock:
             if self.gate.locked():
                 raise EngineError("Model maintenance in progress")
             self.sequence += 1
-            job = Turn(self.sequence)
+            job = Turn(self.sequence, activity=self._activity)
             self.jobs[job.number] = job
             return job
 
     def release(self, job):
         with self.lock:
+            job.processing(False)
             removed = self.jobs.pop(job.number, None)
             if removed is not None and not removed.accounted:
                 self.aborted_generated += max(0, int(removed.generated or 0))
@@ -117,6 +141,10 @@ class Dispatch:
             jobs = [j.status() for j in self.jobs.values()]
             return dict(
                 policy="native_batch_fifo",
+                processing=len(self.running),
+                active_seconds=self.busy_seconds + (
+                    time.monotonic() - self.busy_since if self.running else 0.0
+                ),
                 slots=self.slots,
                 in_use=len(jobs),
                 queued=sum(j["phase"] == "queued" for j in jobs),
@@ -204,6 +232,7 @@ class NativeBatch:
             raise EngineError(self.fault) from exc
 
     def _finish(self, frame, result):
+        frame.job.processing(False)
         self.live.pop(frame.job.slot)
         if frame is self.admission:
             self.admission = None
@@ -388,6 +417,7 @@ class NativeBatch:
                 f.original_reused = int(fields[4])
             f.cuts += 1
             f.resumed = False
+            f.job.processing(False)
             f.suspended = True
             f.yield_sent = False
             self.admission = None
@@ -510,6 +540,7 @@ class NativeBatch:
                         self.live[job.slot] = self.admission = f
                         job.wait += time.monotonic() - queued
                         job.phase = "prefill"
+                        job.processing(True)
                         self._write(header.format(slot=job.slot), payload)
                         return
                     self.cv.wait(0.1)

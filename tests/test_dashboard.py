@@ -71,6 +71,38 @@ class TestMonitorHistory(unittest.TestCase):
         self.assertAlmostEqual(w60["avg_tps"], 225.0, places=1)
         self.assertAlmostEqual(w60["peak_tps"], 390.0, places=1)
 
+    def test_idle_gaps_and_overlapping_slots(self):
+        dispatch = serve.Dispatch(threading.Lock(), 2)
+        hist = MonitorHistory()
+        with patch("qwen_local.dispatch.time.monotonic") as clock:
+            def sample(t, tokens):
+                clock.return_value = t
+                hist.record(hardware={}, status={"counters": {"generated_tokens": tokens}},
+                            inference=dispatch.status(), now_mono=t, now_epoch=t)
+
+            sample(0, 0)
+            a, b = dispatch.reserve(), dispatch.reserve()
+            sample(10, 0)  # reserved but not running
+            clock.return_value = 11
+            a.processing(True)
+            clock.return_value = 12
+            b.processing(True)
+            sample(13, 200)
+            a.processing(False)
+            clock.return_value = 14
+            dispatch.release(b)
+            sample(20, 300)
+            sample(50, 300)
+        pts, summary = hist.snapshot(uptime_seconds=50)
+        self.assertEqual(pts[-1]["tps"], 0)
+        self.assertEqual(summary["session_avg_tps"], 100)
+        for window in summary["windows"].values():
+            self.assertEqual(window["actual_seconds"], 50)
+            self.assertEqual(window["active_seconds"], 3)
+            self.assertEqual(window["avg_tps"], 100)
+            self.assertEqual(window["avg_decode_tps"], 100)
+            self.assertEqual(window["peak_tps"], 100)
+
     def test_nvidia_smi_parser_handles_na_fields(self):
         sample_stdout = (
             "NVIDIA GeForce RTX 4070 Laptop GPU, 95, 42, 7726, 8188, 63.5, 82.4, [N/A], 2130, 8001, P0\n"

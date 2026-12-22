@@ -54,12 +54,12 @@ def _compute_expert_metrics(native: dict) -> dict:
     )
 
 
-def _compute_live_tps(native: dict, last: dict):
+def _compute_live_tps(native: dict):
     if _num(native.get("tokens")) is not None and _num(native.get("dur_ms")) and native["dur_ms"] > 0:
         return round(native["tokens"] * 1000.0 / native["dur_ms"], 2)
     if _num(native.get("generated")) is not None and _num(native.get("decode_ms")) and native["decode_ms"] > 0:
         return round(max(0, native["generated"] - 1) * 1000.0 / native["decode_ms"], 2)
-    return last.get("tps")
+    return 0.0
 
 
 def _extract_totals(status: dict, inference: dict) -> tuple[int, int, int]:
@@ -109,6 +109,8 @@ class MonitorHistory:
         self._high_gen: int = 0
         self._high_pre: int = 0
         self._high_cached: int = 0
+        self._active = 0.0
+        self._baseline = 0
 
     def record(
         self,
@@ -148,23 +150,29 @@ class MonitorHistory:
                 d_gen = 0
                 d_pre = 0
                 d_total = 0
-                tps = 0.0
-                dtps = 0.0
             else:
                 dt = mono - self._prev_mono
                 d_gen = max(0, total_gen - (self._prev_gen or 0))
                 d_pre = max(0, total_pre - (self._prev_pre or 0))
                 d_total = d_gen + d_pre
-                tps = round(d_total / dt, 2) if dt > 0 else 0.0
-                dtps = round(d_gen / dt, 2) if dt > 0 else 0.0
 
+            busy = inference.get("active_seconds")
+            if busy is None:  # Older telemetry only reports token deltas.
+                if self._prev_mono is None:
+                    self._baseline = total_computed
+                busy = self._active + (dt if d_total else 0.0)
+            active_dt = max(0.0, busy - self._active) if dt else 0.0
+            self._active = max(self._active, busy)
+            tps = round(d_total / active_dt, 2) if active_dt else 0.0
+            dtps = round(d_gen / active_dt, 2) if active_dt else 0.0
             self._prev_mono = mono
             self._prev_gen = total_gen
             self._prev_pre = total_pre
 
             point = dict(
                 t=round(ts, 2),
-                dt=round(dt, 2),
+                dt=round(dt, 6),
+                active_dt=round(active_dt, 6),
                 gpu=round(gpu_util, 1) if gpu_util is not None else None,
                 cpu=round(cpu_util, 1) if cpu_util is not None else None,
                 vram=round(vram_pct, 1) if vram_pct is not None else None,
@@ -189,6 +197,8 @@ class MonitorHistory:
             total_gen = self._high_gen
             total_pre = self._high_pre
             total_cached = self._high_cached
+            active_seconds = self._active
+            baseline = self._baseline
 
         total_computed = total_gen + total_pre
         latest_t = pts[-1]["t"] if pts else time.time()
@@ -198,6 +208,7 @@ class MonitorHistory:
                 return dict(
                     window_seconds=span_s,
                     actual_seconds=0.0,
+                    active_seconds=0.0,
                     tokens=0,
                     generated=0,
                     prefill=0,
@@ -207,7 +218,7 @@ class MonitorHistory:
                     peak_decode_tps=0.0,
                 )
             cutoff = latest_t - span_s
-            sub = [p for p in pts if p["t"] >= cutoff]
+            sub = [p for p in pts if p["t"] > cutoff]
             if not sub:
                 sub = [pts[-1]]
             elapsed = sum(p["dt"] for p in sub if p["dt"] > 0)
@@ -218,11 +229,13 @@ class MonitorHistory:
             ptoks = sum(p["ptok"] for p in sub)
             peak_tps = max((p["tps"] for p in sub), default=0.0)
             peak_dtps = max((p["dtps"] for p in sub), default=0.0)
-            avg_tps = round(toks / elapsed, 2) if elapsed > 0 else 0.0
-            avg_dtps = round(gtoks / elapsed, 2) if elapsed > 0 else 0.0
+            busy = sum(p["active_dt"] for p in sub)
+            avg_tps = round(toks / busy, 2) if busy > 0 else 0.0
+            avg_dtps = round(gtoks / busy, 2) if busy > 0 else 0.0
             return dict(
                 window_seconds=span_s,
                 actual_seconds=round(elapsed, 1),
+                active_seconds=round(busy, 6),
                 tokens=toks,
                 generated=gtoks,
                 prefill=ptoks,
@@ -239,7 +252,8 @@ class MonitorHistory:
             session_generated_tokens=total_gen,
             session_prefill_tokens=total_pre,
             session_cached_tokens=total_cached,
-            session_avg_tps=round(total_computed / up, 2) if up > 0 else 0.0,
+            session_active_seconds=round(active_seconds, 6),
+            session_avg_tps=round((total_computed - baseline) / active_seconds, 2) if active_seconds else 0.0,
             current_total_tps=pts[-1]["tps"] if pts else 0.0,
             current_decode_tps=pts[-1]["dtps"] if pts else 0.0,
             windows={
@@ -271,7 +285,7 @@ def build_dashboard_payload(
     native = status.get("native_last_decode") or {}
     experts = _compute_expert_metrics(native)
     ready = bool(status.get("loaded") and status.get("state") in ("ready", "generating"))
-    live_tps = _compute_live_tps(native, last)
+    live_tps = _compute_live_tps(native) if inference.get("processing", inference.get("in_use")) else 0.0
 
     with history.lock:
         empty = len(history.samples) == 0
@@ -954,7 +968,7 @@ const I18N = {{
     alert_nvme_warn: (v) => `磁盘偏高 ${{v}}%`,
     alert_unready: "推理引擎未就绪",
     win_tps_summary: (dur, tot, gen, pre, avg, peak) =>
-      `窗口 ${{dur}} 吞吐 <strong>${{tot}} tok</strong>（生成 ${{gen}} · 预填充 ${{pre}}）· 均速 <strong>${{avg}} tok/s</strong> · 峰值 <strong>${{peak}} tok/s</strong>`,
+      `窗口 ${{dur}} 吞吐 <strong>${{tot}} tok</strong>（生成 ${{gen}} · 预填充 ${{pre}}）· 处理均速 <strong>${{avg}} tok/s</strong> · 峰值 <strong>${{peak}} tok/s</strong>`,
     sess_tps_summary: (up, tot, cached) =>
       `开机 ${{up}} 累计 <strong>${{tot}} tok</strong> · 缓存复用 ${{cached}}`,
     util_win_summary: (dur, gAvg, gMax, cAvg, cMax) =>
@@ -972,8 +986,8 @@ const I18N = {{
     tt_decode_tps: "解码吞吐",
     tt_slice_tok: (dt) => `本周期 (${{dt}}s)`,
     tt_slice_split: "生成 / 预填充",
-    tt_win_cum: (dur) => `窗口累计 (${{dur}})`,
-    tt_win_avg: "窗口至此均速",
+    tt_win_cum: (dur) => `累计处理 (${{dur}})`,
+    tt_win_avg: "处理均速",
     tt_sess_cum: "开机累计总令牌",
     tt_active: "活跃请求数",
     tt_gpu: "GPU 占用",
@@ -1076,7 +1090,7 @@ const I18N = {{
     alert_nvme_warn: (v) => `NVMe high ${{v}}%`,
     alert_unready: "Engine unready",
     win_tps_summary: (dur, tot, gen, pre, avg, peak) =>
-      `Window ${{dur}}: <strong>${{tot}} tok</strong> (gen ${{gen}} · prefill ${{pre}}) · avg <strong>${{avg}} tok/s</strong> · peak <strong>${{peak}} tok/s</strong>`,
+      `Window ${{dur}}: <strong>${{tot}} tok</strong> (gen ${{gen}} · prefill ${{pre}}) · active avg <strong>${{avg}} tok/s</strong> · peak <strong>${{peak}} tok/s</strong>`,
     sess_tps_summary: (up, tot, cached) =>
       `Uptime ${{up}}: <strong>${{tot}} tok</strong> · prefix cached ${{cached}}`,
     util_win_summary: (dur, gAvg, gMax, cAvg, cMax) =>
@@ -1094,8 +1108,8 @@ const I18N = {{
     tt_decode_tps: "decode rate",
     tt_slice_tok: (dt) => `this slice (${{dt}}s)`,
     tt_slice_split: "gen / prefill",
-    tt_win_cum: (dur) => `window cum (${{dur}})`,
-    tt_win_avg: "window avg to pt",
+    tt_win_cum: (dur) => `active time (${{dur}})`,
+    tt_win_avg: "active avg to pt",
     tt_sess_cum: "session total",
     tt_active: "active reqs",
     tt_gpu: "GPU util",
@@ -1223,7 +1237,7 @@ function filterWindow(allPts) {{
   if (!allPts || !allPts.length) return [];
   const latest = allPts[allPts.length - 1].t;
   const cutoff = latest - UI.windowSec;
-  const sub = allPts.filter((p) => p.t >= cutoff);
+  const sub = allPts.filter((p) => p.t > cutoff);
   return sub.length ? sub : [allPts[allPts.length - 1]];
 }}
 
@@ -1584,7 +1598,8 @@ function drawThroughputChart(pts, d) {{
   const winPre = pts.reduce((a, p) => a + (p.ptok || 0), 0);
   let winDur = pts.reduce((a, p) => a + (p.dt > 0 ? p.dt : 0), 0);
   if (winDur <= 0 && pts.length >= 2) winDur = Math.max(0, pts[pts.length - 1].t - pts[0].t);
-  const winAvg = winDur > 0 ? (winTok / winDur) : 0;
+  const busy = pts.reduce((a, p) => a + (p.active_dt || 0), 0);
+  const winAvg = busy > 0 ? (winTok / busy) : 0;
   const winPeak = pts.reduce((m, p) => Math.max(m, p.tps || 0), 0);
   $("tps_win_summary").innerHTML = L.win_tps_summary(
     fmtDur(winDur), fmtTok(winTok), fmtTok(winGen), fmtTok(winPre), winAvg.toFixed(1), winPeak.toFixed(1)
@@ -2077,9 +2092,8 @@ function renderTooltip(pane, idx) {{
     let cumDur = 0;
     for (let i = 0; i <= idx; i++) {{
       cumTok += pts[i].tok || 0;
-      if (pts[i].dt > 0) cumDur += pts[i].dt;
+      cumDur += pts[i].active_dt || 0;
     }}
-    if (cumDur <= 0 && idx > 0) cumDur = offsetSec;
     const cumAvg = cumDur > 0 ? (cumTok / cumDur) : 0;
     fillTT(ttTps, fmtClock(p.t), L.tt_offset(fmtDur(offsetSec)), [
       [L.tt_total_tps, `${{p.tps.toFixed(1)}} tok/s`, "#2ee66b"],
