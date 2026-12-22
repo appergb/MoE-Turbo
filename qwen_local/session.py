@@ -29,6 +29,7 @@ from qwen_local.lowbit_engine import (
     build_info,
     executable,
     poly_session,
+    uses_kv_block_cache,
 )
 from qwen_local.streaming import TokenStream
 from qwen_local.vision import Picture, expand
@@ -278,8 +279,8 @@ def parse_completion(tok, effort, raw, tools):
     public = parsed["tool_calls"]
     literals = tok.tool_literals(header + generated) if public else ()
     for c, (name, values) in zip(public, literals, strict=True):
-        if name != c["name"] or name not in schema:
-            raise ModelOutputError("The model returned an undeclared tool")
+        if name != c["name"]:
+            raise ModelOutputError("The model returned a malformed tool call")
         args = c["arguments"]
         for k in args:
             spec = schema.get(name, {}).get(k, {})
@@ -538,7 +539,7 @@ class LocalSession:
             quantization=QUANTIZATION,
             ple=SERVING_PLE,
             kv_format="q8_0",
-            kv_backing="kv_block_cache_4096_pinned_host" if (self.capacity >= 65536 and self.slots <= 1) else "cuda_vmm_device_host",
+            kv_backing="kv_block_cache_4096_pinned_host" if uses_kv_block_cache(self.capacity, self.slots) else "cuda_vmm_device_host",
             kv_index="bf16" if os.environ.get("QWEN_KV_INDEX_BF16", "1") == "1" else "fp32",
             effort=DEFAULT_EFFORT,
             default_reasoning_effort=DEFAULT_EFFORT,

@@ -21,6 +21,7 @@ from qwen_local.lowbit_engine import (
     available,
     executable,
     model_path,
+    ple_table_path,
     production_files,
     resolve_context,
     setup_production,
@@ -64,9 +65,17 @@ def get(route="/v1/health", admin=None, *, timeout=3):
         headers["X-Local-Admin"] = admin
         if route == "/v1/health":
             route = "/health"
-    if key := _active_api_key():
+    if route in ("/health", "/shutdown", "/warm"):
+        headers.pop("Authorization", None)
+    elif key := _active_api_key():
         headers["Authorization"] = "Bearer " + key
-    req = urllib.request.Request(ENDPOINT + route, data=b"" if admin else None, headers=headers)
+    method = "POST" if route in ("/shutdown", "/warm") else "GET"
+    req = urllib.request.Request(
+        ENDPOINT + route,
+        data=b"" if method == "POST" else None,
+        headers=headers,
+        method=method,
+    )
     try:
         with HTTP.open(req, timeout=timeout) as r:
             return json.load(r)
@@ -224,12 +233,13 @@ def check(args):
         for i in range(40)
     ):
         raise RuntimeError("Incomplete routed weights")
-    second = GGUF(model_path("q4-ple"))
-    ple = second.tensors["per_layer_token_embd.weight"]
+    second = GGUF(ple_table_path())
+    ple = second.tensors.get("per_layer_token_embd.weight")
     if (
         len(weights.tensors) != 911
         or len(second.tensors) != 1
-        or ple.type != 20
+        or ple is None
+        or ple.type not in (8, 20)
         or ple.shape != (128, 160003584)
     ):
         raise RuntimeError("Unexpected n-gram table")
@@ -238,7 +248,7 @@ def check(args):
         raise RuntimeError("Unexpected thinking template")
     ctx, ctx_src = resolve_context(args.context, path=getattr(args, "context_file", None))
     print(f"Configured context: {ctx or '1048576 (auto 1M)'} (source: {ctx_src})")
-    print(f"912 published tensors, 40 layers, 256 experts each, serving PLE {SERVING_PLE} (package {PACKAGE_PLE}), native effort passthrough OK")
+    print(f"912 published tensors, 40 layers, 256 experts each, PLE type {ple.type} (serving {SERVING_PLE}, package {PACKAGE_PLE}), native effort passthrough OK")
     print("Tokenizer:", MODEL_DIR)
 
 

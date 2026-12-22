@@ -105,6 +105,29 @@ def kv_format(context, backend="q4"):
     return "q8_0"
 
 
+def ple_table_path():
+    """Return the PLE table served: standalone Q8_0 when present or expected, else legacy q4-ple shard."""
+    q8 = model_path("ple")
+    legacy = model_path("q4-ple")
+    if q8.is_file() or not legacy.is_file():
+        return q8
+    return legacy
+
+
+def uses_kv_block_cache(context, slots=0):
+    """Whether the native engine should use the eager pinned-host KV block-cache path.
+
+    On Windows above 512K context the block-cache ring pins the full-context host KV
+    before build_mirror(), starving the cold-expert mirror on 32 GiB hosts.  Use the
+    dual-tier CUDA VMM path there (the Round62 production behavior).
+    """
+    if slots > 1 or context < RUNTIME_CONFIG["native"]["kv_block_cache_threshold"]:
+        return False
+    if IS_WINDOWS and context > 524288:
+        return False
+    return True
+
+
 def setup_production():
     """Fence off experimental overrides from the production inference server."""
     keep = {
@@ -132,10 +155,14 @@ def setup_production():
     engine = executable()
     if not engine.is_file():
         raise RuntimeError(f"Missing deployed native engine for {engine.stem}")
-    if not available("q4", "df2") or not model_path("ple").is_file():
+    if not available("q4", "df2"):
         raise RuntimeError(f"Incomplete {EDITION} package. Run `python local.py check --full`.")
-    if not second_shard(model_path("q4")).samefile(model_path("q4-ple")):
+    legacy = model_path("q4-ple")
+    if legacy.is_file() and not second_shard(model_path("q4")).samefile(legacy):
         raise RuntimeError("Mismatched n-gram companion file")
+    if not ple_table_path().is_file():
+        second_shard(model_path("q4"))
+        raise RuntimeError("Missing n-gram table")
     os.environ["QWEN_POLY_EXE"] = str(engine)
     os.environ["QWEN_KV_INDEX_BF16"] = "1"
 
@@ -169,8 +196,12 @@ def production_files():
         yield TN / "cublas64_13.dll", "5add17ca3a604bc2ab87dae529bfeee92d03ff02d080356a8a063c8cda59d935"
         yield TN / "cublasLt64_13.dll", "b956f770feb0005a087a7c8f7becf0c2f51496997dc4bbc3080f4a4feee16a03"
     for key in ("q4", "q4-ple"):
-        yield model_path(key), FILES[key.replace("q4", WEIGHT_SOURCE)][2]
-    yield model_path("ple"), FILES["ple"][2]
+        path = model_path(key)
+        if key == "q4-ple" and not path.is_file() and model_path("ple").is_file():
+            continue
+        yield path, FILES[key.replace("q4", WEIGHT_SOURCE)][2]
+    if model_path("ple").is_file():
+        yield model_path("ple"), FILES["ple"][2]
     for key in ("df2", "df2-cfg"):
         yield BASE / "df2" / FILES[key][1], FILES[key][2]
     local = json.loads(Path(__file__).with_name("package.json").read_bytes())["files"]
@@ -208,8 +239,12 @@ def verify_package(*, full=False):
         return [digest, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
     verified = {}
-    if not second_shard(model_path("q4")).samefile(model_path("q4-ple")):
-        raise RuntimeError("Unexpected Q4_K_M companion file")
+    legacy = model_path("q4-ple")
+    if legacy.is_file():
+        if not second_shard(model_path("q4")).samefile(legacy):
+            raise RuntimeError("Unexpected Q4_K_M companion file")
+    elif not ple_table_path().is_file():
+        second_shard(model_path("q4"))   # raises Missing published n-gram shard 2
     for path, digest in production_files():
         current = identity(path, digest)
         if current != known.get(path.name):
@@ -282,7 +317,10 @@ def model_path(key):
 
 
 def available(key, draft):
-    paths = [executable(), DEFAULT_PROFILE, model_path(key), model_path("q4-ple" if key == "q4" else "ple")]
+    second = model_path("q4-ple") if key == "q4" else model_path("ple")
+    if key == "q4" and not second.is_file() and model_path("ple").is_file():
+        second = model_path("ple")
+    paths = [executable(), DEFAULT_PROFILE, model_path(key), second]
     if executable().name == f"strata-poly{EXE}" and IS_WINDOWS:
         paths.extend(TN / dll for dll in ("cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll"))
     if draft != "none":
@@ -316,6 +354,7 @@ def env(context=DEFAULT_CONTEXT, slots=1):
     # Compute dynamic RAM-safe cold-expert DDR5 mirror cap + context/slots-aware GPU-pinning cap.
     # On 32 GiB Windows WDDM hosts (shared GPU pinned RAM cap ~50% of RAM), reserve exact
     # worst-case Q8_0 host KV for (context, slots) plus ~3.0 GiB fixed UVA/DWM/staging overhead.
+    total_gib = 0.0
     try:
         import psutil
 
@@ -340,6 +379,18 @@ def env(context=DEFAULT_CONTEXT, slots=1):
     variables.setdefault("STRATA_POLY_MIRROR_MAX_GIB", str(mirror_gib))
     for key, value in RUNTIME_CONFIG["native"]["environment_defaults"].items():
         variables.setdefault(key, value)
+    if IS_WINDOWS:
+        # Windows WDDM 32 GiB hosts: keep every cold expert resident (the mirror is mostly
+        # pageable DDR5; only PIN_GIB is cudaHostRegister'd for GPU DMA).  The 512 MiB read
+        # path and prompt-lent mirror copies were sized for headless hosts; on a 32 GiB
+        # Windows laptop they compete with 1M host KV and shrink build_mirror().
+        if total_gib >= 30.0:
+            variables["STRATA_POLY_MIRROR_MAX_GIB"] = str(
+                max(float(variables.get("STRATA_POLY_MIRROR_MAX_GIB", "0") or 0), 16.0)
+            )
+            variables["STRATA_POLY_MIRROR_LENT"] = "0"
+        if "STRATA_POLY_READ_MIB" not in os.environ and variables.get("STRATA_POLY_READ_MIB") == "512":
+            variables["STRATA_POLY_READ_MIB"] = "128"
     screen_override = os.environ.get("QWEN_DF2_SCREEN_VOCAB", "").strip()
     if screen_override:
         if not screen_override.isdigit():
@@ -446,7 +497,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--conversation-cache-disk-min-tokens",
         str(RUNTIME_CONFIG["native"]["conversation_cache_disk_min_tokens"]),
     ]
-    if not multi_batch and context >= RUNTIME_CONFIG["native"]["kv_block_cache_threshold"]:
+    if uses_kv_block_cache(context, slots):
         # Bit-exact Q8_0 4K VRAM ring + 4096x4-cell VRAM LRU block cache (keeps CUDA graphs + DFlash2 active).
         cmd += [
             "--kv-block-cache",
@@ -468,7 +519,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
     if ple == "bf16":
         cmd += ["--ple-gguf", str(model_path("ple-bf16"))]
     elif key == "q4" and ple == SERVING_PLE:
-        cmd += ["--ple-gguf", str(model_path("ple"))]
+        cmd += ["--ple-gguf", str(ple_table_path())]
     if draft == "none":
         cmd.append("--no-draft")
     else:
@@ -613,7 +664,7 @@ def poly_session(args, context, folder, extra=()):
         args.backend != "q4"
         or args.ple != SERVING_PLE
         or cmd.count("--ple-gguf") != 1
-        or cmd[cmd.index("--ple-gguf") + 1] != str(model_path("ple"))
+        or cmd[cmd.index("--ple-gguf") + 1] != str(ple_table_path())
         or "--hc-fp8" in cmd
         or executable() != LOCAL_ENGINE
         or any(k.startswith("QWEN_OVERLAY_") or k == "QWEN_BF16_TOKENS" for k in os.environ)

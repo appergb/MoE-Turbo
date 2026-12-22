@@ -63,6 +63,8 @@ python tools/lint_repo.py
 - `native.environment_defaults.STRATA_POLY_DF2_SCREEN_VOCAB = "98304"`
 - 其余 `environment_defaults` 保持仓库默认值
 
+> Windows 32 GiB / 1M 上下文说明：`poly_command()` 会自动在该场景省略 `--kv-block-cache`（改用延迟映射的 CUDA VMM `cuda_vmm_device_host` KV），并把 `STRATA_POLY_MIRROR_MAX_GIB` 提到 16、`STRATA_POLY_MIRROR_LENT=0`、`STRATA_POLY_READ_MIB=128`，以保留约 14 GiB 的全量冷专家镜像。启动日志应显示全部 8497 个冷专家在 mirror 中；若仍看到 `partial pinned mirror: ... (cap 5.x GiB)`，说明启动环境仍在传 `--kv-block-cache` 或旧环境变量，请检查 `lowbit_engine.poly_command()` 是否为本版。
+
 保留用户已有的 `config/context.txt`；若用户没有自定义，使用仓库默认的 `262144`（256K）。旧版环境变量（如 `QWEN_PARALLEL`、`QWEN_THREADS`）只作为显式 CLI/环境覆盖，生产优先以 `config.md` 为准。
 
 ## 4. 编译/更新原生引擎
@@ -153,6 +155,8 @@ python local.py status
    ```bash
    python deploy/Verify-Production.py --base-url http://127.0.0.1:8051 --api-key "$QWEN_API_KEY"
    ```
+
+   `Verify-Production.py` 会自动探测认证模式：`GET /v1/models` 无 Key 返回 200 时判定为匿名部署并继续，返回 401 时则强制校验未认证请求必须 401。`--api-key` 在不启用认证的部署上可省略。Chat API（`/v1/chat/completions`）已按设计移除，仅保留 Responses API；手机端等旧客户端需要迁移到 `POST /v1/responses`。
 
 3. **4 路 Agent 基准 + 基线门禁**：
 

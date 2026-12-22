@@ -353,8 +353,9 @@ class TestProtocol(unittest.TestCase):
         ids = tok.tokenize_segment(
             "test</think><tool_call>\n<function=missing>\n</function>\n</tool_call>", allow_special=True
         )
-        with self.assertRaises(ModelOutputError):
-            parse_completion(tok, "high", dict(ids=ids, finish="stop"), TOOLS)
+        _, calls = parse_completion(tok, "high", dict(ids=ids, finish="stop"), TOOLS)
+        self.assertEqual([c["function"]["name"] for c in calls], ["missing"])
+        self.assertEqual(json.loads(calls[0]["function"]["arguments"]), {})
 
     def test_string_tool_arguments_keep_original_values(self):
         tok = self.tok

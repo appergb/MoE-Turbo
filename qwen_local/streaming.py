@@ -43,9 +43,6 @@ class ToolDeltas:
                     self.disabled = True
                 return
             self.name = match[1]
-            if self.name not in self.schema:
-                self.disabled = True
-                return
             self.buf = self.buf[match.end() :]
             # A rejected call means the public channel has reached
             # max_tool_calls.  Stop parsing this block so its arguments cannot
@@ -65,7 +62,7 @@ class ToolDeltas:
                 if self.key in self.keys:
                     self.disabled = True
                     return
-                spec = self.schema[self.name].get(self.key)
+                spec = self.schema.get(self.name, {}).get(self.key)
                 self.string = isinstance(spec, dict) and spec.get("type") == "string"
                 prefix = ("," if self.keys else "{") + encoded(self.key) + ":"
                 self.keys.add(self.key)

@@ -23,9 +23,11 @@ class TestPackage(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index("--ple-gguf") + 1], str(engine.model_path("ple")))
                 self.assertNotIn("--hc-fp8", cmd)
                 self.assertNotIn("--vram-physical", cmd)
-                if cap >= 65536:
+                if engine.uses_kv_block_cache(cap, 0):
                     self.assertIn("--kv-block-cache", cmd)
                     self.assertIn("--kv-block-stage-above", cmd)
+                else:
+                    self.assertNotIn("--kv-block-cache", cmd)
                 self.assertNotIn("--ple-gguf", engine.poly_command("q4", "df2", cap, 8, "x", False, "iq4_nl"))
                 self.assertIn("--ple-direct", cmd)
                 self.assertNotIn("--skip-weight", cmd)
@@ -38,7 +40,11 @@ class TestPackage(unittest.TestCase):
         self.assertEqual(engine.model_path("q4").parent.name, expected_dir)
 
     def test_identical_length_change_and_companion(self):
-        files = {"q4": "q-00001-of-00002.gguf", "q4-ple": "q-00002-of-00002.gguf"}
+        files = {
+            "q4": "q-00001-of-00002.gguf",
+            "q4-ple": "q-00002-of-00002.gguf",
+            "ple": "Qwen4-35B-A3B-ngram-Q8_0.gguf",
+        }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "UD-Q4_K_M"
             root.mkdir()

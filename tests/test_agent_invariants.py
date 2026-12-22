@@ -187,6 +187,12 @@ class EngineCommandInvariants(unittest.TestCase):
         self.assertEqual(_flag(multi, "--batch"), "2")
         self.assertEqual(_flag(multi, "--kv"), "q8_0")
 
+    def test_windows_1m_uses_lazy_vmm_kv_to_preserve_cold_mirror(self):
+        windows = self._command(context=1048576, windows=True)
+        self.assertNotIn("--kv-block-cache", windows)
+        linux = self._command(context=1048576, windows=False)
+        self.assertIn("--kv-block-cache", linux)
+
     def test_vram_reserve_matrix_and_override(self):
         cases = [
             (True, 131072, 0, "448"),
@@ -217,6 +223,17 @@ class EngineCommandInvariants(unittest.TestCase):
         self.assertEqual(env["QWEN_KV_INDEX_BF16"], "1")
         self.assertEqual(env["STRATA_POLY_DF2_SCREEN_VOCAB"], "98304")
         self.assertEqual(env["STRATA_PLE_CACHE_FILE"], str(engine.DEFAULT_PLE_CACHE))
+
+    def test_windows_32gib_keeps_full_mirror_after_1m_host_kv(self):
+        fake_psutil = types.SimpleNamespace(
+            virtual_memory=lambda: types.SimpleNamespace(total=32 * 1024**3, available=20 * 1024**3)
+        )
+        with patch.dict(sys.modules, {"psutil": fake_psutil}), patch.object(engine, "IS_WINDOWS", True):
+            with patch.dict(os.environ, {}, clear=True):
+                env = engine.env(1048576, 1)
+        self.assertEqual(env["STRATA_POLY_MIRROR_MAX_GIB"], "16.0")
+        self.assertEqual(env["STRATA_POLY_MIRROR_LENT"], "0")
+        self.assertEqual(env["STRATA_POLY_READ_MIB"], "128")
 
     def test_dynamic_cold_expert_mirror_pin_scales_with_context(self):
         def pin_for(context, slots=1):
