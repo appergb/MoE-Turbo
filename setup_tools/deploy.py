@@ -30,6 +30,7 @@ STATIC_FILES = (
     "lowbit/poly/ple-cache-q8.bin",
     "native/build-info.json",
     "native/qwen4-sm89.patch",
+    "native/PolyStrata-LICENSE",
     "Qwen4.cmd",
     "local.py",
     "serve.py",

@@ -72,6 +72,8 @@
 >   - **`DEFAULT_EFFORT = None`** (passes through client `reasoning.effort` instead of forcing server-side `xhigh`).
 > - **2026-12-22 Production Inference Optimizations**: Unified `config.md` profile with **chunked resident prefill** (`STRATA_POLY_READ_MIB=512`, ~16K-token chunks, up to 10 resident packs in VRAM eliminating residual PCIe round-trips) and **per-pack deferred GR residual write**; RTX 4070 Laptop 8GB Linux results: 16K prefill **5.33s** (~3,070 tok/s), 64K **19.28s**, 256K needle TTFT **82.1s** with recall, short decode **157 tok/s**, and all 4-way concurrent Agent quality checks passed.
 > - **Note**: Hugging Face still hosts the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is updated to the 2026-12-22 snapshot (chunked resident prefill, deferred GR write, and Linux/CUDA production optimizations).
+>
+> **Build from source**  Run `deploy/linux/prepare-source.sh /tmp/PolyStrata` with a new destination, then `QWEN_CUDA_ARCH=89 QWEN_BUILD_JOBS=3 deploy/linux/build-engine.sh /tmp/PolyStrata` for SM89. Requires Git, Python 3, CUDA 12.x, CMake 3.24+, Ninja and GCC/G++ 13. The pinned patch includes `prefill_prof.hpp`. Profiling is off by default. See the [upstream MIT license](native/PolyStrata-LICENSE).
 
 ---
 

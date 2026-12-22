@@ -186,12 +186,26 @@ print(r2.output_text)
 
 ---
 
+<a id="linux-native-build"></a>
+
 ## 附录 A：Ubuntu / Linux 部署（CUDA SM89，已在 RTX 4070 Laptop 上实测）
 
 同一套 Responses API 网关可直接运行在 Linux 上，无需 Windows 专用组件：
 
-1. **构建引擎**（需要 CUDA 12.x、`cmake`、`ninja`、`gcc-13/g++-13`；nvcc 12.4 不接受 gcc ≥ 14）：
-   `deploy/linux/build-engine.sh <PolyStrata-main 源码目录>` → 生成 `lowbit/poly/qwen4-sm89`、`lowbit/poly/strata-vision` 与 `native/build-info-linux.json`（引擎 SHA-256 自动校验）。
+1. **从干净源码构建引擎**。在 Turbo 仓库根目录执行以下命令。需要 Git、Python 3、CUDA 12.x 开发工具包、CMake ≥ 3.24、Ninja 和 GCC/G++ 13。
+
+   ```bash
+   src="$(mktemp -d)/PolyStrata"
+   deploy/linux/prepare-source.sh "$src"
+   QWEN_CUDA_ARCH=89 QWEN_BUILD_JOBS=3 deploy/linux/build-engine.sh "$src"
+   ```
+
+   准备脚本只创建新目录，按 `native/build-info.json` 固定的提交下载上游，验证补丁 SHA-256、应用结果和完整源码树。旧版已打补丁的目录请保留，另选新目录重新生成。无需手动复制头文件或删除计时调用。
+
+   上例针对 SM89。其他 GPU 可省略 `QWEN_CUDA_ARCH` 自动检测。构建将写入当前仓库的 `lowbit/poly/qwen4-sm89`、`lowbit/poly/strata-vision` 和 `native/build-info-linux*.json`。仅验证编译时可传第二个参数指定隔离输出目录，并用 `QWEN_BUILD_DIR` 指定新的构建目录。
+
+   预填充分阶段计时默认关闭。诊断时给引擎进程设置 `STRATA_POLY_PREFILL_PROFILE=1`，从标准错误读取 `PREFILL_PROFILE`。计时会同步 CUDA 流，测完请关闭。与上游相关的许可说明见 [PolyStrata MIT License](native/PolyStrata-LICENSE)。
+
 2. **准备权重**：与 Windows 相同的 `lowbit/` 目录（`Heretic-v3-Q4_K_Pure`、`Qwen4-35B-A3B-ngram-Q8_0.gguf`、`mmproj-BF16.gguf`、`poly/ple-cache-q8.bin`、`poly/draft_vocab.bin`、`poly/profiles`、`df2/`）。权重文件 Windows / Linux 通用，不需要重新量化。
 3. **Python 依赖**：`python3 -m venv venv && venv/bin/pip install jsonschema olefile striprtf xlrd cryptography python-multipart defusedxml pypdfium2 av pillow tiktoken regex psutil numpy`。
 4. **安装服务**：`sudo deploy/linux/install-service.sh <repo> <venv/bin/python>` —— 注册 `qwen4-responses.service`（开机自启、崩溃自动拉起）与 `qwen4-tune.service`（CPU 性能调度器 + NVIDIA 持久模式），并把系统默认目标切到 `multi-user.target`（无桌面，独显 VRAM 占用从约 490 MiB 降到约 18 MiB）。恢复桌面：`sudo systemctl set-default graphical.target`。

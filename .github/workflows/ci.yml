@@ -20,3 +20,32 @@ jobs:
         run: python tools/lint_repo.py --workspace .
       - name: Unit tests
         run: python -B -m unittest discover -s tests -v
+
+  native-source:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    container:
+      image: nvidia/cuda:12.6.3-devel-ubuntu24.04@sha256:392c0df7b577ecae17a17f6ba7f2009c217bb4422f8431c053ae9af61a8c148a
+    steps:
+      - name: Install native build tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git python3 cmake ninja-build gcc-13 g++-13
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify patch against pinned upstream and check resulting source tree
+        run: deploy/linux/prepare-source.sh "$RUNNER_TEMP/polystrata"
+      - name: Compile and link CUDA SM89 engine and CPU vision encoder
+        env:
+          QWEN_CUDA_ARCH: "89"
+          QWEN_BUILD_JOBS: "3"
+        run: |
+          export QWEN_BUILD_DIR="$RUNNER_TEMP/build"
+          deploy/linux/build-engine.sh "$RUNNER_TEMP/polystrata" "$RUNNER_TEMP/output"
+          test -x "$RUNNER_TEMP/output/lowbit/poly/qwen4-sm89"
+          test -x "$RUNNER_TEMP/output/lowbit/poly/strata-vision"

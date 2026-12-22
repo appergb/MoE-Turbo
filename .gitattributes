@@ -1,0 +1,3 @@
+# Keep the published patch digest and shell scripts stable on Windows checkouts.
+native/*.patch text eol=lf
+deploy/linux/*.sh text eol=lf

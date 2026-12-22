@@ -6,6 +6,11 @@ set -euo pipefail
 SRC="${1:?PolyStrata source dir (the patched PolyStrata-main tree)}"
 REPO="${2:-$(cd "$(dirname "$0")/../.." && pwd)}"
 BUILD="${QWEN_BUILD_DIR:-$HOME/qwen4/build}"
+JOBS="${QWEN_BUILD_JOBS:-$(nproc)}"
+if [[ ! -s "$SRC/engine/src/poly/prefill_prof.hpp" ]]; then
+  echo "Missing prefill_prof.hpp. Run deploy/linux/prepare-source.sh with a new directory first." >&2
+  exit 1
+fi
 export CC=gcc-13 CXX=g++-13
 RAW_ARCH="${QWEN_CUDA_ARCH:-}"
 if [[ -z "$RAW_ARCH" ]] && command -v nvidia-smi >/dev/null 2>&1; then
@@ -23,11 +28,11 @@ cmake -G Ninja -S "$SRC/engine" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DSTRATA_
   -DSTRATA_BUILD_TESTS=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON \
   -DCMAKE_CUDA_ARCHITECTURES="${RAW_ARCH}-real" -DCMAKE_CUDA_HOST_COMPILER=g++-13 \
   -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13
-cmake --build "$BUILD" --target strata-poly --parallel "$(nproc)"
+cmake --build "$BUILD" --target strata-poly --parallel "$JOBS"
 cmake -G Ninja -S "$SRC/terminal/tools/vision" -B "$BUILD-vision" -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_PORTABLE=ON -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13
-ninja -C "$BUILD-vision" strata-vision
-mkdir -p "$REPO/lowbit/poly"
+cmake --build "$BUILD-vision" --target strata-vision --parallel "$JOBS"
+mkdir -p "$REPO/lowbit/poly" "$REPO/native"
 cp "$BUILD/strata-poly" "$REPO/lowbit/poly/$ENGINE_NAME"
 cp "$BUILD-vision/bin/strata-vision" "$REPO/lowbit/poly/strata-vision"
 SHA=$(sha256sum "$REPO/lowbit/poly/$ENGINE_NAME" | cut -d' ' -f1)

@@ -8,7 +8,8 @@
   "installed_path": "lowbit/poly/qwen4-sm89.exe",
   "installed_sha256": "55833aa8bdc42d6473508236f861690632274864a46e17d73ca21474e79f7278",
   "patch_path": "native/qwen4-sm89.patch",
-  "patch_sha256": "655881458013fe80ef719729960d7c1874d9850f536ba5c71b39c7ad4e67d019",
+  "patch_sha256": "d60418a98d4971b9e5e32234f4adcc7eab5cf212d73f61b0a658e2c5478e62ea",
+  "patched_tree": "195ae456327ecbb58f517ffc8d8da2f50767d7d3",
   "optimizations": [
     "Hybrid 8P+16E CPU Turbo (24-thread AVX2 + AVX-VNNI IQ8 1-row/x4 kernels, 2-block 3-line Q4_K prefetch, lookahead GU/down prefetch, 64B-padded left_of, vectorized AVX2+FMA SiLU, Linux P/E sysfs detection + CAS E-tail guard, 500us Linux spin default)",
     "Partial priority-sorted pinned cold-expert mirror (STRATA_POLY_MIRROR_MAX_GIB + MADV_NOHUGEPAGE default)",

@@ -31,3 +31,6 @@ __pycache__/
 .ruff_cache/
 .DS_Store
 Thumbs.db
+
+# Host-specific Linux build metadata
+/native/build-info-linux*.json

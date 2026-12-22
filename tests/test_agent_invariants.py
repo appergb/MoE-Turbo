@@ -99,6 +99,18 @@ class ConfigInvariants(unittest.TestCase):
         self.assertEqual(hashlib.sha256(patch_file.read_bytes()).hexdigest(), info["patch_sha256"])
 
 
+    def test_patch_ships_prefill_profiler_as_a_new_file(self):
+        patch = (ROOT / "native" / "qwen4-sm89.patch").read_text(encoding="utf-8")
+        path = "engine/src/poly/prefill_prof.hpp"
+        header = f"diff --git a/{path} b/{path}\n"
+        self.assertEqual(patch.count(header), 1)
+        entry = patch.split(header)[1].split("\ndiff --git ", 1)[0]
+        self.assertIn(f"--- /dev/null\n+++ b/{path}\n", entry)
+        for name in ("prefill_prof_record", "prefill_prof_flush"):
+            self.assertIn(f"+inline void {name}(", entry)
+        self.assertIn("STRATA_POLY_PREFILL_PROFILE", entry)
+
+
 class PlatformInvariants(unittest.TestCase):
     """Regression lock for headless Linux support (paths, VRAM reserve, systemd assets)."""
 
@@ -135,7 +147,7 @@ class PlatformInvariants(unittest.TestCase):
 
     def test_linux_deploy_assets_and_script_syntax(self):
         linux = ROOT / "deploy" / "linux"
-        for name in ("build-engine.sh", "install-service.sh", "qwen4-responses.service", "qwen4-tune.service", "tune-host.sh"):
+        for name in ("prepare-source.sh", "build-engine.sh", "install-service.sh", "qwen4-responses.service", "qwen4-tune.service", "tune-host.sh"):
             self.assertTrue((linux / name).is_file(), name)
         service = (linux / "qwen4-responses.service").read_text(encoding="utf-8")
         for token in ("[Unit]", "ExecStart=", "Restart=always", "WantedBy=multi-user.target"):

@@ -73,6 +73,8 @@
 > - **2026-12-22 生产推理优化**：统一 `config.md` 配置并落地**分块常驻预填充**（`STRATA_POLY_READ_MIB=512`，约 16K token 分块、最多 10 个 pack 常驻显存，消除预填充残差 PCIe 往返）与**逐包延迟 GR 残差写回**；RTX 4070 Laptop 8GB Linux 实测：16K prefill **5.33s**（约 3,070 tok/s）、64K **19.28s**、256K needle TTFT **82.1s** 命中、短请求 decode **157 tok/s**，4 路并发 Agent 质量检查全通过。
 > - **注**：Hugging Face 上的大包目前仍为 `v1.1.1-turbo` 基线（后续同步更新包，如需启用 `Q8_0` PLE 请搭配 `Qwen4-35B-A3B-ngram-Q8_0.gguf` 与新引擎 `qwen4-sm89.exe`）。`native/qwen4-sm89.patch` 已更新至 2026-12-22（含分块常驻预填充、逐包延迟 GR 写回与 Linux/CUDA 生产优化）。
 >
+> **从源码编译**　[Linux 构建步骤](DEPLOYMENT.md#linux-native-build)使用固定版本的 PolyStrata 和完整补丁，包含 `prefill_prof.hpp`。旧源码目录请保留，在新目录重新应用补丁。
+>
 > **历史版本 `v1.1.1-turbo`（2026-12-17）关键基准特性**：混合 DDR5 镜像（32 GB Windows 支持 1M `q8_0` KV）· 单遍 `window=6/8` QSA 评分核 + BF16 `idx_pool` · `STRATA_POLY_WIDE_MMA=1` · L1/L2 SHA-256 视觉缓存 + 方案 B 历史图自适应降采样（`5 × 1080p` 零 HTTP 400）。
 
 ---
