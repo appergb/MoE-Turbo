@@ -207,7 +207,7 @@ with client.responses.stream(
 | Anthropic Messages | `/v1/messages`、`/v1/messages/count_tokens` |
 | Gemini | `/v1beta/models/Qwen4-35B-A3B:generateContent`、`:streamGenerateContent?alt=sse` |
 
-带工具或结构化输出的前台请求默认先校验再发流。HTTP 200 只表示流已启动，Agent 需检查终止事件后再使用结果。详见[兼容范围、首包延迟与错误处理](DEPLOYMENT.md#协议与流式错误处理)。
+带工具的长回答支持增量发送，函数参数和结构化输出在校验通过后发送。HTTP 200 只表示流已启动，Agent 需检查终止事件后再使用结果。详见[兼容范围、首包延迟与错误处理](DEPLOYMENT.md#协议与流式错误处理)。
 
 ---
 

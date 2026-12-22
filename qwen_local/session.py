@@ -16,6 +16,7 @@ from functools import lru_cache
 from collections import OrderedDict
 from types import SimpleNamespace
 
+from qwen_local import polystrata as poly
 from qwen_local.chat import TextTokenizer, append_turn, chat_ids
 from qwen_local.config import load_config
 from qwen_local.dispatch import Cancelled, EngineError, NativeBatch, Turn
@@ -299,42 +300,21 @@ def _canonical_assistant_signature(msg):
     }
 
 
-def _parse_tool(block, schema):
-    """Decode one control-delimited call. Never guess missing arguments."""
-    if block.startswith("{"):
-        obj = json.loads(block)
-        name, args = obj["name"], obj["arguments"]
-        if isinstance(args, str):
-            args = json.loads(args)
-        if not isinstance(name, str) or not name.strip() or not isinstance(args, dict):
-            raise ValueError
-        return name, args
-
-    fn = re.fullmatch(r"<function=([^<>\r\n]+)>(.*)</function>", block, re.S)
-    if not fn or not (name := fn[1].strip()):
-        raise ValueError
-    body = fn[2].strip()
-    args = {}
-    pos = 0
-    while pos < len(body):
-        match = _PARAMETER.match(body, pos)
-        if not match or not (key := match[1].strip()) or key in args:
-            raise ValueError
-        value = match[2]
-        if "<parameter=" in value:
-            raise ValueError
-        spec = schema.get(name, {}).get(key)
-        if not isinstance(spec, dict) or spec.get("type") != "string":
-            try:
-                value = json.loads(value)
-            except ValueError:
-                pass
-        args[key] = value
-        pos = match.end()
-    return name, args
-
-
-_PARAMETER = re.compile(r"<parameter=([^<>\r\n]+)>(?:\r?\n)?(.*?)(?:\r?\n)?</parameter>\s*", re.S)
+def _decode_call(block, schemas):
+    """Use PolyStrata recovery only inside a complete Qwen control-token pair."""
+    parser = poly.OutputParser(thinking=False, tools=list(schemas.values()), compact_think=True,
+                               recover=True, declared_only=True, stream_tools=False)
+    events = parser.feed("<tool_call>" + block + "</tool_call>") + parser.finish("stop")
+    accepted = [e.call for e in events if e.kind == "tool_call"]
+    if len(accepted) != 1 or parser.unread or any(e.text.strip() for e in events if e.kind == "content"):
+        if parser.unread_names:
+            raise ModelOutputError("Function not offered", "unknown_tool")
+        raise ValueError("Unconfirmed tool call")
+    call = accepted[0]
+    if call.name not in schemas:
+        raise ModelOutputError("Function not offered", "unknown_tool")
+    return dict(id=call.id, type="function",
+                function=dict(name=call.name, arguments=json_text(call.arguments)))
 
 
 def parse_completion(tok, effort, raw, tools):
@@ -357,23 +337,21 @@ def parse_completion(tok, effort, raw, tools):
     text = tok.model.decode(ids[start:pos])
     if not stopped or pos == len(ids):
         return text, []
-    schema = {f["function"]["name"]: f["function"]["parameters"].get("properties") or {} for f in tools}
+    schemas = {t["function"]["name"]: t["function"] for t in tools}
     calls = []
     try:
         while pos < len(ids):
             end = ids.index(248059, pos + 1)
-            name, args = _parse_tool(tok.model.decode(ids[pos + 1:end]).strip(), schema)
-            calls.append(dict(
-                id="call_" + secrets.token_hex(12),
-                type="function",
-                function=dict(name=name, arguments=json_text(args)),
-            ))
+            calls.append(_decode_call(tok.model.decode(ids[pos + 1:end]), schemas))
             try:
                 pos = ids.index(248058, end + 1)
             except ValueError:
                 pos = len(ids)
-            if tok.model.decode(ids[end + 1:pos]).strip():
-                raise ValueError
+            tail = tok.model.decode(ids[end + 1:pos])
+            if tail.strip():
+                if 248059 in ids[end + 1:pos]:
+                    raise ValueError("Unexpected tool closing token")
+                text += tail
     except (KeyError, ValueError, TypeError, RecursionError) as exc:
         raise ModelOutputError("Malformed function call", "invalid_tool_call") from exc
     return text, calls
@@ -931,11 +909,8 @@ class LocalSession:
                         raise ModelOutputError("Empty response", "empty_model_output")
                     if tool_choice == "required" and not calls:
                         raise ModelOutputError("Missing required function call", "missing_tool_call")
-                    offered = {t["function"]["name"] for t in tools}
                     for call in calls:
                         fn = call["function"]
-                        if fn["name"] not in offered:
-                            raise ModelOutputError("Function not offered", "unknown_tool")
                         if fn["name"] in strict and not strict[fn["name"]].is_valid(
                             json.loads(fn["arguments"])
                         ):

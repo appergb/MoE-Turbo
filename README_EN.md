@@ -144,7 +144,7 @@ flowchart LR
 
 Use `/v1/responses` for stateful turns, `/v1/chat/completions` for Chat, `/v1/completions` for single text prompts, `/v1/messages` for Anthropic Messages, or `/v1beta/models/Qwen4-35B-A3B:generateContent` for Gemini. Check `/v1/capabilities` for available routes. Messages also accepts `x-api-key` and Gemini accepts `x-goog-api-key`.
 
-Foreground requests with tools or structured output validate before sending SSE by default. Allow for a longer first-byte timeout or set `X-Qwen-Stream-Mode: live` for incremental text. A validation failure before headers returns HTTP 502. Once streaming begins, check the terminal event and finish reason before using the result. Treat a missing terminal event as a failure.
+Tool-enabled requests stream long answers after a short initial buffer. Tool arguments and structured output are validated before delivery. Set `X-Qwen-Stream-Mode: live` for incremental text. A validation failure before headers returns HTTP 502. Once streaming begins, check the terminal event and finish reason before using the result. Treat a missing terminal event as a failure.
 
 ## 🗺️ Open-Source Roadmap
 

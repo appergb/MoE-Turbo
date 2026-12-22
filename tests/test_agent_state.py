@@ -1,5 +1,6 @@
 """Small regression checks for agent-facing tool state transitions."""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,7 +30,7 @@ class AgentStateRegressions(unittest.TestCase):
                        dict(prompt_tokens=1, completion_tokens=2, total_tokens=3,
                             prompt_tokens_details={"cached_tokens": 0}, completion_tokens_details={}), {})
         deltas = [e["delta"] for e in events if e["type"] == "response.function_call_arguments.delta"]
-        self.assertEqual(deltas, ['{"query":"first"}'])
+        self.assertEqual([json.loads(delta) for delta in deltas], [{"query": "first"}])
 
     def test_tool_output_id_must_match_saved_function_call(self):
         saved = {

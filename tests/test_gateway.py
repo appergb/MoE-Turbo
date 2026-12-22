@@ -213,6 +213,16 @@ class TestGateway(unittest.TestCase):
             self.assertEqual(r.status_code, 400)
             self.assertIn("error", r.json())
 
+    def test_upstream_conversion_preserves_gateway_media(self):
+        from qwen_local.compat import normalize
+        image = dict(type="image_url", image_url=dict(url="https://example.org/image.jpg", detail="low"))
+        body = dict(messages=[dict(role="user", content=[image])])
+        result = normalize("chat", "/v1/chat/completions", body)
+        self.assertEqual(result["input"][0]["content"], [image])
+        document = dict(type="document", source=dict(type="url", url="https://example.org/paper.pdf"))
+        result = normalize("anthropic", "/v1/messages", dict(messages=[dict(role="user", content=[document])]))
+        self.assertEqual(result["input"][0]["content"][0]["file_url"], document["source"]["url"])
+
     def test_tool_markup_variants_preserve_types_and_fail_closed(self):
         tok = TextTokenizer()
 
@@ -301,6 +311,64 @@ class TestNativePath(unittest.TestCase):
         r = self.post(good[:-20], tools=TOOLS, finish="length")
         self.assertEqual(events(r)[-1]["type"], "response.incomplete")
         self.assertNotIn("response.function_call_arguments", r.text)
+
+    def test_upstream_recovery_formats_and_trailing_answer(self):
+        for block in (
+            '<function=read_file>{"path":"001"}</function>',
+            '<function:read_file>\n<parameter=path>\n001\n</parameter>\n</function>',
+            '<function=read_file>\n<parameter=path>\n001\n</parameter>',
+            '<function=read_file><path>001</path></function>',
+        ):
+            with self.subTest(block=block):
+                r = self.post("ok</think><tool_call>" + block + "</tool_call>\nDone", tools=TOOLS)
+                self.assertEqual(r.status_code, 200, r.text)
+                output = events(r)[-1]["response"]["output"]
+                self.assertEqual(output[-2]["content"][0]["text"].strip(), "Done")
+                self.assertEqual(json.loads(output[-1]["arguments"]), {"path": "001"})
+        for block in ("<function=read_file>\n<parameter=path>\ncut short",
+                      "<function=unregistered>\n</function>", "not a call"):
+            r = self.post("ok</think><tool_call>" + block + "</tool_call>", tools=TOOLS)
+            self.assertEqual(r.status_code, 502)
+            self.assertEqual(r.headers["x-should-retry"], "false")
+            self.assertNotIn("cut short", r.text)
+
+    def test_custom_tool_round_trip(self):
+        tool = dict(type="custom", name="edit")
+        r = self.post("</think><tool_call>\n<function=edit>\n<parameter=input>\n001\n</parameter>\n</function>\n</tool_call>",
+                      tools=[tool], tool_choice=tool)
+        self.assertEqual(r.status_code, 200, r.text)
+        packets = events(r)
+        call = packets[-1]["response"]["output"][-1]
+        self.assertEqual(call["type"], "custom_tool_call")
+        self.assertEqual(call["input"], "001")
+        self.assertEqual([p["delta"] for p in packets if p["type"] == "response.custom_tool_call_input.delta"], ["001"])
+        type(self).generated = "</think>Done"
+        replay = [dict(role="user", content="test"), call,
+                  dict(type="custom_tool_call_output", call_id=call["call_id"], output="ok")]
+        result = self.client.post("/v1/responses", json=dict(input=replay, tools=[tool], store=False))
+        self.assertEqual(result.json()["output"][-1]["content"][0]["text"], "Done")
+
+    def test_chat_streams_text_before_tool_turn_ends(self):
+        from unittest.mock import patch
+        import serve
+
+        sent_at = []
+        original = serve.Handler.sse
+        def note(handler, data, event=None):
+            if data is not None:
+                sent_at.append(handler.job.generated)
+            return original(handler, data, event)
+
+        answer = " ".join(f"line {i}" for i in range(40))
+        type(self).generated = "</think>" + answer
+        type(self).finish = "stop"
+        body = dict(messages=[dict(role="user", content="test")], tools=TOOLS, stream=True)
+        with patch.object(serve.Handler, "sse", note):
+            r = self.client.post("/v1/chat/completions", json=body)
+        self.assertTrue(r.text.endswith("data: [DONE]\n\n"))
+        self.assertLess(sent_at[0], sent_at[-1])
+        self.assertEqual("".join(e["choices"][0]["delta"].get("content","") for e in events(r)),
+                         answer)
 
     def test_structured_output_and_unclosed_reasoning(self):
         fmt = dict(format=dict(type="json_object"))

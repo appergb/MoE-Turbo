@@ -113,11 +113,17 @@ python3 deploy/Verify-Production.py \
 
 OpenAI 可用 `/openai/v1` 前缀，Anthropic 可用 `/anthropic/v1`。兼容端点每轮带完整历史，不创建可查询的 Responses 资源。仅支持单候选生成，不支持托管工具和自定义停止串。
 
-普通文本请求从首个输出事件开始发送 SSE。带函数工具或 JSON 格式约束的前台请求默认等到生成结束、校验完成后再发送 SSE，首包等待可能变长。客户端和反代的首包超时应覆盖排队与生成时间。通过 `X-Qwen-Stream-Mode` 选择 `auto`（默认）、`live`（实时输出，工具参数仍须先通过校验）或 `validated`（前台请求统一等校验）。后台任务按原有方式先入队。
+普通文本请求从首个输出事件开始发送 SSE。带工具的前台请求默认只缓冲开头的少量事件，长回答会实时发送。工具参数始终要等完整校验后才能交给客户端。JSON 约束请求默认等校验完成后再发送。客户端和反代的首包超时应覆盖排队与生成时间。通过 `X-Qwen-Stream-Mode` 选择 `auto`（默认）、`live`（实时输出，工具参数仍须先通过校验）或 `validated`（前台请求统一等校验）。后台任务按原有方式先入队。
 
 - 首包前的模型校验失败返回 HTTP 502。查看 `error.code`，例如 `invalid_tool_call`、`incomplete_reasoning`、`tool_schema_mismatch`。过载或引擎不可用时按 429 / 503 的 `Retry-After` 退避。
 - 首包发出后 HTTP 状态固定。Responses 仅以 `response.completed` 作为成功，`response.failed` 的 `response.error.detail_code` 提供细分原因，`response.incomplete` 表示未完成。Chat 需检查错误、finish_reason 和 `[DONE]`，Messages 需检查错误、stop_reason 和 `message_stop`，Gemini 需检查错误与 finishReason。断流缺少终止事件时不要执行工具或盲目重放有副作用的操作。
 - 通过响应头 `X-Request-Id` 关联服务日志中的协议、错误码和流启动状态。监控面板的窗口、悬浮提示和会话均速使用引擎实际处理时长，并发区间合并计时。窗口跨度和开机时长仍表示自然时间。
+
+### 接口源码与引擎边界
+
+Chat 和 Messages 的消息转换、流事件、非流式收集，以及 Responses 的工具声明和调用事件，复用 PolyStrata 的服务端实现。模型输出使用上游 OutputParser 恢复可识别的工具格式，调用必须有完整的控制标记并匹配声明。Responses 的会话、后台任务、租户隔离、Gemini 适配和监控由本项目维护。自定义工具使用字符串 input，grammar 作为模型提示，不保证语法约束解码。
+
+`qwen_local/polystrata.py` 随仓库分发，离线运行无需另装 PolyStrata。更新时先按附录 A 准备源码，再使用 `python3 tools/sync_polystrata.py "$src"` 从固定提交提取。加 `--check` 可验证一致性。请保留 [上游 MIT 许可](native/PolyStrata-LICENSE)。
 
 ### 1. OpenAI Python SDK 标准调用（流式思考 + 结构化输出 / 工具调用）
 

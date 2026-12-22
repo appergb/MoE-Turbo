@@ -2,7 +2,9 @@
 
 import json
 import re
+import threading
 
+from qwen_local import polystrata as poly
 from qwen_local.api_protocol import uid
 from qwen_local.session import MODEL, json_text
 
@@ -39,85 +41,71 @@ def protocol(route):
     return "responses"
 
 
-def _parts(value):
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list):
-        raise ValueError("Expected text or a list of content blocks")
-    out = []
-    for block in value:
-        kind = block.get("type")
-        if kind == "text":
-            out.append(dict(type="input_text", text=block["text"]))
-        elif kind in ("image", "document"):
-            src = block["source"]
-            if src["type"] == "url":
-                url = src["url"]
-            elif src["type"] == "base64":
-                url = f"data:{src['media_type']};base64,{src['data']}"
-            else:
-                raise ValueError("Unsupported media source")
-            out.append(
-                dict(type="input_image", image_url=url)
-                if kind == "image"
-                else dict(type="input_file", file_url=url, filename="document.pdf")
-            )
-        else:
-            raise ValueError("Unsupported content block")
-    return out
-
-
 def _call(ident, name, arguments):
     return dict(type="function_call", call_id=ident, name=name, arguments=arguments)
 
 
-def _messages(messages, anthropic):
-    if not isinstance(messages, list) or not messages:
+def _messages(body, anthropic):
+    """Delegate chat dialects to the pinned server, then attach local media and call IDs."""
+    if not isinstance(body.get("messages"), list) or not body["messages"]:
         raise ValueError("Expected non-empty messages")
-    items = []
-    for m in messages:
-        role, value = m["role"], m.get("content")
-        if not anthropic:
-            if role == "tool":
-                items.append(dict(type="function_call_output", call_id=m["tool_call_id"], output=value))
-                continue
-            if role == "assistant" and m.get("reasoning_content"):
-                items.append(
-                    dict(type="reasoning", content=[dict(type="reasoning_text", text=m["reasoning_content"])])
-                )
-            if value is not None or not m.get("tool_calls"):
-                items.append(dict(role=role, content=value))
-            for call in m.get("tool_calls") or []:
-                if role != "assistant" or call.get("type", "function") != "function":
-                    raise ValueError("Expected assistant function calls")
-                fn = call["function"]
-                items.append(_call(call["id"], fn["name"], fn["arguments"]))
-            continue
-        if role not in ("assistant", "user"):
-            raise ValueError("Expected user or assistant messages")
-        if isinstance(value, str):
-            items.append(dict(role=role, content=value))
-            continue
-        parts = []
-        for block in value:
-            kind = block["type"]
-            if role == "assistant" and kind == "tool_use":
-                if parts:
-                    items.append(dict(role=role, content=_parts(parts)))
-                    parts = []
-                items.append(_call(block["id"], block["name"], block["input"]))
-            elif role == "user" and kind == "tool_result":
-                output = _parts(block.get("content", ""))
+    convert = poly.anthropic_to_messages if anthropic else poly.openai_to_messages
+    # Let the gateway resolve documents and images with its existing media policy.
+    # The upstream converter moves image references along with reordered tool results.
+    media = {}
+    def preserve(parts):
+        if not isinstance(parts, list):
+            return parts
+        converted = []
+        for block in parts:
+            kind = block.get("type") if isinstance(block, dict) else None
+            if kind in ("document", "file", "input_file", "image_url", "input_image"):
+                if kind == "document":
+                    src = block["source"]
+                    if src["type"] == "base64":
+                        url = f"data:{src['media_type']};base64,{src['data']}"
+                    elif src["type"] == "url":
+                        url = src["url"]
+                    else:
+                        raise ValueError("Unsupported document source")
+                    block = dict(type="input_file", file_url=url, filename="document.pdf")
+                ref = uid("media")
+                media[ref] = block
+                block = dict(type="input_image", image_url=ref)
+            elif kind == "tool_result":
+                value = preserve(block.get("content", ""))
                 if block.get("is_error"):
-                    output = ["Tool error: ", *([output] if isinstance(output, str) else output)]
-                items.append(dict(type="function_call_output", call_id=block["tool_use_id"], output=output))
-            elif role == "assistant" and kind in ("thinking", "redacted_thinking"):
-                continue
-            else:
-                parts.append(block)
-        if parts:
-            items.append(dict(role=role, content=_parts(parts)))
-    return items
+                    value = [dict(type="text", text="Tool error: "), *value] if isinstance(value, list) else "Tool error: " + value
+                block = dict(block, content=value)
+            converted.append(block)
+        return converted
+
+    prepared = [dict(m, content=preserve(m.get("content"))) for m in body["messages"]]
+    messages, tools, options = convert(dict(body, messages=prepared))
+    items = []
+    for message in messages:
+        role, value = message["role"], message.get("content")
+        if isinstance(value, list):
+            value = [media.get(p["source"], dict(type="input_image", image_url=p["source"]))
+                     if p["type"] == "image" else p for p in value]
+        if role == "tool":
+            items.append(dict(type="function_call_output", call_id=message["tool_call_id"], output=value))
+            continue
+        if role == "assistant" and message.get("reasoning_content"):
+            items.append(dict(type="reasoning", content=[dict(type="reasoning_text", text=message["reasoning_content"])]))
+        if value or not message.get("tool_calls"):
+            items.append(dict(role=role, content=value))
+        for call in message.get("tool_calls") or []:
+            if role != "assistant":
+                raise ValueError("Expected assistant function calls")
+            fn = call["function"]
+            items.append(_call(call["id"], fn["name"], fn["arguments"]))
+    if anthropic:
+        strict = {t["name"] for t in body.get("tools") or [] if t.get("strict")}
+        for t in tools or []:
+            if t["name"] in strict:
+                t["strict"] = True
+    return items, tools, options
 
 
 def _gemini_schema(schema):
@@ -236,7 +224,8 @@ def normalize(kind, route, body):
         if not isinstance(items, str):
             raise ValueError("Expected one text prompt")
     else:
-        items = _messages(body.get("messages"), anthropic)
+        items, tools, options = _messages(body, anthropic)
+        body = dict(body, tools=tools, **options)
     result = {
         k: body[k]
         for k in (
@@ -265,18 +254,6 @@ def normalize(kind, route, body):
     if body.get("response_format"):
         result["text"] = {"format": body["response_format"]}
     if anthropic:
-        if body.get("system"):
-            result["instructions"] = [dict(role="system", content=_parts(body["system"]))]
-        result["tools"] = [
-            dict(
-                type="function",
-                name=t["name"],
-                description=t.get("description"),
-                parameters=t["input_schema"],
-                strict=t.get("strict", False),
-            )
-            for t in body.get("tools") or []
-        ]
         choice = body.get("tool_choice") or {"type": "auto"}
         result["tool_choice"] = (
             dict(type="function", name=choice["name"])
@@ -329,161 +306,110 @@ def _content(response):
     return "".join(text), calls
 
 
-class Chat:
-    def __init__(self, send, body, *, legacy=False):
+class PolyStream:
+    """Adapt the worker's push callbacks to PolyStrata's pull-based event generators."""
+
+    engine = None
+
+    def __init__(self, send, body, kind):
         self.send = send
-        self.legacy = legacy
+        self.kind = kind
         self.include_usage = (body.get("stream_options") or {}).get("include_usage", False)
-        self.ident = uid("cmpl" if legacy else "chatcmpl")
-        self.index = 0
+        self.pending = None
+        self.job = None
+        self.prompt = 0
+        self.stream = None
 
-    def packet(self, response, choices, usage=None, *, stream=False):
-        kind = (
-            "text_completion" if self.legacy else ("chat.completion.chunk" if stream else "chat.completion")
-        )
-        out = dict(
-            id=self.ident,
-            object=kind,
-            created=response["created_at"],
-            model=response["model"],
-            choices=choices,
-        )
-        if usage or (stream and self.include_usage):
-            out["usage"] = usage
-        return out
+    def model_for(self, req):
+        return MODEL
 
-    @staticmethod
-    def call(item):
-        return dict(
-            id=item["call_id"], type="function", function=dict(name=item["name"], arguments=item["arguments"])
-        )
+    def run(self, *args, **kwargs):
+        # A ping yields control back to the calling worker without a helper thread.
+        while True:
+            if self.pending is None:
+                yield "ping", None
+                continue
+            item, self.pending = self.pending, None
+            yield item
+            if item[0] == "done":
+                return
 
-    def chunk(self, delta, finish=None):
-        choice = dict(index=0, finish_reason=finish, logprobs=None)
-        if self.legacy:
-            choice["text"] = delta.get("content", "")
-        else:
-            choice["delta"] = delta
-        self.send(self.packet(self.base, [choice], stream=True))
+    def _generator(self, prompt):
+        generate = poly.anthropic_events if self.kind == "anthropic" else poly.openai_chunks
+        return generate(self, {}, range(prompt), False, None, None, threading.Event())
 
-    def event(self, data, event):
-        if event == "response.created":
-            self.base = data["response"]
-            if not self.legacy:
-                self.chunk(dict(role="assistant", content=""))
-        elif event == "response.output_text.delta":
-            self.chunk(dict(content=data["delta"]))
-        elif event == "response.reasoning_text.delta" and not self.legacy:
-            self.chunk(dict(reasoning_content=data["delta"]))
-        elif event == "response.output_item.done" and data["item"]["type"] == "function_call":
-            self.chunk(dict(tool_calls=[dict(self.call(data["item"]), index=self.index)]))
-            self.index += 1
-        elif event in ("response.completed", "response.incomplete"):
-            result = self.render(data["response"])
-            self.chunk({}, result["choices"][0]["finish_reason"])
-            if self.include_usage:
-                self.send(self.packet(self.base, [], result["usage"], stream=True))
+    def _push(self, item):
+        self.pending = item
+        if self.stream is None:
+            self.stream = self._generator(self.prompt or getattr(self.job, "prompt", 0))
+        for packet in self.stream:
+            if packet is None:
+                break
+            if self.kind == "anthropic":
+                name, data = packet
+                self.send(data, name)
+            else:
+                usage = packet.pop("usage", None)
+                if self.kind == "completion":
+                    packet["object"] = "text_completion"
+                    for choice in packet["choices"]:
+                        choice["text"] = choice.pop("delta").get("content", "")
+                        choice["logprobs"] = None
+                self.send(packet)
+                if usage and self.include_usage:
+                    self.send(dict(packet, choices=[], usage=usage))
+        if item[0] == "done" and self.kind != "anthropic":
             self.send("[DONE]")
 
-    def render(self, response):
-        text, calls = _content(response)
-        metrics = response["usage"]
-        usage = dict(
-            prompt_tokens=metrics["input_tokens"],
-            completion_tokens=metrics["output_tokens"],
-            total_tokens=metrics["total_tokens"],
-            prompt_tokens_details=metrics["input_tokens_details"],
-            completion_tokens_details=metrics["output_tokens_details"],
-        )
-        reason = "length" if response["status"] == "incomplete" else ("tool_calls" if calls else "stop")
-        choice = dict(index=0, finish_reason=reason, logprobs=None)
-        if self.legacy:
-            choice["text"] = text
-        else:
-            message = dict(role="assistant", content=text or None)
-            if calls:
-                message["tool_calls"] = [self.call(c) for c in calls]
-            for item in response["output"]:
-                if item["type"] == "reasoning":
-                    message["reasoning_content"] = "".join(p["text"] for p in item["content"])
-            choice["message"] = message
-        return self.packet(response, [choice], usage)
+    @staticmethod
+    def _call(item):
+        return poly.Event("tool_call", call=poly.ToolCall(item["name"], json.loads(item["arguments"]), item["call_id"]))
 
-
-class Messages:
-    def __init__(self, send, body):
-        self.send = send
-        self.ident = uid("msg")
-        self.index = 0
-        self.open = False
-
-    def emit(self, event, **fields):
-        self.send(dict(type=event, **fields), event)
-
-    def close(self):
-        if self.open:
-            self.emit("content_block_stop", index=self.index)
-            self.index += 1
-            self.open = False
+    @staticmethod
+    def _done(response):
+        usage = response["usage"]
+        return "done", dict(finish="stop" if response["status"] == "completed" else "length",
+                            prompt_tokens=usage["input_tokens"], completion_tokens=usage["output_tokens"],
+                            reused=usage["input_tokens_details"]["cached_tokens"])
 
     def event(self, data, event):
-        if event == "response.created":
-            self.emit("message_start", message=self.message([], None, 0, 0))
-        elif event == "response.output_text.delta":
-            if not self.open:
-                self.emit("content_block_start", index=self.index, content_block=dict(type="text", text=""))
-                self.open = True
-            self.emit(
-                "content_block_delta", index=self.index, delta=dict(type="text_delta", text=data["delta"])
-            )
+        if event == "response.output_text.delta":
+            self._push(("event", poly.Event("content", data["delta"])))
+        elif event == "response.reasoning_text.delta" and self.kind == "chat":
+            self._push(("event", poly.Event("reasoning", data["delta"])))
         elif event == "response.output_item.done" and data["item"]["type"] == "function_call":
-            self.close()
-            item = data["item"]
-            self.emit(
-                "content_block_start",
-                index=self.index,
-                content_block=dict(type="tool_use", id=item["call_id"], name=item["name"], input={}),
-            )
-            self.open = True
-            self.emit(
-                "content_block_delta",
-                index=self.index,
-                delta=dict(type="input_json_delta", partial_json=item["arguments"]),
-            )
-            self.close()
+            self._push(("event", self._call(data["item"])))
         elif event in ("response.completed", "response.incomplete"):
-            self.close()
-            msg = self.render(data["response"])
-            self.emit(
-                "message_delta",
-                delta=dict(stop_reason=msg["stop_reason"], stop_sequence=None),
-                usage=msg["usage"],
-            )
-            self.emit("message_stop")
-
-    def message(self, blocks, reason, inputs, outputs):
-        return dict(
-            id=self.ident,
-            type="message",
-            role="assistant",
-            model=MODEL,
-            content=blocks,
-            stop_reason=reason,
-            stop_sequence=None,
-            usage=dict(input_tokens=inputs, output_tokens=outputs),
-        )
+            self.prompt = data["response"]["usage"]["input_tokens"]
+            self._push(self._done(data["response"]))
 
     def render(self, response):
-        text, calls = _content(response)
-        blocks = [dict(type="text", text=text)] if text else []
-        blocks.extend(
-            dict(type="tool_use", id=c["call_id"], name=c["name"], input=json.loads(c["arguments"]))
-            for c in calls
-        )
-        reason = "max_tokens" if response["status"] == "incomplete" else ("tool_use" if calls else "end_turn")
-        return self.message(
-            blocks, reason, response["usage"]["input_tokens"], response["usage"]["output_tokens"]
-        )
+        packets = []
+        self.prompt = response["usage"]["input_tokens"]
+        self.stream = self._generator(self.prompt)
+        for item in response["output"]:
+            if item["type"] == "function_call":
+                ev = self._call(item)
+            elif item["type"] == "message":
+                ev = poly.Event("content", "".join(p["text"] for p in item["content"]))
+            elif item["type"] == "reasoning" and self.kind == "chat":
+                ev = poly.Event("reasoning", "".join(p["text"] for p in item["content"]))
+            else:
+                continue
+            self.pending = ("event", ev)
+            packets.extend(iter(lambda: next(self.stream, None), None))
+        self.pending = self._done(response)
+        packets.extend(self.stream)
+        if self.kind == "anthropic":
+            return poly.anthropic_collect(packets)
+        reply = poly.openai_collect(packets)
+        reply["usage"]["completion_tokens_details"] = response["usage"]["output_tokens_details"]
+        if self.kind == "completion":
+            reply["object"] = "text_completion"
+            for choice in reply["choices"]:
+                choice["text"] = choice.pop("message")["content"]
+                choice["logprobs"] = None
+        return reply
 
 
 class Gemini:
@@ -521,6 +447,4 @@ class Gemini:
 
 
 def adapter(kind, send, body):
-    if kind == "completion":
-        return Chat(send, body, legacy=True)
-    return {"chat": Chat, "anthropic": Messages, "gemini": Gemini}[kind](send, body)
+    return Gemini(send, body) if kind == "gemini" else PolyStream(send, body, kind)

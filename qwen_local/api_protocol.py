@@ -4,6 +4,7 @@ import json
 import secrets
 import time
 
+from qwen_local import polystrata as poly
 from qwen_local.conversations import _validate_metadata
 from qwen_local.session import DEFAULT_EFFORT, MODEL, ModelOutputError, as_text
 
@@ -67,6 +68,13 @@ def normalize_public_tools(tools) -> list[dict]:
         if kind == "video_read":
             public_tools.append(dict(t))
             continue
+        if kind == "custom":
+            name = t.get("name")
+            if not isinstance(name, str) or not name.strip() or name in seen_names:
+                raise ValueError("Expected a unique custom tool name")
+            seen_names.add(name)
+            public_tools.append(dict(t))
+            continue
         if kind != "function":
             raise ValueError(
                 f"Hosted tool '{kind}' is not available on this self-hosted Qwen4 endpoint. "
@@ -101,7 +109,7 @@ def normalize_public_tool_choice(tool_choice, public_tools: list[dict]):
     """Support 'none', 'auto', 'required', {'type':'function','name':...}, and {'type':'allowed_tools',...}."""
     if tool_choice is None:
         return "auto", public_tools, "auto"
-    fn_names = {t["name"] for t in public_tools if t.get("type") == "function"}
+    fn_names = {t["name"] for t in public_tools if t.get("type") in ("function", "custom")}
     if isinstance(tool_choice, str):
         if tool_choice not in ("none", "auto", "required"):
             raise ValueError("Invalid tool_choice string; expected 'none', 'auto', or 'required'")
@@ -111,14 +119,16 @@ def normalize_public_tool_choice(tool_choice, public_tools: list[dict]):
     if not isinstance(tool_choice, dict):
         raise ValueError("Invalid tool_choice")
     kind = tool_choice.get("type")
-    if kind == "function":
+    if kind in ("function", "custom"):
         name = (tool_choice.get("function") or {}).get("name") if isinstance(tool_choice.get("function"), dict) else tool_choice.get("name")
         if not isinstance(name, str) or not name:
             raise ValueError("Function tool_choice requires 'name'")
         if name not in fn_names:
             raise ValueError(f"tool_choice function '{name}' is not in tools")
-        filtered = [t for t in public_tools if t.get("type") != "function" or t["name"] == name]
-        return dict(type="function", name=name), filtered, "required"
+        filtered = [t for t in public_tools if t.get("type") == kind and t["name"] == name]
+        if not filtered:
+            raise ValueError("tool_choice does not match the declared tool type")
+        return dict(type=kind, name=name), filtered, "required"
     if kind == "allowed_tools":
         mode = tool_choice.get("mode", "auto")
         if mode not in ("auto", "required"):
@@ -135,7 +145,7 @@ def normalize_public_tool_choice(tool_choice, public_tools: list[dict]):
                 raise ValueError(f"allowed_tools references undeclared function '{entry['name']}'")
             allowed_names.add(entry["name"])
             canonical_refs.append(dict(type="function", name=entry["name"]))
-        filtered = [t for t in public_tools if t.get("type") != "function" or t["name"] in allowed_names]
+        filtered = [t for t in public_tools if t.get("type") == "function" and t["name"] in allowed_names]
         return dict(type="allowed_tools", mode=mode, tools=canonical_refs), filtered, mode
     raise ValueError(f"Unsupported tool_choice type: {kind}")
 
@@ -407,10 +417,14 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
                 m = dict(role=role, content=as_text(item.get("content")))
             reasoning = ""
             messages.append(m)
-        elif kind == "function_call":
+        elif kind in ("function_call", "custom_tool_call"):
             call_id = item.get("call_id") or item.get("id")
             name = item.get("name")
             arguments = item.get("arguments", "{}")
+            if kind == "custom_tool_call":
+                if not isinstance(item.get("input"), str):
+                    raise ValueError("custom_tool_call requires string input")
+                arguments = {"input": item["input"]}
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
                 raise ValueError("function_call input item requires 'call_id' and 'name'")
             if call_id in prior_call_ids or call_id in current_call_ids:
@@ -435,7 +449,7 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
                     )
                 )
                 reasoning = ""
-        elif kind == "function_call_output":
+        elif kind in ("function_call_output", "custom_tool_call_output"):
             cid = item.get("call_id")
             if not isinstance(cid, str) or not cid:
                 raise ValueError("function_call_output requires 'call_id'")
@@ -516,7 +530,13 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
         )
         if k in body and body[k] is not None
     }
-    fn_tools = [t for t in filtered_tools if t.get("type") == "function"]
+    fn_tools = []
+    for tool in filtered_tools:
+        if tool["type"] == "function":
+            fn_tools.append(tool)
+        elif tool["type"] == "custom":
+            declared, _, _ = poly.request_tools({"tools": [tool]})
+            fn_tools.append(dict(declared[0], type="function", strict=True))
     if fn_tools or effective_tool_choice != "auto":
         req["tools"] = fn_tools
         req["tool_choice"] = effective_tool_choice
@@ -531,7 +551,8 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
 
 class Responses:
     def __init__(self, body: dict, send, *, scope: tuple = ("local", ""), conv_id: str | None = None):
-        public_tools = [t for t in normalize_public_tools(body.get("tools")) if t.get("type") == "function"]
+        public_tools = [t for t in normalize_public_tools(body.get("tools")) if t["type"] != "video_read"]
+        self.tool_names = poly.request_tools({"tools": public_tools}, keep_none=True)[1]
         pub_tool_choice, _, _ = normalize_public_tool_choice(body.get("tool_choice"), public_tools)
         pub_text, _ = normalize_text_config(body.get("text"))
         reasoning_in = body.get("reasoning") if isinstance(body.get("reasoning"), dict) else {}
@@ -776,31 +797,6 @@ class Responses:
         self.commit(dict(self.message, content=[part], status=status))
         self.message = None
 
-    def open_call(self, item, index):
-        self.end_reasoning()
-        self.close_text()
-        if not index:
-            self.call_offset = len(self.output)
-        self.event("response.output_item.added", output_index=self.call_offset + index, item=item)
-
-    def call_delta(self, item, index, chunk):
-        self.event(
-            "response.function_call_arguments.delta",
-            item_id=item["id"],
-            output_index=self.call_offset + index,
-            delta=chunk,
-        )
-
-    def close_call(self, item, index):
-        self.event(
-            "response.function_call_arguments.done",
-            item_id=item["id"],
-            output_index=self.call_offset + index,
-            name=item["name"],
-            arguments=item["arguments"],
-        )
-        self.commit(item)
-
     def finish(self, reply, finish, usage, stats):
         status = "completed" if finish in ("stop", "tool_calls") else "incomplete"
         reply.pop("_thinking_ids", None)
@@ -809,10 +805,11 @@ class Responses:
         if self.reason is not None:
             self.end_reasoning(status)
         text = reply.get("content") or ""
-        if text and not self.body_parts:
-            self.text(text)
-        if self.body_parts and "".join(self.body_parts) != text:
+        sent = "".join(self.body_parts)
+        if not text.startswith(sent):
             raise ModelOutputError("Answer did not match streamed text")
+        if len(text) > len(sent):
+            self.text(text[len(sent):])
         self.close_text(status)
         calls = reply.get("tool_calls", [])
         if self.max_tool_calls is not None:
@@ -821,13 +818,15 @@ class Responses:
         if calls and status == "completed":
             if self.on_tool_start:
                 self.on_tool_start()
-            for idx, call in enumerate(calls):
+            assembler = poly.Assembler({}, MODEL, usage["prompt_tokens"], self.tool_names, encrypted=False)
+            assembler.response["output"] = self.output
+            for call in calls:
                 fn = call["function"]
-                item = dict(id=uid("fc"), call_id=call["id"], name=fn["name"],
-                            arguments="", type="function_call", status="in_progress")
-                self.open_call(item, idx)
-                self.call_delta(item, idx, fn["arguments"])
-                self.close_call(dict(item, arguments=fn["arguments"], status="completed"), idx)
+                ev = poly.Event("tool_call", call=poly.ToolCall(fn["name"], json.loads(fn["arguments"]), call["id"]))
+                for packet in assembler.feed(ev):
+                    kind = packet.pop("type")
+                    packet.pop("sequence_number")
+                    self.event(kind, **packet)
         output = self.output
         cached = usage["prompt_tokens_details"]["cached_tokens"]
         metrics = dict(

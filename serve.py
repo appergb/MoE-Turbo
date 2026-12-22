@@ -525,6 +525,9 @@ class Handler(BaseHTTPRequestHandler):
         self._write_cors_headers()
         if code == 401:
             self.send_header("WWW-Authenticate", "Bearer")
+        if code == 502:
+            # Do not let SDK retries multiply a malformed generation into a long retry storm.
+            self.send_header("x-should-retry", "false")
         if code in (429, 503):
             self.send_header("Retry-After", "1")
         self.send_header("Content-Length", str(len(buf)))
@@ -1295,8 +1298,25 @@ class Handler(BaseHTTPRequestHandler):
         mode = self.headers.get("X-Qwen-Stream-Mode", "auto")
         if mode not in ("live", "validated", "auto"):
             raise ValueError("Invalid X-Qwen-Stream-Mode")
-        constrained = req.get("tools") or req["response_format"]["type"] != "text"
-        defer = not self.background and (mode == "validated" or (mode == "auto" and bool(constrained)))
+        structured = req["response_format"]["type"] != "text"
+        defer = not self.background and (mode == "validated" or (mode == "auto" and structured))
+        # For tool-enabled requests, hold the first few deltas only. Short invalid turns can
+        # still fail before HTTP headers, while a long answer streams during generation.
+        pending = []
+        send = channel.send
+        hold = stream and mode == "auto" and req.get("tools") and not defer and not self.background
+
+        def flush():
+            channel.send = send
+            for packet, kind in pending:
+                send(packet, kind)
+            pending.clear()
+
+        def buffered(packet, kind):
+            pending.append((packet, kind))
+            if len(pending) >= 24:
+                flush()
+                stack.enter_context(self.keepalive())
 
         def send_text(text):
             self.job.check()
@@ -1313,6 +1333,8 @@ class Handler(BaseHTTPRequestHandler):
                 if self.record:
                     self.record.result = channel.base
                 if stream:
+                    if isinstance(self.adapter, compat.PolyStream):
+                        self.adapter.job = self.job
                     self.job.sink = None if defer else channel
                     channel.on_tool_start = lambda: setattr(
                         self.job, "first_tool", time.monotonic() - self.arrived
@@ -1322,6 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     if self.background:
                         channel.start()
+                    elif hold:
+                        channel.send = buffered
                     elif not defer:
                         channel.on_start = lambda: stack.enter_context(self.keepalive())
                 return self.job
@@ -1354,6 +1378,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.record:
             self.record.messages = self.record.messages + [clean_reply]
         channel.on_start = None
+        if isinstance(self.adapter, compat.PolyStream):
+            self.adapter.prompt = usage["prompt_tokens"]
+        if hold:
+            flush()
         if stream:
             channel.start()
         result = channel.finish(reply, finish, usage, stats)

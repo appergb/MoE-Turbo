@@ -1,6 +1,7 @@
 """Incremental conversion of Qwen4 control-delimited turns to public API channels."""
 
 import codecs
+import re
 from collections import deque
 
 from qwen_local.lowbit_engine import Decode
@@ -45,6 +46,10 @@ class LoopGuard:
             return False
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         if len(lines) >= 2 and sum(ln.startswith("|") and ln.endswith("|") for ln in lines) * 2 >= len(lines):
+            return True
+        # Numeric lists can use very few distinct tokenizer IDs while advancing normally.
+        numbers = re.findall(r"(?<!\w)[0-9]{1,12}(?!\w)", text)
+        if len(numbers) >= 8 and all(int(b) == int(a) + 1 for a, b in zip(numbers[1:-2], numbers[2:-1])):
             return True
         non_ws = [ch for ch in text if not ch.isspace()]
         if not non_ws:

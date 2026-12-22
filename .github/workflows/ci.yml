@@ -40,6 +40,8 @@ jobs:
           persist-credentials: false
       - name: Verify patch against pinned upstream and check resulting source tree
         run: deploy/linux/prepare-source.sh "$RUNNER_TEMP/polystrata"
+      - name: Verify vendored server code against the same upstream revision
+        run: python3 -B tools/sync_polystrata.py --check "$RUNNER_TEMP/polystrata"
       - name: Compile and link CUDA SM89 engine and CPU vision encoder
         env:
           QWEN_CUDA_ARCH: "89"
