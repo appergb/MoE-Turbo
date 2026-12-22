@@ -307,11 +307,21 @@ def _decode_calls(block, schemas):
     call (parallel calls written in one wrapper) and recovered calls may carry text
     written next to them. Truly unparseable blocks still fail closed.
     """
-    parser = poly.OutputParser(thinking=False, tools=list(schemas.values()), compact_think=True,
-                               recover=True, declared_only=True, stream_tools=False)
-    try:
-        events = parser.feed("<tool_call>" + block + "</tool_call>") + parser.finish("stop")
+    def parse(text, wrapped):
+        parser = poly.OutputParser(thinking=False, tools=list(schemas.values()), compact_think=True,
+                                   recover=True, declared_only=True, stream_tools=False)
+        feed = "<tool_call>" + text + "</tool_call>" if wrapped else text
+        return parser, parser.feed(feed) + parser.finish("stop")
+
+    # The control tokens already delimited the block; parse its text directly first so
+    # recovered calls can carry commentary before/after them or several calls at once.
+    parser, events = parse(block, False)
+    accepted = [e.call for e in events if e.kind == "tool_call"]
+    if not accepted:
+        # Wrapped JSON calls and undeclared-name detection only surface inside a wrapper.
+        parser, events = parse(block, True)
         accepted = [e.call for e in events if e.kind == "tool_call"]
+    try:
         if not accepted or parser.unread:
             if parser.unread_names:
                 raise ModelOutputError("Function not offered", "unknown_tool")
@@ -362,11 +372,19 @@ def parse_completion(tok, effort, raw, tools):
     calls = []
     try:
         while pos < len(ids):
-            end = ids.index(248059, pos + 1)
+            try:
+                end = ids.index(248059, pos + 1)
+                closed = True
+            except ValueError:
+                # Natural stop with the closing control token omitted: recover the
+                # completed call from the rest of the turn, as PolyStrata does.
+                end, closed = len(ids), False
             decoded, commentary = _decode_calls(tok.model.decode(ids[pos + 1:end]), schemas)
             calls.extend(decoded)
             if commentary:
                 text += commentary
+            if not closed:
+                break
             try:
                 pos = ids.index(248058, end + 1)
             except ValueError:
@@ -377,6 +395,12 @@ def parse_completion(tok, effort, raw, tools):
                     raise ValueError("Unexpected tool closing token")
                 text += tail
     except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        print("tool_call_parse_failed", json.dumps(dict(
+            error=type(exc).__name__, detail=str(exc)[:300], effort=effort,
+            finish=raw.get("finish"), position=pos, total=len(ids),
+            tail_ids=ids[max(0, pos - 4):pos + 24],
+            tail_text=tok.model.decode(ids[max(0, pos - 4):pos + 600])[:4000],
+        ), ensure_ascii=False), flush=True)
         raise ModelOutputError("Malformed function call", "invalid_tool_call") from exc
     return text, calls
 

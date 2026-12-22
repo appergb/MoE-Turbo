@@ -332,6 +332,16 @@ class TestNativePath(unittest.TestCase):
             self.assertEqual(r.headers["x-should-retry"], "false")
             self.assertNotIn("cut short", r.text)
 
+    def test_unclosed_control_block_is_recovered_at_natural_stop(self):
+        output = "plan</think><tool_call><function=read_file>\n<parameter=path>\n你好.py\n</parameter>\n</function>"
+        r = self.post(output, tools=TOOLS)
+        self.assertEqual(r.status_code, 200, r.text)
+        call = [item for item in events(r)[-1]["response"]["output"] if item["type"] == "function_call"][0]
+        self.assertEqual(json.loads(call["arguments"]), {"path": "你好.py"})
+        # The same truncated block at max_output_tokens is still incomplete, never a call.
+        r = self.post(output, tools=TOOLS, finish="length")
+        self.assertEqual(events(r)[-1]["type"], "response.incomplete")
+
     def test_recovered_parallel_calls_in_one_control_block(self):
         block = (
             "<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>\n"
@@ -346,15 +356,25 @@ class TestNativePath(unittest.TestCase):
         self.assertEqual(json.loads(calls[0]["arguments"]), {"path": "001"})
         self.assertEqual(json.loads(calls[1]["arguments"]), {})
 
-    def test_recovered_call_keeps_leading_commentary(self):
-        block = "Checking first.\n<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>"
-        r = self.post("ok</think><tool_call>" + block + "</tool_call>", tools=TOOLS)
+    def test_recovered_call_keeps_surrounding_commentary(self):
+        for block in (
+            "Checking first.\n<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>",
+            "<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>\nDone checking.",
+        ):
+            with self.subTest(block=block):
+                r = self.post("ok</think><tool_call>" + block + "</tool_call>", tools=TOOLS)
+                self.assertEqual(r.status_code, 200, r.text)
+                output = events(r)[-1]["response"]["output"]
+                text = "".join(p["text"] for item in output if item["type"] == "message" for p in item["content"])
+                self.assertIn("Checking" if block.startswith("Checking") else "Done checking.", text)
+                self.assertNotIn("<tool_call>", text)
+                call = [item for item in output if item["type"] == "function_call"][0]
+                self.assertEqual(json.loads(call["arguments"]), {"path": "001"})
+
+    def test_json_call_inside_control_block(self):
+        r = self.post('ok</think><tool_call>{"name":"read_file","arguments":{"path":"001"}}</tool_call>', tools=TOOLS)
         self.assertEqual(r.status_code, 200, r.text)
-        output = events(r)[-1]["response"]["output"]
-        text = "".join(p["text"] for item in output if item["type"] == "message" for p in item["content"])
-        self.assertIn("Checking first.", text)
-        self.assertNotIn("<tool_call>", text)
-        call = [item for item in output if item["type"] == "function_call"][0]
+        call = [item for item in events(r)[-1]["response"]["output"] if item["type"] == "function_call"][0]
         self.assertEqual(json.loads(call["arguments"]), {"path": "001"})
 
     def test_custom_tool_round_trip(self):
