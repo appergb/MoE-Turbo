@@ -300,21 +300,42 @@ def _canonical_assistant_signature(msg):
     }
 
 
-def _decode_call(block, schemas):
-    """Use PolyStrata recovery only inside a complete Qwen control-token pair."""
+def _decode_calls(block, schemas):
+    """Decode and recover every call inside one complete Qwen control-token block.
+
+    Returns (calls, commentary_text). A block may hold more than one <function=...>
+    call (parallel calls written in one wrapper) and recovered calls may carry text
+    written next to them. Truly unparseable blocks still fail closed.
+    """
     parser = poly.OutputParser(thinking=False, tools=list(schemas.values()), compact_think=True,
                                recover=True, declared_only=True, stream_tools=False)
-    events = parser.feed("<tool_call>" + block + "</tool_call>") + parser.finish("stop")
-    accepted = [e.call for e in events if e.kind == "tool_call"]
-    if len(accepted) != 1 or parser.unread or any(e.text.strip() for e in events if e.kind == "content"):
-        if parser.unread_names:
-            raise ModelOutputError("Function not offered", "unknown_tool")
-        raise ValueError("Unconfirmed tool call")
-    call = accepted[0]
-    if call.name not in schemas:
-        raise ModelOutputError("Function not offered", "unknown_tool")
-    return dict(id=call.id, type="function",
-                function=dict(name=call.name, arguments=json_text(call.arguments)))
+    try:
+        events = parser.feed("<tool_call>" + block + "</tool_call>") + parser.finish("stop")
+        accepted = [e.call for e in events if e.kind == "tool_call"]
+        if not accepted or parser.unread:
+            if parser.unread_names:
+                raise ModelOutputError("Function not offered", "unknown_tool")
+            raise ValueError("Unconfirmed tool call")
+        calls = []
+        for call in accepted:
+            if call.name not in schemas:
+                raise ModelOutputError("Function not offered", "unknown_tool")
+            calls.append(dict(id=call.id, type="function",
+                              function=dict(name=call.name, arguments=json_text(call.arguments))))
+        # OutputParser's own wrapper markers can surface as content when a call is
+        # recovered from a differently-spelled opener; they are not model answer text.
+        commentary = "".join(e.text for e in events if e.kind == "content"
+                             and (e.text or "").strip() not in ("<tool_call>", "</tool_call>"))
+        return calls, commentary
+    except (ModelOutputError, ValueError) as exc:
+        print("tool_call_decode_failed", json.dumps(dict(
+            error=type(exc).__name__, code=getattr(exc, "code", None),
+            unread=parser.unread, unread_names=parser.unread_names,
+            notes=list(parser.notes), block=block[:8000],
+            events=[[e.kind, (e.text or "")[:200], getattr(e.call, "name", None)] for e in events]
+            if "events" in locals() else [],
+        ), ensure_ascii=False), flush=True)
+        raise
 
 
 def parse_completion(tok, effort, raw, tools):
@@ -342,7 +363,10 @@ def parse_completion(tok, effort, raw, tools):
     try:
         while pos < len(ids):
             end = ids.index(248059, pos + 1)
-            calls.append(_decode_call(tok.model.decode(ids[pos + 1:end]), schemas))
+            decoded, commentary = _decode_calls(tok.model.decode(ids[pos + 1:end]), schemas)
+            calls.extend(decoded)
+            if commentary:
+                text += commentary
             try:
                 pos = ids.index(248058, end + 1)
             except ValueError:

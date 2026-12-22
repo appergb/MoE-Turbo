@@ -332,6 +332,31 @@ class TestNativePath(unittest.TestCase):
             self.assertEqual(r.headers["x-should-retry"], "false")
             self.assertNotIn("cut short", r.text)
 
+    def test_recovered_parallel_calls_in_one_control_block(self):
+        block = (
+            "<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>\n"
+            "<function=inspect_ticket>\n</function>"
+        )
+        r = self.post("ok</think><tool_call>" + block + "</tool_call>", tools=TOOLS)
+        self.assertEqual(r.status_code, 200, r.text)
+        stream = events(r)
+        self.assertEqual(stream[-1]["type"], "response.completed")
+        calls = [item for item in stream[-1]["response"]["output"] if item["type"] == "function_call"]
+        self.assertEqual([c["name"] for c in calls], ["read_file", "inspect_ticket"])
+        self.assertEqual(json.loads(calls[0]["arguments"]), {"path": "001"})
+        self.assertEqual(json.loads(calls[1]["arguments"]), {})
+
+    def test_recovered_call_keeps_leading_commentary(self):
+        block = "Checking first.\n<function=read_file>\n<parameter=path>\n001\n</parameter>\n</function>"
+        r = self.post("ok</think><tool_call>" + block + "</tool_call>", tools=TOOLS)
+        self.assertEqual(r.status_code, 200, r.text)
+        output = events(r)[-1]["response"]["output"]
+        text = "".join(p["text"] for item in output if item["type"] == "message" for p in item["content"])
+        self.assertIn("Checking first.", text)
+        self.assertNotIn("<tool_call>", text)
+        call = [item for item in output if item["type"] == "function_call"][0]
+        self.assertEqual(json.loads(call["arguments"]), {"path": "001"})
+
     def test_custom_tool_round_trip(self):
         tool = dict(type="custom", name="edit")
         r = self.post("</think><tool_call>\n<function=edit>\n<parameter=input>\n001\n</parameter>\n</function>\n</tool_call>",
