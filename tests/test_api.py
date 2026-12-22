@@ -71,8 +71,6 @@ class Fixture:
             on_validated()
         if req["messages"][-1]["content"] == "invalid output":
             raise ModelOutputError("private model data")
-        if req["messages"][-1]["content"] == "slow":
-            time.sleep(0.2)
         usage = dict(
             prompt_tokens=200,
             completion_tokens=21,
@@ -94,6 +92,8 @@ class Fixture:
             content = "café 🧪 résumé"
             if on_text:
                 on_text(content[:2])
+                if req["messages"][-1]["content"] == "slow":
+                    time.sleep(0.2)
                 on_text(content[2:])
             reason = "stop"
             msg = dict(role="assistant", content=content)
@@ -139,17 +139,15 @@ class TestProtocol(unittest.TestCase):
         cls.srv.server_close()
         cls.api.close()
 
-    def test_chat_completions_removed(self):
-        api = self.api
-        self.assertEqual(api.models.list().data[0].id, MODEL)
-        self.assertEqual(
-            self.http.post(self.url + "/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}).status_code,
-            404,
-        )
-        self.assertEqual(
-            self.http.post(self.url[:-3] + "/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]}).status_code,
-            404,
-        )
+    def test_chat_completions_sdk_and_alias(self):
+        self.assertEqual(self.api.models.list().data[0].id, MODEL)
+        messages = [{"role": "user", "content": "hi"}]
+        result = self.api.chat.completions.create(model=MODEL, messages=messages)
+        self.assertEqual(result.choices[0].message.content, "café 🧪 résumé")
+        stream = self.api.chat.completions.create(model=MODEL, messages=messages, stream=True)
+        self.assertEqual("".join(c.choices[0].delta.content or "" for c in stream), "café 🧪 résumé")
+        r = self.http.post(self.url[:-3] + "/chat/completions", json={"messages": messages})
+        self.assertEqual(r.status_code, 200)
 
     def test_response(self):
         result = self.api.responses.create(model=MODEL, input="hello")

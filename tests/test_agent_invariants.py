@@ -372,10 +372,10 @@ class HttpSurfaceInvariants(unittest.TestCase):
         for section in ("availability", "performance", "experts", "hardware"):
             self.assertIsInstance(data[section], dict)
 
-    def test_chat_completions_is_gone(self):
+    def test_chat_completions_authenticated(self):
         code, body = self.request("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}, key=self.KEY)
-        self.assertEqual(code, 404)
-        self.assertEqual(body["error"]["code"], "unsupported_endpoint")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["choices"][0]["finish_reason"], "stop")
 
 
 class DeployInvariants(unittest.TestCase):

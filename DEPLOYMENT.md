@@ -8,8 +8,8 @@
    - **无固定公网 IP 场景（家庭/办公宽带，首选推荐）**：使用 **Cloudflare Tunnel (`cloudflared`)** 建立出站加密隧道，将你的公网域名 `<YOUR_API_DOMAIN>` 直连本机 `127.0.0.1:8051`，免路由器端口映射、自带 TLS 证书与 DDoS 防护。
    - **有公网 IP / 云主机 FRP 反代场景**：使用 **Caddy (`deploy/Caddyfile`)** 或 **Nginx (`deploy/nginx-responses.conf`)** 终止 HTTPS 443，强制关闭代理缓冲（`flush_interval -1` / `proxy_buffering off`）实现零延迟 SSE 流式吐字。
 2. **API 网关与多租户安全层（`serve.py`）**
-   - 仅暴露 OpenAI 最新 **Responses API**（`/v1/responses` 及 `/openai/v1/responses` 兼容前缀），彻底关闭旧版 `/v1/chat/completions`。
-   - 强制 `Authorization: Bearer <API_KEY>` SHA-256 常量时间校验；每个 API Key 拥有独立密码学租户空间，跨租户的 `response_id`、`conv_id`、`file_id` 与 KV 缓存严格隔离。
+   - OpenAI Responses、Chat Completions、文本 Completions、Anthropic Messages 和 Gemini 内容生成共用一个推理引擎。
+   - 所有协议都支持 Bearer 鉴权。每个 API Key 拥有独立密码学租户空间，跨租户的 `response_id`、`conv_id`、`file_id` 与 KV 缓存严格隔离。
    - 内置 `--max-queue 64` 反压保护（满载立即返回 `HTTP 429` + `Retry-After: 1`）、`X-Request-Id` 全链路追踪、`/health` 存活探针与 `/v1/ready` 就绪探针。
 3. **进程守护与操作系统加固层（`deploy/Install-WindowsProduction.ps1`）**
    - 自动禁用 Windows 接电休眠、睡眠与网卡省电断连，保障笔记本/工作站全天候在线。
@@ -95,9 +95,29 @@ python3 deploy/Verify-Production.py \
   --base-url https://<YOUR_API_DOMAIN> \
   --api-key <YOUR_API_KEY>
 ```
-脚本将依次核验：`/health` 与 `/v1/ready` 探针、无 Key 请求 `401` 拦截、旧协议 `/v1/chat/completions` `404` 下线、流式 SSE 深度思考 + 摘要、受限函数工具调用（`allowed_tools`）、`/v1/conversations` 有状态会话生命周期、认证 `/v1/metrics` 指标接口以及只读监控面板 `/dashboard`。
+脚本将依次核验：`/health` 与 `/v1/ready` 探针、无 Key 请求 `401` 拦截、Chat、Messages 和 Gemini 的生成结果与结束状态、流式 SSE 深度思考 + 摘要、受限函数工具调用（`allowed_tools`）、`/v1/conversations` 有状态会话生命周期、认证 `/v1/metrics` 指标接口以及只读监控面板 `/dashboard`。
 
 ## 三、外部客户端标准接入示例（OpenAI 官方 SDK / Codex CLI / Agents SDK）
+
+### 协议与流式错误处理
+
+模型名为 `Qwen4-35B-A3B`。所有端点都接受 Bearer 鉴权。每次请求只选一种鉴权方式，密钥放请求头。用 `GET /v1/capabilities` 查询能力。
+
+| 接口 | POST 路径 | 使用范围 |
+| --- | --- | --- |
+| OpenAI Responses | `/v1/responses` | 支持历史续接、会话、后台任务、结构化输出和函数调用 |
+| OpenAI Chat | `/v1/chat/completions` | 支持 messages、函数工具与回传、response_format、stream_options.include_usage |
+| OpenAI Completions | `/v1/completions` | 单条文本 prompt，按用户消息送入聊天模板 |
+| Anthropic Messages | `/v1/messages`、`/v1/messages/count_tokens` | 支持 x-api-key、system、图文、tool_use 与 tool_result。thinking 控制本地思考开关，不生成签名思考块 |
+| Gemini | `/v1beta/models/Qwen4-35B-A3B:generateContent`、`:streamGenerateContent?alt=sse` | 支持 x-goog-api-key、contents、inlineData 图片、函数声明和结果 |
+
+OpenAI 可用 `/openai/v1` 前缀，Anthropic 可用 `/anthropic/v1`。兼容端点每轮带完整历史，不创建可查询的 Responses 资源。仅支持单候选生成，不支持托管工具和自定义停止串。
+
+普通文本请求从首个输出事件开始发送 SSE。带函数工具或 JSON 格式约束的前台请求默认等到生成结束、校验完成后再发送 SSE，首包等待可能变长。客户端和反代的首包超时应覆盖排队与生成时间。通过 `X-Qwen-Stream-Mode` 选择 `auto`（默认）、`live`（实时输出，工具参数仍须先通过校验）或 `validated`（前台请求统一等校验）。后台任务按原有方式先入队。
+
+- 首包前的模型校验失败返回 HTTP 502。查看 `error.code`，例如 `invalid_tool_call`、`incomplete_reasoning`、`tool_schema_mismatch`。过载或引擎不可用时按 429 / 503 的 `Retry-After` 退避。
+- 首包发出后 HTTP 状态固定。Responses 仅以 `response.completed` 作为成功，`response.failed` 的 `response.error.detail_code` 提供细分原因，`response.incomplete` 表示未完成。Chat 需检查错误、finish_reason 和 `[DONE]`，Messages 需检查错误、stop_reason 和 `message_stop`，Gemini 需检查错误与 finishReason。断流缺少终止事件时不要执行工具或盲目重放有副作用的操作。
+- 通过响应头 `X-Request-Id` 关联服务日志中的协议、错误码和流启动状态。监控面板的窗口、悬浮提示和会话均速使用引擎实际处理时长，并发区间合并计时。窗口跨度和开机时长仍表示自然时间。
 
 ### 1. OpenAI Python SDK 标准调用（流式思考 + 结构化输出 / 工具调用）
 
@@ -118,6 +138,10 @@ with client.responses.stream(
     for event in stream:
         if event.type == "response.output_text.delta":
             print(event.delta, end="", flush=True)
+        elif event.type in ("response.failed", "response.incomplete"):
+            raise RuntimeError(event.type)
+    if stream.get_final_response().status != "completed":
+        raise RuntimeError("Incomplete response")
 ```
 
 ### 2. 无状态明文思维链回放（`store=False` 模式）

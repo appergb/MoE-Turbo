@@ -45,29 +45,11 @@ class TextTokenizer:
         )
         protocol = importlib.import_module(ROOT.name + ".encoding_qwen4")
         self.encoder = protocol.Qwen4ChatEncoder(self)
-        self.parse_response = protocol.parse_assistant_response_ids
-        self.tool_block = protocol._TOOLCALL_RE
-        self.tool_parameter = protocol._PARAMETER_RE
         self._seg_lock = threading.Lock()
         self._seg_cache: "OrderedDict[tuple, array.array]" = OrderedDict()
         self._seg_tokens = 0
         self._seg_max_items = 2048
         self._seg_max_tokens = 16_000_000
-
-    def tool_literals(self, ids):
-        """Return exact parameter strings only for control-delimited public calls."""
-        start = ids.index(248069) + 1 if 248069 in ids else 0
-        while True:
-            try:
-                start = ids.index(248058, start)
-            except ValueError:
-                return
-            end = ids.index(248059, start + 1)
-            block = self.tool_block.fullmatch(self.decode(ids[start : end + 1]))
-            if not block:
-                raise ValueError("Malformed function call")
-            yield block["name"], {m["key"]: m["value"] for m in self.tool_parameter.finditer(block["body"])}
-            start = end + 1
 
     def tokenize_segment(self, text, *, allow_special=False):
         if len(text) < 128:

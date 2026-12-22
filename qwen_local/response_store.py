@@ -24,6 +24,8 @@ TERMINAL_EVENTS = frozenset((
 
 def inputs(body):
     raw = body.get("input")
+    if raw is None:
+        return []
     if isinstance(raw, str):
         raw = [dict(role="user", content=raw)]
     items = []

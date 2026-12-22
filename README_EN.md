@@ -55,9 +55,9 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 Latest Update (2026-12-22): Pure OpenAI Responses API Gateway, Phase 8 Precision & Long-Context Upgrades, and Chunked Resident Prefill Optimizations are LIVE on `main`!**
+> **🚀 Latest Update (2026-12-22): Multi-protocol inference gateway, Phase 8 Precision & Long-Context Upgrades, and Chunked Resident Prefill Optimizations are LIVE on `main`!**
 >
-> - **Pure OpenAI Responses API Gateway**: Refactored to `/v1/responses` & `/openai/v1/*` (`/v1/chat/completions` and legacy desktop/LAN scripts removed) with constant-time SHA-256 multi-key Bearer auth & tenant isolation, `/v1/conversations`, plaintext reasoning replay (no encrypted reasoning), and 16-image active vision sliding window. See [DEPLOYMENT.md](DEPLOYMENT.md).
+> - **Multi-protocol inference gateway**: Serves OpenAI Responses, Chat Completions, text Completions, Anthropic Messages and Gemini content generation with constant-time SHA-256 multi-key Bearer auth & tenant isolation, `/v1/conversations`, plaintext reasoning replay (no encrypted reasoning), and 16-image active vision sliding window. See [DEPLOYMENT.md](DEPLOYMENT.md).
 > - **Precision Upgrades (`all` Top-1 vs BF16 ref, 3,591 positions: `89.17% → 90.09%`, Code `100.00%`)**:
 >   - **PLE n-gram table**: `IQ4_NL` → **`Q8_0`** (`7.58% → 0.53%` row error vs BF16, `14×` lower)
 >   - **Hyper-Connections (HC)**: `--hc-fp8` removed, native **`Q8_0`** (`STRATA_POLY_HC_NATIVE=1`)
@@ -138,10 +138,16 @@ flowchart LR
 
 ---
 
+### Agent integration
+
+Use `/v1/responses` for stateful turns, `/v1/chat/completions` for Chat, `/v1/completions` for single text prompts, `/v1/messages` for Anthropic Messages, or `/v1beta/models/Qwen4-35B-A3B:generateContent` for Gemini. Check `/v1/capabilities` for available routes. Messages also accepts `x-api-key` and Gemini accepts `x-goog-api-key`.
+
+Foreground requests with tools or structured output validate before sending SSE by default. Allow for a longer first-byte timeout or set `X-Qwen-Stream-Mode: live` for incremental text. A validation failure before headers returns HTTP 502. Once streaming begins, check the terminal event and finish reason before using the result. Treat a missing terminal event as a failure.
+
 ## 🗺️ Open-Source Roadmap
 
 - [x] **Phase 1**: Verified 8GB VRAM flagship benchmarks & zero-dependency Windows portable package release
-- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, lossless `Q8_0` planar trunk with `--dense-requant off`, `--kv-block-cache 4096`, `config/context.txt`) and pure Responses API gateway
+- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, lossless `Q8_0` planar trunk with `--dense-requant off`, `--kv-block-cache 4096`, `config/context.txt`) and multi-protocol gateway
 - [x] **Phase 3 — Cross-Platform Expansion (in progress)**:
   - [x] Linux / CUDA one-command production deployment (`deploy/linux/`)
   - [x] Read-only monitoring dashboard `/dashboard` and `/v1/metrics`

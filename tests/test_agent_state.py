@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 from qwen_local.api_protocol import Responses, to_chat
 from qwen_local.response_store import Record, ResponseStore
-from qwen_local.streaming import ToolDeltas
 
 
 TOOL = {
@@ -22,20 +21,15 @@ TOOL = {
 
 class AgentStateRegressions(unittest.TestCase):
     def test_rejected_streamed_call_cannot_append_to_previous_call(self):
-        channel = Responses(
-            {"tools": [{"type": "function", "name": "lookup", "parameters": TOOL["function"]["parameters"]}], "max_tool_calls": 1},
-            None,
-        )
-        parser = ToolDeltas([TOOL], channel)
-        parser.feed("\n<function=lookup>\n<parameter=query>\nfirst\n</parameter>")
-        accepted = list(channel.calls[0][1])
-
-        parser.reset()
-        parser.feed("\n<function=lookup>\n<parameter=query>\nsecond\n</parameter>")
-
-        self.assertTrue(parser.disabled)
-        self.assertEqual(len(channel.calls), 1)
-        self.assertEqual(channel.calls[0][1], accepted)
+        events = []
+        channel = Responses({"tools": [TOOL], "max_tool_calls": 1}, lambda e, kind: events.append(e))
+        calls = [dict(id=name, function=dict(name="lookup", arguments='{"query":"' + name + '"}'))
+                 for name in ("first", "second")]
+        channel.finish({"tool_calls": calls}, "tool_calls",
+                       dict(prompt_tokens=1, completion_tokens=2, total_tokens=3,
+                            prompt_tokens_details={"cached_tokens": 0}, completion_tokens_details={}), {})
+        deltas = [e["delta"] for e in events if e["type"] == "response.function_call_arguments.delta"]
+        self.assertEqual(deltas, ['{"query":"first"}'])
 
     def test_tool_output_id_must_match_saved_function_call(self):
         saved = {

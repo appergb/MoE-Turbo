@@ -55,13 +55,22 @@ def main():
     else:
         raise SystemExit(f"Authentication probe failed: GET /v1/models returned HTTP {c_probe}")
 
-    print("[3/8] Verifying legacy /v1/chat/completions removal ...")
-    c_legacy, _, _ = req_http(
-        opener, base, "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}, api_key=args.api_key or None
-    )
-    if c_legacy != 404:
-        raise SystemExit(f"Protocol purity check failed: expected HTTP 404 on /v1/chat/completions, got {c_legacy}")
-    print("  PASS: Legacy /v1/chat/completions cleanly returns HTTP 404.")
+    print("[3/8] Checking compatible generation endpoints ...")
+    messages = [{"role": "user", "content": "Reply with READY."}]
+    model = "Qwen4-35B-A3B"
+    for path, body, finished in (
+        ("/v1/chat/completions", dict(model=model, messages=messages, max_tokens=64, reasoning_effort="none"),
+         lambda obj: obj["choices"][0]["finish_reason"] == "stop" and obj["choices"][0]["message"]["content"]),
+        ("/v1/messages", dict(model=model, messages=messages, max_tokens=64, thinking={"type": "disabled"}),
+         lambda obj: obj["stop_reason"] == "end_turn" and obj["content"][0]["text"]),
+        (f"/v1beta/models/{model}:generateContent", {"contents": [{"parts": [{"text": "Reply with READY."}]}],
+                                                   "generationConfig": {"maxOutputTokens": 256}},
+         lambda obj: obj["candidates"][0]["finishReason"] == "STOP" and obj["candidates"][0]["content"]["parts"]),
+    ):
+        status, _, raw = req_http(opener, base, "POST", path, body, api_key=args.api_key or None)
+        if status != 200 or not finished(json.loads(raw)):
+            raise SystemExit(f"Incomplete response from {path} (HTTP {status})")
+        print(f"  PASS: {path} completed.")
 
     print("[4/8] Testing streaming POST /v1/responses (reasoning + summary) ...")
     t0 = time.perf_counter()
@@ -93,6 +102,11 @@ def main():
     if "response.created" not in types_seen or types_seen[-1] != "response.completed":
         raise SystemExit(f"Incomplete SSE lifecycle: {types_seen}")
     final_resp = events[-1]["response"]
+    if final_resp.get("status") != "completed" or not any(
+        item.get("type") == "message" and any(part.get("text") for part in item["content"])
+        for item in final_resp["output"]
+    ):
+        raise SystemExit("Responses stream did not return a completed message")
     req_id = hdrs.get("X-Request-Id") or hdrs.get("x-request-id")
     print(
         f"  PASS: SSE completed in {elapsed:.2f}s | id={final_resp['id']} | X-Request-Id={req_id} | "

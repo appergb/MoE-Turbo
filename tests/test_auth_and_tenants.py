@@ -144,10 +144,10 @@ class TestProductionAPI(unittest.TestCase):
         self.assertEqual(h_ok.get("Access-Control-Allow-Origin"), "*")
         m0 = json.loads(b_ok)["data"][0]
         self.assertEqual(m0["id"], MODEL)
-        self.assertEqual(m0["supported_endpoints"], ["/v1/responses", "/responses"])
-        self.assertEqual(m0["supported_endpoint_types"], ["responses", "openai-response"])
+        self.assertTrue({"/v1/responses", "/responses", "/v1/chat/completions", "/v1/messages"} <= set(m0["supported_endpoints"]))
+        self.assertTrue({"responses", "openai-response", "chat-completions"} <= set(m0["supported_endpoint_types"]))
 
-    def test_cors_preflight_and_removed_chat_completions(self):
+    def test_cors_preflight_and_chat_completions(self):
         c_opt, h_opt, _ = self.request("OPTIONS", "/v1/responses", headers={"Origin": "https://web.app"})
         self.assertEqual(c_opt, 204)
         self.assertIn("Authorization", h_opt.get("Access-Control-Allow-Headers", ""))
@@ -155,11 +155,16 @@ class TestProductionAPI(unittest.TestCase):
         c_chat, _, b_chat = self.request(
             "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]}, key=self.KEY_A
         )
-        self.assertEqual(c_chat, 404)
-        err_chat = json.loads(b_chat)["error"]
-        self.assertEqual(err_chat["type"], "invalid_request_error")
-        self.assertEqual(err_chat["param"], "model")
-        self.assertIn("only supported in v1/responses and not in v1/chat/completions", err_chat["message"])
+        self.assertEqual(c_chat, 200)
+        self.assertEqual(json.loads(b_chat)["object"], "chat.completion")
+        for path, header, body in (
+            ("/v1/messages", "X-Api-Key", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 10}),
+            (f"/v1beta/models/{MODEL}:generateContent", "X-Goog-Api-Key", {"contents": [{"parts": [{"text": "hi"}]}]}),
+        ):
+            self.assertIn(header, h_opt["Access-Control-Allow-Headers"])
+            self.assertEqual(self.request("POST", path, body)[0], 401)
+            self.assertEqual(self.request("POST", path, body, headers={header: self.KEY_A})[0], 200)
+            self.assertEqual(self.request("POST", path, body, key=self.KEY_A, headers={header: self.KEY_B})[0], 401)
 
         # Duplicate /v1 prefix from client Base URL auto-concatenation resolves cleanly
         c_dup, _, _ = self.request("POST", "/v1/v1/responses", {"input": "dup path ok"}, key=self.KEY_A)

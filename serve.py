@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
+from qwen_local import compat
 from qwen_local.api_protocol import Responses, to_chat, uid, video_request
 from qwen_local.config import CONFIG_FILE, load_config, repo_path
 from qwen_local.conversations import ConversationStore
@@ -43,6 +44,7 @@ from qwen_local.session import (
     DEFAULT_EFFORT,
     DEFAULT_MAX_OUTPUT_TOKENS,
     MODEL,
+    MODEL_IDS,
     BudgetError,
     LocalSession,
     ModelOutputError,
@@ -385,6 +387,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _canonical_route(self) -> str:
         raw = self.path.partition("?")[0].rstrip("/") or "/"
+        if raw.startswith("/anthropic/v1/"):
+            raw = raw.removeprefix("/anthropic")
         while raw.startswith(("/openai/v1/", "/v1/openai/", "/v1/v1/")):
             if raw.startswith("/openai/v1/"):
                 raw = "/v1/" + raw.removeprefix("/openai/v1/")
@@ -414,7 +418,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Authorization, Content-Type, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, X-Request-Id, X-Session-ID",
+            "Authorization, Content-Type, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, X-Request-Id, X-Session-ID, "
+            "X-Api-Key, Anthropic-Version, Anthropic-Beta, X-Goog-Api-Key, X-Qwen-Stream-Mode",
         )
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
@@ -433,6 +438,9 @@ class Handler(BaseHTTPRequestHandler):
         self.arrived = time.monotonic()
         self.request_id = self._resolve_request_id()
         self.job = None
+        self.route = self._canonical_route()
+        self.protocol = compat.protocol(self.route)
+        self.adapter = None
         self.channel = self.record = None
         self.conversation_obj = None
         self.background = False
@@ -449,7 +457,6 @@ class Handler(BaseHTTPRequestHandler):
             self.failure(403, "Invalid Host header", error_type="permission_error", error_code="invalid_host")
             return False
 
-        self.route = self._canonical_route()
         if public_probe:
             self.scope = ("probe", "")
             self.session = ""
@@ -463,7 +470,12 @@ class Handler(BaseHTTPRequestHandler):
             self.session = ""
             return True
 
-        tenant = self.server.authenticate(self.headers.get_all("Authorization", []))
+        auth = self.headers.get_all("Authorization", [])
+        if self.protocol == "anthropic":
+            auth.extend("Bearer " + key for key in self.headers.get_all("X-Api-Key", []))
+        elif self.protocol == "gemini":
+            auth.extend("Bearer " + key for key in self.headers.get_all("X-Goog-Api-Key", []))
+        tenant = self.server.authenticate(auth)
         if tenant is None:
             self.failure(
                 401,
@@ -542,18 +554,19 @@ class Handler(BaseHTTPRequestHandler):
                 "code": error_code or str(code),
             }
         }
-        if self.streaming and isinstance(self.channel, Responses):
+        if self.protocol != "responses":
+            body = compat.error_body(self.protocol, code, body["error"])
+            if self.streaming:
+                self.sse(body, "error" if self.protocol == "anthropic" else None)
+            else:
+                self.response(code, body)
+        elif self.streaming and isinstance(self.channel, Responses):
             self.channel.event(
                 "response.failed",
-                response=dict(
-                    self.channel.base,
-                    status="failed",
-                    error=dict(code=error_code or error_type, message=message),
-                ),
+                response=self.channel.failed(message, error_code),
             )
         elif self.streaming:
             self.sse(body, "error")
-            self.sse("[DONE]")
         else:
             self.response(code, body)
 
@@ -675,15 +688,15 @@ class Handler(BaseHTTPRequestHandler):
                             ple=SERVING_PLE,
                             default_reasoning_effort=DEFAULT_EFFORT,
                             default_max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                            supported_endpoints=["/v1/responses", "/responses"],
-                            supported_endpoint_types=["responses", "openai-response"],
+                            supported_endpoints=compat.ENDPOINTS,
+                            supported_endpoint_types=compat.ENDPOINT_TYPES,
                         )
                     ],
                 ),
             )
         elif self.route.startswith("/v1/models/"):
             mid = self.route.removeprefix("/v1/models/")
-            if mid.lower() in (MODEL.lower(), "qwen4-local"):
+            if mid.lower() in MODEL_IDS:
                 self.response(
                     200,
                     dict(
@@ -692,8 +705,8 @@ class Handler(BaseHTTPRequestHandler):
                         created=0,
                         owned_by="qwen4",
                         context_window=getattr(self.server.worker, "capacity", MAX_CONTEXT),
-                        supported_endpoints=["/v1/responses", "/responses"],
-                        supported_endpoint_types=["responses", "openai-response"],
+                        supported_endpoints=compat.ENDPOINTS,
+                        supported_endpoint_types=compat.ENDPOINT_TYPES,
                     ),
                 )
             else:
@@ -930,22 +943,8 @@ class Handler(BaseHTTPRequestHandler):
         is_compact = self.route == "/v1/responses/compact"
         responses = self.route in ("/responses", "/v1/responses", "/v1/responses/input_tokens") or is_compact
         upload = self.route == "/v1/files"
-        if not responses and not upload:
-            print(
-                "unmatched_route",
-                dict(method="POST", path=self.path, canonical=self.route, request_id=self.request_id),
-                flush=True,
-            )
-            if self.route in ("/v1/chat/completions", "/chat/completions", "/v1/completions", "/completions"):
-                self.failure(
-                    404,
-                    "This model is only supported in v1/responses and not in v1/chat/completions.",
-                    param="model",
-                    error_type="invalid_request_error",
-                    error_code="unsupported_endpoint",
-                )
-            else:
-                self.failure(404, "Unknown route. Use POST /v1/responses.", error_code="unknown_url")
+        if not responses and not upload and self.protocol == "responses":
+            self.failure(404, "Unknown route. See GET /v1/capabilities.", error_code="unknown_url")
             return
         try:
             if upload:
@@ -988,6 +987,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             sem_released = False
             try:
+                if self.protocol != "responses":
+                    self.adapter = compat.adapter(self.protocol, self.sse, body)
+                    body = compat.normalize(self.protocol, self.route, body)
                 if self.server.worker.status().get("state") == "idle":
                     with self.server.warm_lock:
                         if self.server.worker.status().get("state") == "idle":
@@ -1084,6 +1086,8 @@ class Handler(BaseHTTPRequestHandler):
         token = self.job.first_token
         summary.update(
             request=self.job.number,
+            protocol=self.protocol,
+            stream_started=self.streaming,
             request_id=self.request_id,
             tenant=self.scope[1][:8] if len(self.scope) > 1 and self.scope[1] else "local",
             at=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -1160,16 +1164,21 @@ class Handler(BaseHTTPRequestHandler):
         req, visible = to_chat(body, saved, media.parts, scope=self.scope, item_lookup=_lookup_item)
         prior_count = len(saved["messages"]) if saved else 0
         media.resolve(prior_messages=visible[:prior_count] if prior_count else None)
-        if self.route == "/v1/responses/input_tokens":
+        if self.route in ("/v1/responses/input_tokens", "/v1/messages/count_tokens"):
             key = session or (saved["auto_session"] if saved else "")
             scoped_key = (*self.scope, key) if key else ""
             size = self.server.worker.count_input(req, scoped_key)
-            self.response(200, dict(object="response.input_tokens", input_tokens=size))
+            self.response(200, dict(input_tokens=size) if self.adapter else dict(object="response.input_tokens", input_tokens=size))
             return
 
-        channel = Responses(body, self.sse if stream else None, scope=self.scope, conv_id=conv_id)
+        send = self.adapter.event if self.adapter else self.sse
+        channel = Responses(body, send if stream else None, scope=self.scope, conv_id=conv_id)
         auto_session = session or (saved["auto_session"] if saved else channel.base["id"])
         self.job.response_id = channel.base["id"]
+        if self.adapter or (body.get("store") is False and self.conversation_obj is None and not pending):
+            self.channel = channel
+            self.run_generation(body, req, (*self.scope, auto_session), channel, media)
+            return
         self.record = Record(self.job, channel, body, session, auto_session)
         if self.background and stream:
             channel.send = self.record.emit
@@ -1190,11 +1199,7 @@ class Handler(BaseHTTPRequestHandler):
         scoped_session = (*self.scope, auto_session) if auto_session else ""
         self.channel = channel
         if pending:
-            if body.get("model", MODEL).lower() not in (
-                MODEL.lower(),
-                "qwen/" + MODEL.lower(),
-                "qwen4-local",
-            ):
+            if body.get("model", MODEL).lower() not in MODEL_IDS:
                 raise ValueError("Unknown model")
             if type(body.get("store", True)) is not bool:
                 raise ValueError("store must be boolean")
@@ -1232,12 +1237,15 @@ class Handler(BaseHTTPRequestHandler):
             self.infer(body, req, session, channel, media)
         except Cancelled:
             self.record_interrupted("cancelled")
+            if self.adapter or (not self.streaming and not self.background):
+                if self.record:
+                    self.record.complete(dict(channel.base, status="cancelled"))
+                self.failure(409, "Generation cancelled", error_code="cancelled")
+                return
             result = dict(channel.base, status="cancelled")
             if self.record:
                 self.record.complete(result)
-                channel.event("response.incomplete", response=result)
-            if not self.streaming and not self.background:
-                self.response(200, result)
+            channel.event("response.incomplete", response=result)
         except (ConnectionError, TimeoutError):
             if self.record and not self.record.done:
                 self.record.complete(dict(channel.base, status="cancelled"))
@@ -1255,7 +1263,7 @@ class Handler(BaseHTTPRequestHandler):
                 details = dict(param=param, error_code=exc.code)
             elif isinstance(exc, ModelOutputError):
                 code, message = 502, "Model output failed validation"
-                print("output validation", self.job.number, str(exc)[:150], flush=True)
+                details = dict(error_code=exc.code)
             elif isinstance(exc, EngineError):
                 code, message = 503, "Native inference failed"
                 traceback.print_exc()
@@ -1266,11 +1274,11 @@ class Handler(BaseHTTPRequestHandler):
                 traceback.print_exc()
             self.record_interrupted("error_" + str(code), **details)
             if self.record and not self.record.done:
-                result = dict(channel.base, status="failed", error=dict(code="server_error", message=message))
+                result = channel.failed(message, details.get("error_code"))
                 self.record.complete(result)
                 if self.background:
                     channel.event("response.failed", response=result)
-                elif not self.streaming:
+                elif not self.streaming and body.get("store", True):
                     self.server.saved.remove(self.record)
             if not self.background:
                 self.failure(code, message, **details)
@@ -1284,6 +1292,12 @@ class Handler(BaseHTTPRequestHandler):
         worker = self.server.worker
         stream = body.get("stream", False)
 
+        mode = self.headers.get("X-Qwen-Stream-Mode", "auto")
+        if mode not in ("live", "validated", "auto"):
+            raise ValueError("Invalid X-Qwen-Stream-Mode")
+        constrained = req.get("tools") or req["response_format"]["type"] != "text"
+        defer = not self.background and (mode == "validated" or (mode == "auto" and bool(constrained)))
+
         def send_text(text):
             self.job.check()
             channel.text(text)
@@ -1294,33 +1308,34 @@ class Handler(BaseHTTPRequestHandler):
 
             def begin():
                 if self.server.shutdown_event.is_set():
-                    raise ConnectionAbortedError
+                    raise EngineError("Server is stopping")
                 self.job.check()
                 if self.record:
                     self.record.result = channel.base
                 if stream:
-                    self.job.sink = channel
+                    self.job.sink = None if defer else channel
                     channel.on_tool_start = lambda: setattr(
                         self.job, "first_tool", time.monotonic() - self.arrived
                     )
                     channel.on_reasoning_start = lambda: setattr(
                         self.job, "first_reasoning", time.monotonic() - self.arrived
                     )
-                    channel.start()
-                    if not self.background:
-                        stack.enter_context(self.keepalive())
+                    if self.background:
+                        channel.start()
+                    elif not defer:
+                        channel.on_start = lambda: stack.enter_context(self.keepalive())
                 return self.job
 
             reply, finish, usage, stats = worker.chat(
                 req,
                 session,
-                send_text if stream else None,
+                send_text if stream and not defer else None,
                 self.heartbeat,
                 on_validated=begin,
             )
         self.job.check()
         elapsed = time.monotonic() - self.arrived
-        if not stream and (reply.get("content") or "").strip():
+        if (not stream or defer) and (reply.get("content") or "").strip():
             self.job.first_text = elapsed
         first_text = self.job.first_text
         stats = dict(
@@ -1338,16 +1353,19 @@ class Handler(BaseHTTPRequestHandler):
         clean_reply = {k: v for k, v in reply.items() if not k.startswith("_")}
         if self.record:
             self.record.messages = self.record.messages + [clean_reply]
+        channel.on_start = None
+        if stream:
+            channel.start()
         result = channel.finish(reply, finish, usage, stats)
         if not stream and not self.background:
-            self.response(200, result)
+            self.response(200, self.adapter.render(result) if self.adapter else result)
         self.record_metrics(
-            input=stats["prompt_tokens"],
+            input=stats.get("prompt_tokens", usage["prompt_tokens"]),
             requested_max=stats.get("requested_max_output_tokens"),
             effective_max=stats.get("effective_max_output_tokens"),
-            cached=stats["prefix_reused"],
-            output=stats["generated_tokens"],
-            effort=stats["effort"],
+            cached=stats.get("prefix_reused", 0),
+            output=stats.get("generated_tokens", usage["completion_tokens"]),
+            effort=stats.get("effort"),
             finish=finish,
             images=stats.get("images", 0),
             stream=stream,
@@ -1362,7 +1380,7 @@ class Handler(BaseHTTPRequestHandler):
             queue_s=round(self.job.wait, 3),
             first_text_s=round(first_text, 3) if first_text is not None else None,
             seconds=round(stats["request_seconds"], 3),
-            tps=round(stats["decode_tps"] or 0, 2),
+            tps=round(stats.get("decode_tps") or 0, 2),
         )
 
 

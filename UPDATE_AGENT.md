@@ -156,7 +156,7 @@ python local.py status
    python deploy/Verify-Production.py --base-url http://127.0.0.1:8051 --api-key "$QWEN_API_KEY"
    ```
 
-   `Verify-Production.py` 会自动探测认证模式：`GET /v1/models` 无 Key 返回 200 时判定为匿名部署并继续，返回 401 时则强制校验未认证请求必须 401。`--api-key` 在不启用认证的部署上可省略。Chat API（`/v1/chat/completions`）已按设计移除，仅保留 Responses API；手机端等旧客户端需要迁移到 `POST /v1/responses`。
+   `Verify-Production.py` 会自动探测认证模式：`GET /v1/models` 无 Key 返回 200 时判定为匿名部署并继续，返回 401 时则强制校验未认证请求必须 401。`--api-key` 在不启用认证的部署上可省略。验收会检查 Chat、Anthropic Messages 和 Gemini 内容生成的实际结果，以及 Responses 的流式终止事件。
 
 3. **4 路 Agent 基准 + 基线门禁**：
 

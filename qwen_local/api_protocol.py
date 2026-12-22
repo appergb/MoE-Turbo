@@ -80,7 +80,7 @@ def normalize_public_tools(tools) -> list[dict]:
             raise ValueError(f"Duplicate function tool name: '{name}'")
         seen_names.add(name)
         params = fn.get("parameters") if fn.get("parameters") is not None else {"type": "object", "properties": {}}
-        if not isinstance(params, dict):
+        if not isinstance(params, dict) or not isinstance(params.get("properties", {}), dict):
             raise ValueError(f"Function '{name}' parameters must be a JSON Schema object")
         strict = fn.get("strict", False)
         if not isinstance(strict, bool):
@@ -511,6 +511,8 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
             "presence_penalty",
             "store",
             "parallel_tool_calls",
+            "enable_thinking",
+            "chat_template_kwargs",
         )
         if k in body and body[k] is not None
     }
@@ -527,65 +529,7 @@ def to_chat(body: dict, saved: dict | None, content=as_text, *, scope: tuple = (
     return req, messages
 
 
-class FunctionStream:
-    """Keep a single stable identity for each call. Only finish validated JSON."""
-
-    def init_tools(self, max_tool_calls: int | None = None):
-        self.calls = []
-        self.max_tool_calls = max_tool_calls
-        self.on_tool_start = None
-        self.on_reasoning_start = None
-
-    def begin_tool(self, name, call_id=None):
-        if self.max_tool_calls is not None and len(self.calls) >= self.max_tool_calls:
-            return False
-        if not self.calls and self.on_tool_start:
-            self.on_tool_start()
-        item = dict(
-            id=uid("fc"),
-            call_id=call_id or uid("call"),
-            name=name,
-            arguments="",
-            type="function_call",
-            status="in_progress",
-        )
-        self.calls.append((item, []))
-        self.open_call(item, len(self.calls) - 1)
-        return True
-
-    def tool_delta(self, chunk):
-        if not chunk or not self.calls:
-            return
-        if self.max_tool_calls is not None and len(self.calls) > self.max_tool_calls:
-            return
-        item, chunks = self.calls[-1]
-        chunks.append(chunk)
-        self.call_delta(item, len(self.calls) - 1, chunk)
-
-    def reconcile(self, calls, complete):
-        if not complete:
-            return
-        if len(self.calls) > len(calls):
-            raise ModelOutputError("Extra streamed function calls")
-        for idx, call in enumerate(calls):
-            function = call["function"]
-            if idx >= len(self.calls):
-                self.begin_tool(function["name"], call["id"])
-            item, chunks = self.calls[idx]
-            prefix = "".join(chunks)
-            args = function["arguments"]
-            if function["name"] != item["name"] or not args.startswith(prefix):
-                raise ModelOutputError("Function call and wire representation disagree")
-            call["id"] = item["call_id"]
-            if len(args) > len(prefix):
-                self.call_delta(item, idx, args[len(prefix) :])
-            self.close_call(dict(item, arguments=args, status="completed"), idx)
-
-    def close_call(self, item, index):
-        pass
-
-
-class Responses(FunctionStream):
+class Responses:
     def __init__(self, body: dict, send, *, scope: tuple = ("local", ""), conv_id: str | None = None):
         public_tools = [t for t in normalize_public_tools(body.get("tools")) if t.get("type") == "function"]
         pub_tool_choice, _, _ = normalize_public_tool_choice(body.get("tool_choice"), public_tools)
@@ -601,6 +545,7 @@ class Responses(FunctionStream):
         self.include = validate_include(body.get("include"))
         self.summary_mode = summary_val
         self.started_stream = False
+        self.on_start = None
         self.base = dict(
             id=uid("resp"),
             object="response",
@@ -640,7 +585,8 @@ class Responses(FunctionStream):
         self.seq = 0
         self.message = self.reason = None
         self.summary_streaming = False
-        self.init_tools(body.get("max_tool_calls"))
+        self.max_tool_calls = body.get("max_tool_calls")
+        self.on_tool_start = self.on_reasoning_start = None
         self.output = []
         self.thought = []
         self.body_parts = []
@@ -653,6 +599,13 @@ class Responses(FunctionStream):
             self.send(dict(type=kind, sequence_number=self.seq, **fields), kind)
             self.seq += 1
 
+    def failed(self, message, detail=None):
+        # The SDK validates error.code against a fixed enum on stored and streamed responses.
+        error = dict(code="server_error", message=message)
+        if detail:
+            error["detail_code"] = detail
+        return dict(self.base, status="failed", error=error)
+
     def emit_queued(self):
         self.event("response.queued", response=dict(self.base, status="queued"))
 
@@ -663,6 +616,8 @@ class Responses(FunctionStream):
         self.base["status"] = "in_progress"
         self.event("response.created", response=self.base)
         self.event("response.in_progress", response=self.base)
+        if self.on_start:
+            self.on_start()
 
     def video_call(self, call):
         self.start()
@@ -673,6 +628,7 @@ class Responses(FunctionStream):
         return result
 
     def reasoning(self, text):
+        self.start()
         if self.reason is None:
             if self.on_reasoning_start:
                 self.on_reasoning_start()
@@ -796,6 +752,7 @@ class Responses(FunctionStream):
         )
 
     def text(self, text):
+        self.start()
         if not self.message:
             self.begin_text()
         self.body_parts.append(text)
@@ -860,7 +817,17 @@ class Responses(FunctionStream):
         calls = reply.get("tool_calls", [])
         if self.max_tool_calls is not None:
             calls = calls[: self.max_tool_calls]
-        self.reconcile(calls, status == "completed")
+        # Only emit complete, validated calls. Never expose speculative parameters to an agent.
+        if calls and status == "completed":
+            if self.on_tool_start:
+                self.on_tool_start()
+            for idx, call in enumerate(calls):
+                fn = call["function"]
+                item = dict(id=uid("fc"), call_id=call["id"], name=fn["name"],
+                            arguments="", type="function_call", status="in_progress")
+                self.open_call(item, idx)
+                self.call_delta(item, idx, fn["arguments"])
+                self.close_call(dict(item, arguments=fn["arguments"], status="completed"), idx)
         output = self.output
         cached = usage["prompt_tokens_details"]["cached_tokens"]
         metrics = dict(

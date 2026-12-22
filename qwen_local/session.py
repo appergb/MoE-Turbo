@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -36,6 +37,7 @@ from qwen_local.streaming import LoopGuard, TokenStream
 from qwen_local.vision import Picture, expand
 
 MODEL = "Qwen4-35B-A3B"
+MODEL_IDS = {MODEL.lower(), "qwen/" + MODEL.lower(), "qwen-lo/" + MODEL.lower(), "qwen4-local"}
 RESIDENT_CONTEXT = MAX_CONTEXT
 RUNTIME_CONFIG = load_config()
 
@@ -265,12 +267,16 @@ def normalize_tools(tools):
 class ModelOutputError(RuntimeError):
     """Invalid or incomplete generated markup. The original request may be retried."""
 
+    def __init__(self, message, code="invalid_model_output"):
+        super().__init__(message)
+        self.code = code
 
-class LoopDetected(Cancelled):
-    """Raised when LoopGuard trips; inherits Cancelled so dispatch.py stops the native slot cleanly."""
+
+class LoopDetected(ModelOutputError):
+    """NativeBatch stops the slot in its finally block."""
 
     def __init__(self, reason: str):
-        super().__init__(reason)
+        super().__init__(reason, "generation_loop")
         self.reason = reason
 
 
@@ -293,35 +299,84 @@ def _canonical_assistant_signature(msg):
     }
 
 
+def _parse_tool(block, schema):
+    """Decode one control-delimited call. Never guess missing arguments."""
+    if block.startswith("{"):
+        obj = json.loads(block)
+        name, args = obj["name"], obj["arguments"]
+        if isinstance(args, str):
+            args = json.loads(args)
+        if not isinstance(name, str) or not name.strip() or not isinstance(args, dict):
+            raise ValueError
+        return name, args
+
+    fn = re.fullmatch(r"<function=([^<>\r\n]+)>(.*)</function>", block, re.S)
+    if not fn or not (name := fn[1].strip()):
+        raise ValueError
+    body = fn[2].strip()
+    args = {}
+    pos = 0
+    while pos < len(body):
+        match = _PARAMETER.match(body, pos)
+        if not match or not (key := match[1].strip()) or key in args:
+            raise ValueError
+        value = match[2]
+        if "<parameter=" in value:
+            raise ValueError
+        spec = schema.get(name, {}).get(key)
+        if not isinstance(spec, dict) or spec.get("type") != "string":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                pass
+        args[key] = value
+        pos = match.end()
+    return name, args
+
+
+_PARAMETER = re.compile(r"<parameter=([^<>\r\n]+)>(?:\r?\n)?(.*?)(?:\r?\n)?</parameter>\s*", re.S)
+
+
 def parse_completion(tok, effort, raw, tools):
-    generated = raw["ids"]
-    if raw["finish"] != "stop":
-        return raw["answer"].split("<tool_call>", 1)[0], []
-    header = [248068, 248069] if effort == "off" else [248068]
+    ids = raw["ids"]
+    stopped = raw["finish"] == "stop"
+    start = 0
+    if effort != "off":
+        if 248069 not in ids:
+            if stopped:
+                raise ModelOutputError("Unclosed reasoning", "incomplete_reasoning")
+            return "", []
+        start = ids.index(248069) + 1
+    elif ids and ids[0] == 248069:
+        start = 1
+    # Literal tag text in code samples is ordinary data, only control IDs delimit calls.
     try:
-        parsed = tok.parse_response(header + generated, tok)
-    except ValueError as exc:
-        raise ModelOutputError("The model returned an incomplete reasoning or tool block") from exc
-    schema = {f["function"]["name"]: f["function"]["parameters"].get("properties", {}) for f in tools}
+        pos = ids.index(248058, start)
+    except ValueError:
+        pos = len(ids)
+    text = tok.model.decode(ids[start:pos])
+    if not stopped or pos == len(ids):
+        return text, []
+    schema = {f["function"]["name"]: f["function"]["parameters"].get("properties") or {} for f in tools}
     calls = []
-    public = parsed["tool_calls"]
-    literals = tok.tool_literals(header + generated) if public else ()
-    for c, (name, values) in zip(public, literals, strict=True):
-        if name != c["name"]:
-            raise ModelOutputError("The model returned a malformed tool call")
-        args = c["arguments"]
-        for k in args:
-            spec = schema.get(name, {}).get(k, {})
-            if isinstance(spec, dict) and spec.get("type") == "string":
-                args[k] = values[k]
-        calls.append(
-            dict(
+    try:
+        while pos < len(ids):
+            end = ids.index(248059, pos + 1)
+            name, args = _parse_tool(tok.model.decode(ids[pos + 1:end]).strip(), schema)
+            calls.append(dict(
                 id="call_" + secrets.token_hex(12),
                 type="function",
-                function=dict(name=c["name"], arguments=json_text(args)),
-            )
-        )
-    return parsed["content"] or "", calls
+                function=dict(name=name, arguments=json_text(args)),
+            ))
+            try:
+                pos = ids.index(248058, end + 1)
+            except ValueError:
+                pos = len(ids)
+            if tok.model.decode(ids[end + 1:pos]).strip():
+                raise ValueError
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise ModelOutputError("Malformed function call", "invalid_tool_call") from exc
+    return text, calls
 
 
 def digest(session, effort, tools, messages):
@@ -723,7 +778,7 @@ class LocalSession:
             raise
 
     def _encode(self, req, session):
-        if req.get("model", MODEL).lower() not in (MODEL.lower(), "qwen/" + MODEL.lower(), "qwen4-local"):
+        if req.get("model", MODEL).lower() not in MODEL_IDS:
             raise ValueError("Unknown model")
         if req.get("n", 1) != 1 or req.get("stop") or req.get("logprobs"):
             raise ValueError("Only one text completion without custom stop strings or logprobs is supported")
@@ -853,7 +908,6 @@ class LocalSession:
 
         def on_loop(reason):
             print("loop_guard_tripped", dict(request=job.number, generated=job.generated, reason=reason), flush=True)
-            job.cancelled.set()
             raise LoopDetected(reason)
 
         loop_guard = LoopGuard(json_mode=validator is not None)
@@ -863,7 +917,6 @@ class LocalSession:
             None if validator else on_text,
             decode,
             sink=job.sink,
-            tools=tools,
             loop_guard=loop_guard,
             on_loop=on_loop,
         )
@@ -874,21 +927,30 @@ class LocalSession:
             try:
                 text, calls = parse_completion(self.tok, effort, raw, tools)
                 if raw["finish"] == "stop":
+                    if not calls and not text.strip():
+                        raise ModelOutputError("Empty response", "empty_model_output")
                     if tool_choice == "required" and not calls:
-                        raise ModelOutputError("Missing required function call")
+                        raise ModelOutputError("Missing required function call", "missing_tool_call")
+                    offered = {t["function"]["name"] for t in tools}
                     for call in calls:
                         fn = call["function"]
+                        if fn["name"] not in offered:
+                            raise ModelOutputError("Function not offered", "unknown_tool")
                         if fn["name"] in strict and not strict[fn["name"]].is_valid(
                             json.loads(fn["arguments"])
                         ):
-                            raise ModelOutputError("Function arguments do not match schema")
+                            raise ModelOutputError("Function arguments do not match schema", "tool_schema_mismatch")
                     if validator and not calls:
+                        # Accept a single fenced JSON document, never extract JSON from surrounding prose.
+                        fenced = re.fullmatch(r"\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```\s*", text, re.I | re.S)
+                        if fenced:
+                            text = fenced[1]
                         value = json.loads(text)
                         json_text(value)
                         if not validator.is_valid(value):
-                            raise ModelOutputError("Output schema mismatch")
-            except (ValueError, KeyError) as exc:
-                raise ModelOutputError("Invalid model-generated markup or JSON") from exc
+                            raise ModelOutputError("Output schema mismatch", "output_schema_mismatch")
+            except (ValueError, KeyError, RecursionError) as exc:
+                raise ModelOutputError("Invalid model-generated JSON", "invalid_json_output") from exc
         except (ConnectionError, TimeoutError, Cancelled):
             with self.lock:
                 self.counters["canceled"] += 1
@@ -911,9 +973,6 @@ class LocalSession:
                 self.history.mark_boundaries(
                     session, ids, reply["reasoning_content"], t_ids
                 )
-        if job.sink and calls:
-            for call, (item, _) in zip(calls, job.sink.calls):
-                call["id"] = item["call_id"]
         if validator and on_text and text:
             on_text(text)
         if calls:

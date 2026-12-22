@@ -23,6 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 from python_multipart.multipart import parse_options_header
 
+from qwen_local.compat import ENDPOINTS, ENDPOINT_TYPES
 from qwen_local.config import load_config
 from qwen_local.extract import BINARY, OFFICE, SPREADSHEETS, TEXT_LIMIT, VIDEO
 from qwen_local.lowbit_engine import env
@@ -44,8 +45,9 @@ IMAGES = "png jpeg jpg webp gif bmp tif tiff".split()
 CAPABILITIES = dict(
     protocol="openai_responses_v1",
     authentication="bearer_api_key",
+    protocols=ENDPOINT_TYPES,
     endpoints=[
-        "/v1/responses",
+        *ENDPOINTS,
         "/v1/responses/compact",
         "/v1/responses/input_tokens",
         "/v1/conversations",
@@ -57,7 +59,7 @@ CAPABILITIES = dict(
         "/v1/ready",
         "/health",
     ],
-    gateway_prefixes=["/v1", "/openai/v1"],
+    gateway_prefixes=["/v1", "/openai/v1", "/anthropic/v1", "/v1beta"],
     input=["input_text", "input_image", "input_file", "input_video_reference", "item_reference"],
     image_detail=["auto", "low", "high", "original"],
     video_read=["server", "client"],

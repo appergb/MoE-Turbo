@@ -55,9 +55,9 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 最新进展（2026-12-22）：纯 OpenAI Responses API 网关 + Phase 8 精度与长上下文优化 + 分块常驻预填充生产优化已合入 `main`！**
+> **🚀 最新进展（2026-12-22）：多协议推理网关 + Phase 8 精度与长上下文优化 + 分块常驻预填充生产优化已合入 `main`！**
 >
-> - **服务架构升级**：重构为纯 OpenAI **Responses API (`POST /v1/responses` 及 `/openai/v1/*`)** 生产网关（已移除 `/v1/chat/completions` 与旧版桌面/便携脚本），支持常量时间 SHA-256 多 Key `Bearer` 鉴权与租户隔离、`/v1/conversations`、明文思考摘要回放（无加密思考链）及 `16` 图活跃视觉滑窗（详见 [DEPLOYMENT.md](DEPLOYMENT.md)）。
+> - **服务架构升级**：提供 OpenAI Responses、Chat、文本 Completions、Anthropic Messages 与 Gemini 内容生成接口，支持常量时间 SHA-256 多 Key `Bearer` 鉴权与租户隔离、`/v1/conversations`、明文思考摘要回放（无加密思考链）及 `16` 图活跃视觉滑窗（详见 [DEPLOYMENT.md](DEPLOYMENT.md)）。
 > - **精度与智力全面升级（相对 BF16 基准 3,591 位置 Top-1：`89.17% → 90.09%`，Code `100.00%`）**：
 >   - **PLE 知识表**：`IQ4_NL` → **`Q8_0`**（行误差 `7.58% → 0.53%`，提升 `14×`）
 >   - **Hyper-Connections (HC)**：关闭 `--hc-fp8`，改为原生 **`Q8_0`**（`STRATA_POLY_HC_NATIVE=1`）
@@ -190,16 +190,22 @@ with client.responses.stream(
     for event in stream:
         if event.type == "response.output_text.delta":
             print(event.delta, end="", flush=True)
+        elif event.type in ("response.failed", "response.incomplete"):
+            raise RuntimeError(event.type)
+    if stream.get_final_response().status != "completed":
+        raise RuntimeError("Incomplete response")
 ```
 
-### 4. 主流 AI 编程与效率工具全兼容
+### 4. 客户端与 Agent 接入
 
-| 客户端 / Agent 框架 | 接入方式 | 支持状态 |
-| :--- | :--- | :---: |
-| **Cline / Roo Code** | OpenAI Compatible · `http://127.0.0.1:8051/v1` | ✅ 完美支持（高频 Tool Calling + 缓存提速） |
-| **OpenCode / Continue** | OpenAI Compatible · `Qwen4-35B-A3B` | ✅ 完美支持（1M 上下文代码库级理解） |
-| **Cherry Studio / Chatbox** | 自定义 OpenAI 服务 | ✅ 完美支持（深度思考 + 原生图文多模态） |
-| **Codex CLI / OpenAI Agents SDK** | 标准 `/v1/responses` | ✅ 完美支持（流式输出 + 结构化 JSON） |
+| 客户端协议 | 路径 |
+| --- | --- |
+| OpenAI Responses | `/v1/responses` |
+| OpenAI Chat 与文本补全 | `/v1/chat/completions`、`/v1/completions` |
+| Anthropic Messages | `/v1/messages`、`/v1/messages/count_tokens` |
+| Gemini | `/v1beta/models/Qwen4-35B-A3B:generateContent`、`:streamGenerateContent?alt=sse` |
+
+带工具或结构化输出的前台请求默认先校验再发流。HTTP 200 只表示流已启动，Agent 需检查终止事件后再使用结果。详见[兼容范围、首包延迟与错误处理](DEPLOYMENT.md#协议与流式错误处理)。
 
 ---
 
@@ -212,7 +218,7 @@ with client.responses.stream(
   - [x] 1,048,576 上下文窗口与 99.80% Agent 前缀缓存生产验证
   - [x] Windows 一键离线便携包与中文部署配置指南公开发布
 - [x] **Phase 2 — 完整工程源代码正式开源（✅ `v1.1.1-turbo` + Responses API 重构已合入）**
-  - [x] 开源纯 OpenAI Responses API 网关、多租户鉴权、`config/context.txt` 动态上下文、方案 B 多模态 16 图滑窗（`serve.py`, `qwen_local/`, `deploy/`）
+  - [x] 开源多协议推理网关、多租户鉴权、`config/context.txt` 动态上下文、方案 B 多模态 16 图滑窗（`serve.py`, `qwen_local/`, `deploy/`）
   - [x] 合并 Phase 8 精度与长上下文调度（PLE `Q8_0` · HC 原生 `Q8_0` · 主干无损 Q8_0 平面重排（`--dense-requant off`） · `--kv-block-cache 4096` · DXGI 显存保护）与单元测试（`tests/`）
 - [x] **Phase 3 — 跨平台生态扩展（🚧 进行中）**
   - [x] Linux / CUDA 一键生产部署支持（`deploy/linux/`）

@@ -45,6 +45,7 @@ STATIC_FILES = (
     "qwen_local/edition.json",
     "qwen_local/package.json",
     "qwen_local/api_protocol.py",
+    "qwen_local/compat.py",
     "qwen_local/conversations.py",
     "qwen_local/dashboard.py",
     "qwen_local/dispatch.py",
