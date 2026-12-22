@@ -8,7 +8,11 @@ config/*.local.*
 # Model weights, binaries, and large archives (hosted on Google Drive / Releases)
 lowbit/
 python/
-Qwen4-35B-A3B/
+Qwen4-35B-A3B/*
+!Qwen4-35B-A3B/encoding_qwen4.py
+!Qwen4-35B-A3B/tokenization_qwen4.py
+!Qwen4-35B-A3B/tiktoken.model
+!Qwen4-35B-A3B/tokenizer_config.json
 *.gguf
 *.safetensors
 *.exe
