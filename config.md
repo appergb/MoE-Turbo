@@ -1,22 +1,4 @@
-# Qwen4 runtime configuration
-
-This file is the versioned source of non-secret runtime configuration. The JSON
-block is parsed and validated before the gateway starts. Paths are relative to
-the repository root. API key material stays in the file named by
-`paths.api_keys_file` and is never stored here.
-
-The DFlash2 screen vocabulary uses `0` for the full model vocabulary. This
-preserves CJK and other high-ID tokens. A smaller language-specific vocabulary
-may be tested later as an explicit benchmarked override.
-
-For a controlled A/B run, `QWEN_DF2_SCREEN_VOCAB=98304` is accepted as an
-explicit process override. It is not used by the default production profile.
-
-Runtime precedence is explicit CLI override, then documented compatibility
-environment override, then this file. `config/context.txt` remains the user
-editable context override and takes precedence over `model.context_default`.
-Secrets are loaded from `paths.api_keys_file` or explicit secret inputs and are
-never written into this file.
+# Qwen4 runtime configuration (validated by `qwen_local/config.py`; secrets never live here)
 
 ```json
 {
@@ -37,7 +19,7 @@ never written into this file.
     "parallel": 1,
     "threads": 24,
     "idle_seconds": 0,
-    "warm": false,
+    "warm": true,
     "max_body_mib": 128,
     "keepalive_seconds": 8,
     "request_timeout_seconds": 90,
@@ -55,13 +37,16 @@ never written into this file.
     "default_max_output_tokens": 131072
   },
   "native": {
-    "dense_requant": "q6_k",
-    "snap_dtype": "f32",
+    "dense_requant": "off",
+    "snap_dtype": "bf16",
     "checkpoint_dtype": "q8_0",
     "draw_temp": 0.7,
     "cold_lut": "off",
     "cold_lut_ram_mib": 0,
-    "eos_ids": [248044, 248046],
+    "eos_ids": [
+      248044,
+      248046
+    ],
     "window": 6,
     "prompt_batch_single": 2048,
     "prompt_batch_multi": 1536,
@@ -99,7 +84,7 @@ never written into this file.
       "STRATA_POLY_PROFILE_RO": "1",
       "STRATA_POLY_HYBRID_COLD_PCT": "0",
       "STRATA_POLY_TARGET_SCREEN": "1",
-      "STRATA_POLY_DF2_SCREEN_VOCAB": "0",
+      "STRATA_POLY_DF2_SCREEN_VOCAB": "98304",
       "STRATA_POLY_DF2_GEMM_TC": "1",
       "STRATA_POLY_OMNI_TREE": "0",
       "STRATA_POLY_LOOKUP_AIMD": "0",
@@ -115,11 +100,12 @@ never written into this file.
       "QWEN_KV_DEVICE_ROWS": "16384",
       "QWEN_KV_INDEX_BF16": "1",
       "QWEN_QSA_STAGE_MIB": "64",
-      "STRATA_POLY_READ_MIB": "256",
+      "STRATA_POLY_READ_MIB": "512",
       "STRATA_QSA_V3": "1",
       "STRATA_POLY_PREFILL_FAST": "1",
       "STRATA_POLY_HC_UP_FUSED": "1",
-      "STRATA_POLY_HC_NATIVE": "1"
+      "STRATA_POLY_HC_NATIVE": "1",
+      "STRATA_POLY_STAGED_TILES": "8,16,32,64"
     }
   },
   "monitoring": {

@@ -1,6 +1,9 @@
 [Unit]
 Description=Qwen4 host tuning (CPU governor, NVIDIA persistence)
-After=multi-user.target
+Before=multi-user.target
+# Applied before qwen4-responses.service (After=qwen4-tune.service) and before
+# multi-user.target completes; an After=multi-user.target line here creates an
+# ordering cycle and systemd drops the API service from boot.
 
 [Service]
 Type=oneshot

@@ -70,8 +70,8 @@ class ProductionFixture:
 
 
 class TestProductionAPI(unittest.TestCase):
-    KEY_A = "sk-prod-tenant-alpha-1234567890abcdef"
-    KEY_B = "sk-prod-tenant-bravo-fedcba0987654321"
+    KEY_A = "test-key-tenant-a"
+    KEY_B = "test-key-tenant-b"
 
     @classmethod
     def setUpClass(cls):

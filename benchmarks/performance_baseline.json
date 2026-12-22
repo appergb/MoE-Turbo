@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "qwen4-agent-baseline-2026-12-20",
+  "description": "Best recorded agent workload baseline on RTX 4070 Laptop 8GB (runtime/benchmarks/qwen-agent-baseline-*.json). Current runtime must not regress beyond the tolerance below.",
+  "engine_sha256": "55833aa8bdc42d6473508236f861690632274864a46e17d73ca21474e79f7278",
+  "configuration": {
+    "server_warm": true,
+    "snap_dtype": "bf16",
+    "STRATA_POLY_DF2_SCREEN_VOCAB": "98304",
+    "server_parallel": 1,
+    "server_threads": 24
+  },
+  "suites": {
+    "agent_4way": {
+      "tasks": ["coding", "reasoning", "tool_call"],
+      "concurrency": 4,
+      "requests": 6,
+      "max_regression_ratio": 0.05,
+      "mean_decode_tps": 127.72,
+      "median_decode_tps": 126.1533,
+      "output_tokens_per_second": 120.8976,
+      "p50_latency_seconds": 10.5545
+    },
+    "long_context_256k": {
+      "requests": 1,
+      "target_tokens": 262144,
+      "max_regression_ratio": 0.05,
+      "decode_tps": 128.8003,
+      "ttft_seconds": 100.5359,
+      "prefill_ms": 100286.9,
+      "needle_recalled": true
+    }
+  },
+  "capability_1m": {
+    "target_tokens_min": 1000000,
+    "require_completed": true,
+    "require_needle_recalled": true
+  }
+}

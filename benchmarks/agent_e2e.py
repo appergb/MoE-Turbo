@@ -382,7 +382,12 @@ def run_task(
                     context_tokens=None,
                     target_tokens=context_target,
                 )
-            body, actual, needle = long_context(client, context_target, session)
+            max_output_tokens = 256
+            # Leave room for the requested output inside the advertised context.
+            limit = context_target
+            if capacity is not None:
+                limit = min(limit, capacity - max_output_tokens - 128)
+            body, actual, needle = long_context(client, limit, session)
             response, elapsed, ttft, events = client.response(
                 {
                     "model": MODEL,
@@ -391,7 +396,7 @@ def run_task(
                     "stream": True,
                     "store": True,
                     "prompt_cache_key": session,
-                    "max_output_tokens": 256,
+                    "max_output_tokens": max_output_tokens,
                 }
             )
             record = result_record(task=task, session=session, response=response, elapsed=elapsed, ttft=ttft, context_tokens=actual, target_tokens=context_target, events=len(events))

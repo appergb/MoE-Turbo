@@ -41,7 +41,7 @@ ipconfig
 
 ### 第 2 步：从 MacBook 一键远程部署到 Windows RTX 4070
 
-在仓库根目录运行自动化推送脚本（会自动定位 Windows 上的 `qwen4-sm89.exe` 所在目录、备份旧代码、清理 20 个旧版冗余脚本、保留已有 `config\context.txt` 与 `config\api_keys.txt`、注册 `Qwen4ResponsesAPI` 守护服务并跑完 6 项上线自检）：
+在仓库根目录运行自动化推送脚本（会自动定位 Windows 上的 `qwen4-sm89.exe` 所在目录、备份旧代码、清理 20 个旧版冗余脚本、保留已有 `config\context.txt` 与 `config\api_keys.txt`、注册 `Qwen4ResponsesAPI` 守护服务并跑完 8 项上线验收自检）：
 
 ```bash
 cd <repo-root>
@@ -58,7 +58,7 @@ cd <repo-root>
 
 ### 第 3 步：绑定公网域名与 HTTPS 加密网关（对外提供线上服务）
 
-推理引擎默认仅监听本机回环 `127.0.0.1:8051`，通过以下任一方案安全暴露公网 HTTPS 接口：
+推理引擎按 `config.md` 绑定 `0.0.0.0:8051`（Windows 防火墙默认不放行该端口，仅本机及反向代理可达），通过以下任一方案安全暴露公网 HTTPS 接口：
 
 #### 方案 A：Cloudflare Tunnel（无公网 IP 首选，一条命令开通公网 HTTPS）
 1. 在 Cloudflare Zero Trust 控制台创建一个 Tunnel，将 Public Hostname `<YOUR_API_DOMAIN>` 的上游指向本机 `8051` 端口，复制生成的 `TunnelToken`。
@@ -89,13 +89,13 @@ cd <repo-root>
 .\deploy\Manage-ApiKeys.ps1 -Action revoke -Match "client_alpha" -ReloadService
 ```
 
-#### 2. 从任意外部机器执行 6 项生产验收测试
+#### 2. 从任意外部机器执行 8 项生产验收测试
 ```bash
 python3 deploy/Verify-Production.py \
   --base-url https://<YOUR_API_DOMAIN> \
-  --api-key sk-qwen4-primary-xxxxxxxxxxxxxxxx
+  --api-key <YOUR_API_KEY>
 ```
-脚本将依次核验：`/health` 与 `/v1/ready` 探针、无 Key 请求 `401` 拦截、旧协议 `/v1/chat/completions` `404` 下线、流式 SSE 深度思考 + 摘要、受限函数工具调用（`allowed_tools`）以及 `/v1/conversations` 有状态会话生命周期。
+脚本将依次核验：`/health` 与 `/v1/ready` 探针、无 Key 请求 `401` 拦截、旧协议 `/v1/chat/completions` `404` 下线、流式 SSE 深度思考 + 摘要、受限函数工具调用（`allowed_tools`）、`/v1/conversations` 有状态会话生命周期、认证 `/v1/metrics` 指标接口以及只读监控面板 `/dashboard`。
 
 ## 三、外部客户端标准接入示例（OpenAI 官方 SDK / Codex CLI / Agents SDK）
 
@@ -106,7 +106,7 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="https://<YOUR_API_DOMAIN>/v1",
-    api_key="sk-qwen4-primary-xxxxxxxxxxxxxxxx",
+    api_key="<YOUR_API_KEY>",
 )
 
 with client.responses.stream(

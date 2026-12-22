@@ -11,6 +11,8 @@ install -m 644 "$D/qwen4-tune.service" /etc/systemd/system/qwen4-tune.service
 sed -e "s|__USER__|$USR|; s|__REPO__|$REPO|; s|__PYTHON__|$PY|" "$D/qwen4-responses.service" > /etc/systemd/system/qwen4-responses.service
 systemctl daemon-reload
 systemctl reset-failed qwen4-responses 2>/dev/null || true
-systemctl enable --now qwen4-tune.service qwen4-responses.service
+systemctl enable qwen4-tune.service qwen4-responses.service
+systemctl restart qwen4-tune.service
+systemctl restart qwen4-responses.service
 systemctl set-default multi-user.target
 echo "installed; logs: journalctl -u qwen4-responses -f  |  $REPO/runtime/server.log"

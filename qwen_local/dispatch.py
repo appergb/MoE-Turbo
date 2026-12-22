@@ -157,6 +157,7 @@ class NativeBatch:
         self.consecutive_capacity_errors = 0
         self.active_budget = MAX_CONTEXT + 98304
         self.native_stats = {}
+        self.native_prefill = {}
         self.reader = threading.Thread(target=self._read, name="poly-batch-reader", daemon=True)
         self.reader.start()
 
@@ -175,6 +176,7 @@ class NativeBatch:
                 native_failure=self.fault,
                 active_token_budget=self.active_budget,
                 native_last_decode=self.native_stats,
+                native_last_prefill=self.native_prefill,
             )
 
     def _write(self, header, payload=None):
@@ -239,25 +241,93 @@ class NativeBatch:
                 self.last_progress = time.monotonic()
                 if line.startswith(b"TTRACE "):
                     ev = json.loads(line[7:])
-                    if ev.get("batch"):
-                        self.peak = max(self.peak, ev.get("active_slots", 0))
+                    kind = ev.get("kind", "")
+                    # Solo and batch requests both emit TTRACE events. Keep the latest
+                    # decode window (or finished request summary) for monitoring; the
+                    # gateway never blocks the inference path to collect these counters.
+                    if kind == "decode_window":
+                        if ev.get("batch"):
+                            self.peak = max(self.peak, ev.get("active_slots", 0))
                         self.native_stats = {
                             k: ev[k]
                             for k in (
                                 "tokens",
+                                "total_generated",
                                 "steps",
                                 "active_slots",
+                                "solo_df2",
                                 "dur_ms",
                                 "drafts_offered",
                                 "drafts_accepted",
                                 "gpu_experts",
                                 "cpu_experts",
+                                "tmac_cpu_experts",
                                 "expert_cache_hits",
                                 "expert_cache_misses",
                                 "htod_bytes",
+                                "htod_count",
+                                "cpu_ms",
+                                "route_wait_ms",
+                                "stage_wait_ms",
+                                "wide_cap",
+                                "wide_backoffs",
                             )
                             if k in ev
                         }
+                    elif kind == "prefill_chunk":
+                        self.native_prefill = {
+                            k: ev[k]
+                            for k in (
+                                "tokens_done",
+                                "chunk_tokens",
+                                "dur_ms",
+                                "gpu_experts",
+                                "cpu_experts",
+                                "tmac_cpu_experts",
+                                "htod_bytes",
+                                "htod_count",
+                                "cpu_ms",
+                                "route_wait_ms",
+                                "stage_wait_ms",
+                                "reused",
+                                "slice_chunk",
+                                "slice_ewma_ms",
+                            )
+                            if k in ev
+                        }
+                        self.native_prefill["kind"] = "prefill_chunk"
+                    elif kind == "request_done":
+                        self.native_stats = {
+                            k: ev[k]
+                            for k in (
+                                "gpu_experts",
+                                "cpu_experts",
+                                "tmac_cpu_experts",
+                                "batch_cached",
+                                "batch_staged",
+                                "swapped_experts",
+                                "ahead_sent",
+                                "ahead_used",
+                                "htod_bytes",
+                                "htod_count",
+                                "cpu_ms",
+                                "route_wait_ms",
+                                "stage_wait_ms",
+                                "prompt_tokens",
+                                "reused",
+                                "prompt_read",
+                                "prompt_ms",
+                                "generated",
+                                "decode_ms",
+                                "drafts_offered",
+                                "drafts_accepted",
+                                "finish",
+                            )
+                            if k in ev
+                        }
+                        if ev.get("batch"):
+                            self.peak = max(self.peak, ev.get("active_slots", 0))
+                        self.native_stats["kind"] = "request_done"
                     continue
                 with self.cv:
                     self._route(line.split())

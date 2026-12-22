@@ -10,9 +10,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ConfigDir = Split-Path -Parent $KeysFile
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 if (-not (Test-Path $KeysFile)) {
-    Set-Content -Encoding UTF8 -Path $KeysFile -Value "# Qwen4 Production API Keys (one Bearer token per line)"
+    [System.IO.File]::WriteAllText($KeysFile, "# Qwen4 Production API Keys (one Bearer token per line)`r`n", $Utf8NoBom)
 }
 
 function New-ApiKey([string]$Label) {
@@ -24,7 +25,7 @@ function New-ApiKey([string]$Label) {
     return "sk-qwen4-$Clean-$Hex"
 }
 
-$Lines = Get-Content -Encoding UTF8 $KeysFile
+$Lines = @(Get-Content -Encoding UTF8 $KeysFile | ForEach-Object { $_.TrimStart([char]0xFEFF) })
 
 switch ($Action) {
     "list" {
@@ -44,7 +45,9 @@ switch ($Action) {
     "add" {
         $Key = New-ApiKey -Label $Tenant
         $Stamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-        Add-Content -Encoding UTF8 -Path $KeysFile -Value "$Key  # tenant=$Tenant created=$Stamp"
+        $Existing = @(Get-Content -Encoding UTF8 -Path $KeysFile | ForEach-Object { $_.TrimStart([char]0xFEFF) })
+        $Existing += "$Key  # tenant=$Tenant created=$Stamp"
+        [System.IO.File]::WriteAllLines($KeysFile, [string[]]$Existing, $Utf8NoBom)
         Write-Host "Issued new API key for tenant '$Tenant':" -ForegroundColor Green
         Write-Host $Key -ForegroundColor Cyan
     }
@@ -61,7 +64,7 @@ switch ($Action) {
                 $Kept += $Ln
             }
         }
-        Set-Content -Encoding UTF8 -Path $KeysFile -Value $Kept
+        [System.IO.File]::WriteAllLines($KeysFile, [string[]]$Kept, $Utf8NoBom)
         Write-Host "Revoked $Removed matching key(s)." -ForegroundColor Yellow
     }
 }
@@ -77,7 +80,7 @@ if ($ReloadService) {
         if (Test-Path $WatchdogJson) {
             $State = Get-Content $WatchdogJson | ConvertFrom-Json
             if ($State.server_pid) { Stop-Process -Id $State.server_pid -Force -ErrorAction SilentlyContinue }
-            Write-Host "Triggered watchdog zero-downtime reload of serve.py." -ForegroundColor Green
+            Write-Host "Triggered watchdog reload of serve.py." -ForegroundColor Green
         }
     }
 }

@@ -140,6 +140,28 @@ def setup_production():
     os.environ["QWEN_KV_INDEX_BF16"] = "1"
 
 
+def build_info_path():
+    """Return the build metadata that matches the executable for this host and architecture."""
+    info_dir = BASE.parent / "native"
+    if not IS_WINDOWS:
+        arch = detected_cuda_arch()
+        stem = executable().stem.removeprefix("qwen4-")
+        candidates = []
+        if arch:
+            candidates.append(info_dir / f"build-info-linux-{arch}.json")
+        if stem:
+            candidates.append(info_dir / f"build-info-linux-{stem}.json")
+        candidates.append(info_dir / "build-info-linux.json")
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate
+    return info_dir / "build-info.json"
+
+
+def build_info():
+    return json.loads(build_info_path().read_bytes())
+
+
 def production_files():
     yield BASE / "mmproj-BF16.gguf", FILES["vision"][2]
     if IS_WINDOWS:
@@ -166,14 +188,7 @@ def production_files():
         ),
     ):
         yield path, local[path.name]
-    info_name = "build-info.json" if IS_WINDOWS else "build-info-linux.json"
-    info_path = BASE.parent / "native" / info_name
-    if not IS_WINDOWS:
-        arch_info = info_path.with_name(
-            f"build-info-linux-{executable().stem.removeprefix('qwen4-')}.json"
-        )
-        if arch_info.is_file():
-            info_path = arch_info
+    info_path = build_info_path()
     if info_path.is_file():
         yield executable(), json.loads(info_path.read_bytes())["installed_sha256"]
 
@@ -308,7 +323,7 @@ def env(context=DEFAULT_CONTEXT, slots=1):
         total_gib = vm.total / (1024**3)
         avail_gib = vm.available / (1024**3)
         mirror_gib = max(6, min(14, int(max(avail_gib - 6.0, 14.0 if total_gib >= 30.0 else 6.0))))
-        if os.name == "nt" and total_gib <= 36.0:
+        if IS_WINDOWS and total_gib <= 36.0:
             n_seqs = (slots + 1) if slots > 1 else 1
             kv_dev_rows = 16384 if slots <= 1 else (8192 if slots <= 3 else 6144)
             host_kv_bytes = sum(
@@ -320,7 +335,7 @@ def env(context=DEFAULT_CONTEXT, slots=1):
             variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", str(pin_gib))
     except Exception:
         mirror_gib = 14
-        if os.name == "nt":
+        if IS_WINDOWS:
             variables.setdefault("STRATA_POLY_MIRROR_PIN_GIB", "3.0")
     variables.setdefault("STRATA_POLY_MIRROR_MAX_GIB", str(mirror_gib))
     for key, value in RUNTIME_CONFIG["native"]["environment_defaults"].items():
@@ -374,6 +389,7 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
         "--model",
         str(model),
         "--serve",
+        "--trace-events",
         "--max-context",
         str(context),
         "--kv",
@@ -448,7 +464,6 @@ def poly_command(key, draft, context, threads, profile, greedy, ple=None, *, slo
             "4",
             "--prompt-cache-every",
             "0",
-            "--trace-events",
         ]
     if ple == "bf16":
         cmd += ["--ple-gguf", str(model_path("ple-bf16"))]

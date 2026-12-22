@@ -8,7 +8,7 @@
   "installed_path": "lowbit/poly/qwen4-sm89.exe",
   "installed_sha256": "55833aa8bdc42d6473508236f861690632274864a46e17d73ca21474e79f7278",
   "patch_path": "native/qwen4-sm89.patch",
-  "patch_sha256": "c4686a3f55ce9502626914d6d24c81d0980e6abb73dca3fa87369c728f8eddb6",
+  "patch_sha256": "6f197371b2e2797d50682a8b764a03e985b4980b7b33bfaff82c78a0107c422c",
   "optimizations": [
     "Hybrid 8P+16E CPU Turbo (24-thread AVX2 + AVX-VNNI IQ8 1-row and x4 kernels)",
     "Partial priority-sorted pinned cold-expert mirror (STRATA_POLY_MIRROR_MAX_GIB)",
@@ -25,6 +25,7 @@
     "Configurable pinned prompt residual buffer cap (STRATA_POLY_READ_MIB=256, eliminates 2 GiB pinned OOM fallback on 32 GiB Windows hosts)",
     "Wide masked-MMA decode MMVQ (STRATA_POLY_WIDE_MMA=1) + Tensor-Core DFlash2 prefill/decode tuning",
     "Hybrid pinned+pageable DDR5 cold-expert mirror (STRATA_POLY_MIRROR_PIN_GIB: keeps 100% cold experts in contiguous DDR5 RAM for full CPU MoE speed while preserving >10.5 GiB Windows WDDM pinned headroom for 1M lossless Q8_0 host KV)",
-    "STRATA_POLY_HC_NATIVE=1: Hyper-Connection rows stay native Q8_0 under --dense-requant"
+    "STRATA_POLY_HC_NATIVE=1: Hyper-Connection rows stay native Q8_0 under --dense-requant",
+    "Chunked resident prompt reads (STRATA_POLY_READ_MIB=512, up to 10 packs in VRAM, no residual host round-trips, mark-slack halves) + per-pack deferred GR residual write"
   ]
 }

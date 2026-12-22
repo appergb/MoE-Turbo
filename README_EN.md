@@ -59,13 +59,13 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 Latest Update (2026-12-19): Pure OpenAI Responses API Gateway, Phase 8 Precision & Long-Context Upgrades, and `config/context.txt` are LIVE on `main`!**
+> **🚀 Latest Update (2026-12-22): Pure OpenAI Responses API Gateway, Phase 8 Precision & Long-Context Upgrades, and Chunked Resident Prefill Optimizations are LIVE on `main`!**
 >
 > - **Pure OpenAI Responses API Gateway**: Refactored to `/v1/responses` & `/openai/v1/*` (`/v1/chat/completions` and legacy desktop/LAN scripts removed) with constant-time SHA-256 multi-key Bearer auth & tenant isolation, `/v1/conversations`, plaintext reasoning replay (no encrypted reasoning), and 16-image active vision sliding window. See [DEPLOYMENT.md](DEPLOYMENT.md).
 > - **Precision Upgrades (`all` Top-1 vs BF16 ref, 3,591 positions: `89.17% → 90.09%`, Code `100.00%`)**:
 >   - **PLE n-gram table**: `IQ4_NL` → **`Q8_0`** (`7.58% → 0.53%` row error vs BF16, `14×` lower)
 >   - **Hyper-Connections (HC)**: `--hc-fp8` removed, native **`Q8_0`** (`STRATA_POLY_HC_NATIVE=1`)
->   - **Dense trunk**: kept **`Q6_K`** (`--dense-requant q6_k`)
+>   - **Dense trunk**: lossless **Q8_0 planar repack** (`--dense-requant off`, no requant loss, faster INT8 Tensor Core prefill)
 >   - **KV / Index / Snap / Checkpoint**: KV **`Q8_0`** · QSA `idx_pool` **`BF16`** · `--snap-dtype bf16` · `--checkpoint-dtype q8_0`
 > - **Long-Context & VRAM Budget Upgrades (180K clean benchmark)**:
 >   - **Bit-exact block cache**: single-slot `>= 64K` auto-enables **`--kv-block-cache 4096 --kv-block-stage-above 0`** (keeps CUDA graphs & DFlash2; `+60%` bulk at 100K, `+61%` at 160K, `+43%` bulk & `+21%` decode at 180.3K)
@@ -74,7 +74,8 @@
 > - **Editable Context Config & Effort Passthrough**:
 >   - Context length lives in **[`config/context.txt`](config/context.txt)** (default **`262144` / 256K**; supports integers `8192`–`1048576`, `0` for 1M, or `128k` / `256k` / `1m`), re-read automatically on every restart.
 >   - **`DEFAULT_EFFORT = None`** (passes through client `reasoning.effort` instead of forcing server-side `xhigh`).
-> - **Note**: Cloud mirrors (Quark Drive, Hugging Face, Google Drive) still host the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is still the 2026-12-17 snapshot pending re-export from the native source tree.
+> - **2026-12-22 Production Inference Optimizations**: Unified `config.md` profile with **chunked resident prefill** (`STRATA_POLY_READ_MIB=512`, ~16K-token chunks, up to 10 resident packs in VRAM eliminating residual PCIe round-trips) and **per-pack deferred GR residual write**; RTX 4070 Laptop 8GB Linux results: 16K prefill **5.33s** (~3,070 tok/s), 64K **19.28s**, 256K needle TTFT **82.1s** with recall, short decode **157 tok/s**, and all 4-way concurrent Agent quality checks passed.
+> - **Note**: Cloud mirrors (Quark Drive, Hugging Face, Google Drive) still host the `v1.1.1-turbo` base archives; `native/qwen4-sm89.patch` is updated to the 2026-12-22 snapshot (chunked resident prefill, deferred GR write, and Linux/CUDA production optimizations).
 
 ---
 
@@ -153,8 +154,11 @@ flowchart LR
 ## 🗺️ Open-Source Roadmap
 
 - [x] **Phase 1**: Verified 8GB VRAM flagship benchmarks & zero-dependency Windows portable package release
-- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, `Q6_K` trunk, `--kv-block-cache 4096`, `config/context.txt`) and pure Responses API gateway
-- [ ] **Phase 3**: Linux / Docker support, multi-GPU presets & live telemetry Web UI
+- [x] **Phase 2**: Full source code drop + Phase 8 precision/long-context upgrades (`PLE Q8_0`, native `Q8_0` HC, lossless `Q8_0` planar trunk with `--dense-requant off`, `--kv-block-cache 4096`, `config/context.txt`) and pure Responses API gateway
+- [x] **Phase 3 — Cross-Platform Expansion (in progress)**:
+  - [x] Linux / CUDA one-command production deployment (`deploy/linux/`)
+  - [x] Read-only monitoring dashboard `/dashboard` and `/v1/metrics`
+  - [ ] Docker image, multi-GPU presets & 12GB / 16GB / 24GB VRAM auto-tiers
 
 ---
 

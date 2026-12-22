@@ -26,6 +26,7 @@ from qwen_local.lowbit_engine import (
     REVISION,
     SERVING_PLE,
     Decode,
+    build_info,
     executable,
     poly_session,
 )
@@ -499,7 +500,7 @@ class LocalSession:
         self.proc = self.batch = self.last = None
         self.runtime = contextlib.ExitStack()
         self.state = "idle"
-        self.build = json.loads((BASE.parent / "native/build-info.json").read_bytes())
+        self.build = build_info()
         self.generation = 0
         self.last_used = time.monotonic()
         self.load_seconds = self.warm_seconds = None

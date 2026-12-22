@@ -77,13 +77,13 @@ dt {{ color: #888; }} dd {{ margin: 0; text-align: right; }}
 <h1>Qwen4 / inference monitor</h1>
 <div class="grid">
 <section><h2>availability</h2><dl><dt>state</dt><dd id="state">—</dd><dt>model</dt><dd id="model">—</dd><dt>active</dt><dd id="active">—</dd><dt>queued</dt><dd id="queued">—</dd></dl></section>
-<section><h2>performance</h2><dl><dt>TTFT</dt><dd id="ttft">—</dd><dt>first text</dt><dd id="first_text">—</dd><dt>decode</dt><dd id="tps">—</dd><dt>prefill</dt><dd id="prefill">—</dd></dl></section>
+<section><h2>performance</h2><dl><dt>TTFT</dt><dd id="ttft">—</dd><dt>first text</dt><dd id="first_text">—</dd><dt>live tok/s</dt><dd id="live_tps">—</dd><dt>decode</dt><dd id="tps">—</dd><dt>prefill</dt><dd id="prefill">—</dd></dl></section>
 <section><h2>cache</h2><dl><dt>prefix hit</dt><dd id="prefix_hit">—</dd><dt>cached tokens</dt><dd id="cached">—</dd><dt>expert hit</dt><dd id="expert_hit">—</dd><dt>GPU experts</dt><dd id="gpu_experts">—</dd></dl></section>
-<section><h2>hardware</h2><dl><dt>GPU use</dt><dd id="gpu_use">—</dd><dt>VRAM</dt><dd id="vram">—</dd><dt>GPU temp</dt><dd id="gpu_temp">—</dd><dt>CPU / RAM</dt><dd id="host">—</dd></dl></section>
+<section><h2>hardware</h2><dl><dt>GPU use</dt><dd id="gpu_use">—</dd><dt>VRAM</dt><dd id="vram">—</dd><dt>GPU temp</dt><dd id="gpu_temp">—</dd><dt>CPU / RAM</dt><dd id="host">—</dd><dt>NVMe</dt><dd id="nvme">—</dd><dt>NVMe R/W</dt><dd id="nvme_io">—</dd></dl></section>
 </div><div id="stamp">waiting for metrics</div></main>
 <script>
 const path = {json.dumps(DASHBOARD_DATA_PATH)};
-const ids = new Set(["state","model","active","queued","ttft","first_text","tps","prefill","prefix_hit","cached","expert_hit","gpu_experts","gpu_use","vram","gpu_temp","host"]);
+const ids = new Set(["state","model","active","queued","ttft","first_text","live_tps","tps","prefill","prefix_hit","cached","expert_hit","gpu_experts","gpu_use","vram","gpu_temp","host","nvme","nvme_io"]);
 const fmt = (v, unit="") => v === null || v === undefined ? "—" : `${{v}}${{unit}}`;
 const pct = v => v === null || v === undefined ? "—" : `${{(100 * v).toFixed(1)}}%`;
 function put(id, value) {{ if (ids.has(id)) document.getElementById(id).textContent = value; }}
@@ -95,6 +95,7 @@ async function refresh() {{
     put("active", d.requests.active); put("queued", d.requests.queued);
     put("ttft", fmt(d.performance.ttft_seconds, " s"));
     put("first_text", fmt(d.performance.first_text_seconds, " s"));
+    put("live_tps", fmt(d.performance.live_tps, " tok/s"));
     put("tps", fmt(d.performance.decode_tps, " tok/s"));
     put("prefill", fmt(d.performance.prefill_ms, " ms"));
     put("prefix_hit", pct(d.performance.prefix_hit_rate));
@@ -106,6 +107,9 @@ async function refresh() {{
     put("vram", g.memory_used_mib == null ? "—" : `${{g.memory_used_mib}} / ${{g.memory_total_mib}} MiB`);
     put("gpu_temp", fmt(g.temperature_c, " °C"));
     put("host", `${{fmt(d.hardware.cpu_percent, "%")}} / ${{fmt(d.hardware.ram_percent, "%")}}`);
+    const n = d.hardware.nvme || {{}};
+    put("nvme", n.percent == null ? "—" : `${{n.percent}}% (${{n.used_gib}} / ${{n.total_gib}} GiB)`);
+    put("nvme_io", n.read_mib_s == null ? "—" : `${{n.read_mib_s}} / ${{n.write_mib_s}} MiB/s`);
     document.getElementById("stamp").textContent = `updated ${{new Date(d.timestamp).toLocaleTimeString()}}`;
   }} catch (e) {{ document.getElementById("stamp").textContent = "metrics unavailable"; }}
 }}
@@ -136,7 +140,8 @@ def load_api_key_digests(*, keys_env: str = "", single_env: str = "", keys_file:
 
 
 class Service(ThreadingHTTPServer):
-    allow_reuse_address = False
+    # A restart during TIME_WAIT must be able to rebind the production port.
+    allow_reuse_address = True
     request_queue_size = 256
     daemon_threads = True
 
@@ -192,22 +197,52 @@ class Service(ThreadingHTTPServer):
         self.monitor_lock = threading.Lock()
         self.monitor_snapshot = {}
         self.monitor_stop = threading.Event()
-        self.monitor_thread = threading.Thread(
-            target=self._monitor_loop, name="qwen-hardware-monitor", daemon=True
-        )
-        self.monitor_thread.start()
+        self.monitor_thread = None
+
+    def ensure_monitor(self):
+        """Start hardware sampling only once monitoring is actually used."""
+        if not MONITORING_CONFIG["enabled"] or self.monitor_thread is not None:
+            return
+        with self.monitor_lock:
+            if self.monitor_thread is None:
+                self.monitor_thread = threading.Thread(
+                    target=self._monitor_loop, name="qwen-hardware-monitor", daemon=True
+                )
+                self.monitor_thread.start()
 
     @staticmethod
-    def _hardware_snapshot():
+    def _hardware_snapshot(prev_io=None, prev_time=None):
         snapshot = {}
+        io_now = None
+        now = time.monotonic()
         try:
             import psutil
 
             snapshot["cpu_percent"] = round(psutil.cpu_percent(interval=None), 1)
-            snapshot["ram_percent"] = round(psutil.virtual_memory().percent, 1)
+            vm = psutil.virtual_memory()
+            snapshot["ram_percent"] = round(vm.percent, 1)
+            snapshot["ram_used_gib"] = round((vm.total - vm.available) / 1024**3, 2)
+            snapshot["ram_total_gib"] = round(vm.total / 1024**3, 2)
+            mount = "C:\\" if os.name == "nt" else "/"
+            disk = psutil.disk_usage(mount)
+            nvme = dict(
+                mount=mount,
+                percent=round(disk.percent, 1),
+                used_gib=round(disk.used / 1024**3, 1),
+                total_gib=round(disk.total / 1024**3, 1),
+            )
+            io_now = psutil.disk_io_counters()
+            if io_now is not None and prev_io is not None and prev_time is not None and now > prev_time:
+                dt = now - prev_time
+                nvme["read_mib_s"] = round((io_now.read_bytes - prev_io.read_bytes) / dt / 1024**2, 1)
+                nvme["write_mib_s"] = round((io_now.write_bytes - prev_io.write_bytes) / dt / 1024**2, 1)
+            else:
+                nvme["read_mib_s"] = None
+                nvme["write_mib_s"] = None
+            snapshot["nvme"] = nvme
         except Exception:
-            snapshot["cpu_percent"] = None
-            snapshot["ram_percent"] = None
+            snapshot.setdefault("cpu_percent", None)
+            snapshot.setdefault("ram_percent", None)
         try:
             proc = subprocess.run(
                 [
@@ -231,12 +266,15 @@ class Service(ThreadingHTTPServer):
                 )
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
-        return snapshot
+        return snapshot, io_now, now
 
     def _monitor_loop(self):
         interval = max(0.1, MONITORING_CONFIG["poll_interval_ms"] / 1000)
+        prev_io = None
+        prev_time = None
         while not self.monitor_stop.is_set():
-            sample = self._hardware_snapshot()
+            sample, io_now, now = self._hardware_snapshot(prev_io, prev_time)
+            prev_io, prev_time = io_now, now
             with self.monitor_lock:
                 self.monitor_snapshot = sample
             self.monitor_stop.wait(interval)
@@ -311,7 +349,7 @@ class Service(ThreadingHTTPServer):
         if not hasattr(self, "gate"):
             return
         self.monitor_stop.set()
-        if getattr(self, "monitor_thread", None) is not threading.current_thread():
+        if getattr(self, "monitor_thread", None) is not None and self.monitor_thread is not threading.current_thread():
             self.monitor_thread.join(timeout=2)
         with self.gate:
             self.worker.close()
@@ -506,6 +544,7 @@ class Handler(BaseHTTPRequestHandler):
         if MONITORING_CONFIG["enabled"] and route_preview in (DASHBOARD_PATH, DASHBOARD_DATA_PATH):
             if not self.common(public_probe=True):
                 return
+            self.server.ensure_monitor()
             if route_preview == DASHBOARD_PATH:
                 body = dashboard_html().encode("utf-8")
                 self.send_response(200)
@@ -676,9 +715,15 @@ class Handler(BaseHTTPRequestHandler):
                 expert_rate_source = "gpu_residency_proxy"
         with self.server.monitor_lock:
             hardware = dict(self.server.monitor_snapshot)
-            if isinstance(hardware.get("gpu"), dict):
-                hardware["gpu"] = dict(hardware["gpu"])
+            for key in ("gpu", "nvme"):
+                if isinstance(hardware.get(key), dict):
+                    hardware[key] = dict(hardware[key])
         ready = bool(status.get("loaded") and status.get("state") in ("ready", "generating"))
+        live_tps = None
+        if isinstance(native.get("tokens"), (int, float)) and isinstance(native.get("dur_ms"), (int, float)) and native["dur_ms"] > 0:
+            live_tps = round(native["tokens"] * 1000.0 / native["dur_ms"], 2)
+        elif isinstance(native.get("generated"), (int, float)) and isinstance(native.get("decode_ms"), (int, float)) and native["decode_ms"] > 0:
+            live_tps = round(max(0, native["generated"] - 1) * 1000.0 / native["decode_ms"], 2)
         return dict(
             timestamp=time.time(),
             model=MODEL,
@@ -692,6 +737,7 @@ class Handler(BaseHTTPRequestHandler):
                 ttft_seconds=last.get("first_token_s"),
                 first_text_seconds=last.get("first_text_s"),
                 decode_tps=last.get("tps"),
+                live_tps=live_tps if live_tps is not None else last.get("tps"),
                 prefill_ms=last.get("prefill_ms"),
                 prefix_hit_rate=prefix_hit_rate,
                 cached_tokens=cached_tokens,
@@ -704,6 +750,11 @@ class Handler(BaseHTTPRequestHandler):
                 cache_rate_source=expert_rate_source,
                 gpu_experts=native.get("gpu_experts"),
                 cpu_experts=native.get("cpu_experts"),
+                tmac_cpu_experts=native.get("tmac_cpu_experts"),
+                htod_bytes=native.get("htod_bytes"),
+                cpu_ms=native.get("cpu_ms"),
+                draft_offered=native.get("drafts_offered"),
+                draft_accepted=native.get("drafts_accepted"),
             ),
             hardware=hardware,
         )
@@ -1384,7 +1435,7 @@ def main():
     p.add_argument("--idle-seconds", type=int, default=RUNTIME_CONFIG["server"]["idle_seconds"])
     p.add_argument("--threads", type=int, default=int(os.getenv("QWEN_THREADS", str(RUNTIME_CONFIG["server"]["threads"]))))
     p.add_argument("--df2-screen-vocab", type=int, default=None, help="explicit DFlash2 screen vocabulary override for A/B experiments (0 = full vocabulary)")
-    p.add_argument("--warm", action="store_true", default=RUNTIME_CONFIG["server"]["warm"])
+    p.add_argument("--warm", action=argparse.BooleanOptionalAction, default=RUNTIME_CONFIG["server"]["warm"])
     args = p.parse_args()
     if not 0 <= args.threads <= 64 or args.idle_seconds < 0:
         p.error("invalid threads or idle time")

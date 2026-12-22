@@ -145,7 +145,10 @@ def start(args):
         cmd.extend(["--context-file", str(args.context_file)])
     if getattr(args, "allow_anonymous", False):
         cmd.append("--allow-anonymous")
-    if not args.lazy and RUNTIME_CONFIG["server"]["warm"]:
+    warm = not args.lazy and RUNTIME_CONFIG["server"]["warm"]
+    if args.lazy:
+        cmd.append("--no-warm")
+    elif warm:
         cmd.append("--warm")
     if LOG.exists() and LOG.stat().st_size > 32 << 20:
         LOG.replace(LOG.with_suffix(".previous.log"))
@@ -172,7 +175,7 @@ def start(args):
         if data and data.get("version") == "qwen4-api/2":
             info["pid"] = data["pid"]
             STATE.write_text(json.dumps(info, indent=2), encoding="utf-8")
-            if args.lazy or (data.get("loaded") and data.get("state") != "warming"):
+            if not warm or (data.get("loaded") and data.get("state") != "warming"):
                 show(data)
                 return
     if proc.poll() is not None:

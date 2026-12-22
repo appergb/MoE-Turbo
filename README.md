@@ -59,13 +59,13 @@
 ---
 
 > [!IMPORTANT]
-> **🚀 最新进展（2026-12-19）：纯 OpenAI Responses API 网关 + Phase 8 精度与长上下文优化 + `config/context.txt` 独立配置已合入 `main`！**
+> **🚀 最新进展（2026-12-22）：纯 OpenAI Responses API 网关 + Phase 8 精度与长上下文优化 + 分块常驻预填充生产优化已合入 `main`！**
 >
 > - **服务架构升级**：重构为纯 OpenAI **Responses API (`POST /v1/responses` 及 `/openai/v1/*`)** 生产网关（已移除 `/v1/chat/completions` 与旧版桌面/便携脚本），支持常量时间 SHA-256 多 Key `Bearer` 鉴权与租户隔离、`/v1/conversations`、明文思考摘要回放（无加密思考链）及 `16` 图活跃视觉滑窗（详见 [DEPLOYMENT.md](DEPLOYMENT.md)）。
 > - **精度与智力全面升级（相对 BF16 基准 3,591 位置 Top-1：`89.17% → 90.09%`，Code `100.00%`）**：
 >   - **PLE 知识表**：`IQ4_NL` → **`Q8_0`**（行误差 `7.58% → 0.53%`，提升 `14×`）
 >   - **Hyper-Connections (HC)**：关闭 `--hc-fp8`，改为原生 **`Q8_0`**（`STRATA_POLY_HC_NATIVE=1`）
->   - **密集主干**：保持 **`Q6_K`**（`--dense-requant q6_k`）
+>   - **密集主干**：无损 **Q8_0 平面重排**（`--dense-requant off`，免量化损失、INT8 Tensor Core 预填充更快）
 >   - **KV / 索引 / 快照 / 检查点**：KV **`Q8_0`** · QSA `idx_pool` **`BF16`** · `--snap-dtype bf16` · `--checkpoint-dtype q8_0`
 > - **长上下文与显存调度升级（180K 实测）**：
 >   - **无损块缓存**：单槽 `>= 64K` 自动启用 **`--kv-block-cache 4096 --kv-block-stage-above 0`**（100% bit-exact，保留 CUDA Graphs 与 DFlash2；`100K` bulk **`+60%`**、`160K` **`+61%`**、`180.3K` **`+43%`**，Decode **`+10%–21%`**）
@@ -74,7 +74,8 @@
 > - **可随时修改的上下文配置 & 思考强度透传**：
 >   - 上下文长度独立存放于 **[`config/context.txt`](config/context.txt)**（默认 **`262144` / 256K**；支持整数、`0`=1M、`128k`/`256k`/`1m` 简写），每次重启服务自动读取生效，无需改动启动脚本或守护任务。
 >   - 思考强度默认值 **`DEFAULT_EFFORT = None`**（透传客户端参数，省略时交由模型原生默认）。
-> - **注**：夸克网盘、Hugging Face 与 Google Drive 上的大包目前仍为 `v1.1.1-turbo` 基线（后续同步更新包，如需启用 `Q8_0` PLE 请搭配 `Qwen4-35B-A3B-ngram-Q8_0.gguf` 与新引擎 `qwen4-sm89.exe`）。`native/qwen4-sm89.patch` 暂为 2026-12-17 快照，待源码环境恢复后补齐。
+> - **2026-12-22 生产推理优化**：统一 `config.md` 配置并落地**分块常驻预填充**（`STRATA_POLY_READ_MIB=512`，约 16K token 分块、最多 10 个 pack 常驻显存，消除预填充残差 PCIe 往返）与**逐包延迟 GR 残差写回**；RTX 4070 Laptop 8GB Linux 实测：16K prefill **5.33s**（约 3,070 tok/s）、64K **19.28s**、256K needle TTFT **82.1s** 命中、短请求 decode **157 tok/s**，4 路并发 Agent 质量检查全通过。
+> - **注**：夸克网盘、Hugging Face 与 Google Drive 上的大包目前仍为 `v1.1.1-turbo` 基线（后续同步更新包，如需启用 `Q8_0` PLE 请搭配 `Qwen4-35B-A3B-ngram-Q8_0.gguf` 与新引擎 `qwen4-sm89.exe`）。`native/qwen4-sm89.patch` 已更新至 2026-12-22（含分块常驻预填充、逐包延迟 GR 写回与 Linux/CUDA 生产优化）。
 >
 > **历史版本 `v1.1.1-turbo`（2026-12-17）关键基准特性**：混合 DDR5 镜像（32 GB Windows 支持 1M `q8_0` KV）· 单遍 `window=6/8` QSA 评分核 + BF16 `idx_pool` · `STRATA_POLY_WIDE_MMA=1` · L1/L2 SHA-256 视觉缓存 + 方案 B 历史图自适应降采样（`5 × 1080p` 零 HTTP 400）。
 
@@ -193,7 +194,7 @@ from openai import OpenAI
 
 client = OpenAI(
     base_url="https://<YOUR_API_DOMAIN>/v1",
-    api_key="sk-qwen4-primary-xxxxxxxxxxxxxxxx",
+    api_key="<YOUR_API_KEY>",
 )
 
 with client.responses.stream(
@@ -227,11 +228,11 @@ with client.responses.stream(
   - [x] Windows 一键离线便携包与中文部署配置指南公开发布
 - [x] **Phase 2 — 完整工程源代码正式开源（✅ `v1.1.1-turbo` + Responses API 重构已合入）**
   - [x] 开源纯 OpenAI Responses API 网关、多租户鉴权、`config/context.txt` 动态上下文、方案 B 多模态 16 图滑窗（`serve.py`, `qwen_local/`, `deploy/`）
-  - [x] 合并 Phase 8 精度与长上下文调度（PLE `Q8_0` · HC 原生 `Q8_0` · 主干 `Q6_K` · `--kv-block-cache 4096` · DXGI 显存保护）与单元测试（`tests/`）
-- [ ] **Phase 3 — 跨平台生态扩展（📋 规划中）**
-  - [ ] Linux / Docker 一键生产部署支持
-  - [ ] 多卡并行与 12GB / 16GB / 24GB 显存自适应档位预设
-  - [ ] Web 实时遥测仪表盘（显存、吞吐、缓存命中率可视化）
+  - [x] 合并 Phase 8 精度与长上下文调度（PLE `Q8_0` · HC 原生 `Q8_0` · 主干无损 Q8_0 平面重排（`--dense-requant off`） · `--kv-block-cache 4096` · DXGI 显存保护）与单元测试（`tests/`）
+- [x] **Phase 3 — 跨平台生态扩展（🚧 进行中）**
+  - [x] Linux / CUDA 一键生产部署支持（`deploy/linux/`）
+  - [x] 只读监控面板 `/dashboard` 与 `/v1/metrics` 指标接口
+  - [ ] Docker 镜像、多卡并行与 12GB / 16GB / 24GB 显存自适应档位预设
 
 ---
 

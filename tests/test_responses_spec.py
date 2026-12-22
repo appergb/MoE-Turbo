@@ -135,8 +135,8 @@ class FullCapabilityFixture:
 
 
 class TestResponsesFullSpec(unittest.TestCase):
-    KEY = "sk-qwen4-spec-key-999999999999"
-    KEY_OTHER = "sk-qwen4-other-key-888888888888"
+    KEY = "test-key-spec-main"
+    KEY_OTHER = "test-key-spec-other"
 
     @classmethod
     def setUpClass(cls):

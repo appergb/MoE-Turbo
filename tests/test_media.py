@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from evals.production import image_bytes, office_bytes, video_bytes
+from tests.media_fixtures import image_bytes, office_bytes, video_bytes
 from qwen_local.api_protocol import to_chat, video_request
 from qwen_local.extract import extract
 from qwen_local.inputs import Inputs, Uploads, fetch, multipart

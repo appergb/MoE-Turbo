@@ -27,7 +27,7 @@ CONTROL = LIVE / "Qwen4.cmd"
 REPORT = ROOT / "results" / "deployment.json"
 STATIC_FILES = (
     "lowbit/poly/profiles/heretic-v3-q4k-pure.prof",
-    "lowbit/poly/ple-cache-q4k.bin",
+    "lowbit/poly/ple-cache-q8.bin",
     "native/build-info.json",
     "native/qwen4-sm89.patch",
     "Qwen4.cmd",
@@ -37,7 +37,6 @@ STATIC_FILES = (
     "DEPLOYMENT.md",
     "config.md",
     "benchmarks/agent_e2e.py",
-    "benchmarks/README.md",
     "deploy/Watchdog-Server.ps1",
     "deploy/Install-WindowsProduction.ps1",
     "deploy/Verify-Production.py",

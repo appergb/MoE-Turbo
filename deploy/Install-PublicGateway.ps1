@@ -44,7 +44,7 @@ elseif ($Mode -eq "Caddy") {
     $Template = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot "Caddyfile")
     $Rendered = $Template.Replace("<YOUR_API_DOMAIN>", $Domain).Replace(":8051", ":$UpstreamPort")
     $TargetCaddyfile = Join-Path $CaddyDir "Caddyfile"
-    Set-Content -Encoding UTF8 -Path $TargetCaddyfile -Value $Rendered
+    [System.IO.File]::WriteAllText($TargetCaddyfile, $Rendered, (New-Object System.Text.UTF8Encoding($false)))
 
     New-NetFirewallRule -Name "Qwen4-Caddy-HTTPS" -DisplayName "Qwen4 Caddy HTTPS (80/443)" `
         -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 80,443 -ErrorAction SilentlyContinue | Out-Null
