@@ -21,6 +21,11 @@ from urllib.parse import parse_qs
 from qwen_local.api_protocol import Responses, to_chat, uid, video_request
 from qwen_local.config import CONFIG_FILE, load_config, repo_path
 from qwen_local.conversations import ConversationStore
+from qwen_local.dashboard import (
+    MonitorHistory,
+    build_dashboard_payload,
+    dashboard_html as render_dashboard_html,
+)
 from qwen_local.dispatch import Cancelled, Dispatch, EngineError
 from qwen_local.inputs import CAPABILITIES, Inputs, Uploads, multipart
 from qwen_local.lowbit_engine import (
@@ -56,65 +61,8 @@ REQ_ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01
 
 
 def dashboard_html():
-    """Return a tiny read-only dashboard with no third-party assets."""
-    interval = int(MONITORING_CONFIG["poll_interval_ms"])
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Qwen4 monitor</title>
-<style>
-:root {{ color-scheme: dark; font: 14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; }}
-body {{ margin: 0; background: #000; color: #eee; }}
-main {{ max-width: 1100px; margin: 0 auto; padding: 24px; }}
-h1 {{ font-size: 18px; font-weight: 600; margin: 0 0 20px; }}
-.grid {{ display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); gap: 10px; }}
-section {{ border: 1px solid #444; padding: 12px; min-height: 116px; }}
-h2 {{ color: #aaa; font-size: 12px; font-weight: 400; margin: 0 0 12px; text-transform: uppercase; }}
-dl {{ display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; margin: 0; }}
-dt {{ color: #888; }} dd {{ margin: 0; text-align: right; }}
-#stamp {{ color: #777; font-size: 12px; margin-top: 16px; }}
-.bad {{ color: #f66; }}
-</style></head><body><main>
-<h1>Qwen4 / inference monitor</h1>
-<div class="grid">
-<section><h2>availability</h2><dl><dt>state</dt><dd id="state">—</dd><dt>model</dt><dd id="model">—</dd><dt>active</dt><dd id="active">—</dd><dt>queued</dt><dd id="queued">—</dd></dl></section>
-<section><h2>performance</h2><dl><dt>TTFT</dt><dd id="ttft">—</dd><dt>first text</dt><dd id="first_text">—</dd><dt>live tok/s</dt><dd id="live_tps">—</dd><dt>decode</dt><dd id="tps">—</dd><dt>prefill</dt><dd id="prefill">—</dd></dl></section>
-<section><h2>cache</h2><dl><dt>prefix hit</dt><dd id="prefix_hit">—</dd><dt>cached tokens</dt><dd id="cached">—</dd><dt>expert hit</dt><dd id="expert_hit">—</dd><dt>GPU experts</dt><dd id="gpu_experts">—</dd></dl></section>
-<section><h2>hardware</h2><dl><dt>GPU use</dt><dd id="gpu_use">—</dd><dt>VRAM</dt><dd id="vram">—</dd><dt>GPU temp</dt><dd id="gpu_temp">—</dd><dt>CPU / RAM</dt><dd id="host">—</dd><dt>NVMe</dt><dd id="nvme">—</dd><dt>NVMe R/W</dt><dd id="nvme_io">—</dd></dl></section>
-</div><div id="stamp">waiting for metrics</div></main>
-<script>
-const path = {json.dumps(DASHBOARD_DATA_PATH)};
-const ids = new Set(["state","model","active","queued","ttft","first_text","live_tps","tps","prefill","prefix_hit","cached","expert_hit","gpu_experts","gpu_use","vram","gpu_temp","host","nvme","nvme_io"]);
-const fmt = (v, unit="") => v === null || v === undefined ? "—" : `${{v}}${{unit}}`;
-const pct = v => v === null || v === undefined ? "—" : `${{(100 * v).toFixed(1)}}%`;
-function put(id, value) {{ if (ids.has(id)) document.getElementById(id).textContent = value; }}
-async function refresh() {{
-  try {{
-    const d = await fetch(path, {{cache:"no-store"}}).then(r => r.json());
-    put("state", d.availability.ready ? d.availability.state : "unready");
-    put("model", d.model);
-    put("active", d.requests.active); put("queued", d.requests.queued);
-    put("ttft", fmt(d.performance.ttft_seconds, " s"));
-    put("first_text", fmt(d.performance.first_text_seconds, " s"));
-    put("live_tps", fmt(d.performance.live_tps, " tok/s"));
-    put("tps", fmt(d.performance.decode_tps, " tok/s"));
-    put("prefill", fmt(d.performance.prefill_ms, " ms"));
-    put("prefix_hit", pct(d.performance.prefix_hit_rate));
-    put("cached", fmt(d.performance.cached_tokens));
-    put("expert_hit", pct(d.experts.cache_hit_rate));
-    put("gpu_experts", fmt(d.experts.gpu_experts));
-    const g = d.hardware.gpu || {{}};
-    put("gpu_use", fmt(g.utilization_percent, "%"));
-    put("vram", g.memory_used_mib == null ? "—" : `${{g.memory_used_mib}} / ${{g.memory_total_mib}} MiB`);
-    put("gpu_temp", fmt(g.temperature_c, " °C"));
-    put("host", `${{fmt(d.hardware.cpu_percent, "%")}} / ${{fmt(d.hardware.ram_percent, "%")}}`);
-    const n = d.hardware.nvme || {{}};
-    put("nvme", n.percent == null ? "—" : `${{n.percent}}% (${{n.used_gib}} / ${{n.total_gib}} GiB)`);
-    put("nvme_io", n.read_mib_s == null ? "—" : `${{n.read_mib_s}} / ${{n.write_mib_s}} MiB/s`);
-    document.getElementById("stamp").textContent = `updated ${{new Date(d.timestamp).toLocaleTimeString()}}`;
-  }} catch (e) {{ document.getElementById("stamp").textContent = "metrics unavailable"; }}
-}}
-refresh(); setInterval(refresh, {interval});
-</script></body></html>"""
+    """Return a self-contained read-only dashboard with no third-party assets."""
+    return render_dashboard_html(DASHBOARD_DATA_PATH, int(MONITORING_CONFIG["poll_interval_ms"]))
 
 
 def load_api_key_digests(*, keys_env: str = "", single_env: str = "", keys_file: Path | None = None) -> list[bytes]:
@@ -194,13 +142,16 @@ class Service(ThreadingHTTPServer):
         self.allow_anonymous = allow_anonymous
         self.allowed_hosts = {h.lower() for h in allowed_hosts} if allowed_hosts else None
         self.cors_origins = cors_origins.strip()
+        self.started_at = time.time()
+        self.started_monotonic = time.monotonic()
         self.monitor_lock = threading.Lock()
         self.monitor_snapshot = {}
+        self.monitor_history = MonitorHistory(maxlen=900)
         self.monitor_stop = threading.Event()
         self.monitor_thread = None
 
     def ensure_monitor(self):
-        """Start hardware sampling only once monitoring is actually used."""
+        """Start hardware and throughput time-series sampling."""
         if not MONITORING_CONFIG["enabled"] or self.monitor_thread is not None:
             return
         with self.monitor_lock:
@@ -211,7 +162,81 @@ class Service(ThreadingHTTPServer):
                 self.monitor_thread.start()
 
     @staticmethod
-    def _hardware_snapshot(prev_io=None, prev_time=None):
+    def _opt_float(raw: str):
+        text = raw.strip()
+        if not text or text.startswith("[") or text.lower() in ("n/a", "nan"):
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            return None
+
+    @classmethod
+    def _query_nvidia_smi(cls):
+        try:
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,utilization.gpu,utilization.memory,memory.used,memory.total,"
+                    "temperature.gpu,power.draw,power.limit,clocks.current.graphics,clocks.current.memory,pstate",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            line = next((x.strip() for x in proc.stdout.splitlines() if x.strip()), "")
+            values = [x.strip() for x in line.split(",")]
+            if proc.returncode == 0 and len(values) == 11:
+                used = cls._opt_float(values[3])
+                total = cls._opt_float(values[4])
+                mem_pct = round(100.0 * used / total, 1) if used is not None and total and total > 0 else None
+                pstate = values[10] if values[10] and not values[10].startswith("[") else None
+                return dict(
+                    name=values[0] or None,
+                    utilization_percent=cls._opt_float(values[1]),
+                    memory_utilization_percent=cls._opt_float(values[2]),
+                    memory_used_mib=used,
+                    memory_total_mib=total,
+                    memory_percent=mem_pct,
+                    temperature_c=cls._opt_float(values[5]),
+                    power_draw_w=cls._opt_float(values[6]),
+                    power_limit_w=cls._opt_float(values[7]),
+                    clock_graphics_mhz=cls._opt_float(values[8]),
+                    clock_memory_mhz=cls._opt_float(values[9]),
+                    pstate=pstate,
+                )
+            proc = subprocess.run(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            line = next((x.strip() for x in proc.stdout.splitlines() if x.strip()), "")
+            values = [x.strip() for x in line.split(",")]
+            if proc.returncode == 0 and len(values) == 4:
+                used = cls._opt_float(values[1])
+                total = cls._opt_float(values[2])
+                mem_pct = round(100.0 * used / total, 1) if used is not None and total and total > 0 else None
+                return dict(
+                    utilization_percent=cls._opt_float(values[0]),
+                    memory_used_mib=used,
+                    memory_total_mib=total,
+                    memory_percent=mem_pct,
+                    temperature_c=cls._opt_float(values[3]),
+                )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return None
+
+    @classmethod
+    def _hardware_snapshot(cls, prev_io=None, prev_time=None):
         snapshot = {}
         io_now = None
         now = time.monotonic()
@@ -219,6 +244,13 @@ class Service(ThreadingHTTPServer):
             import psutil
 
             snapshot["cpu_percent"] = round(psutil.cpu_percent(interval=None), 1)
+            snapshot["cpu_count_logical"] = psutil.cpu_count(logical=True)
+            snapshot["cpu_count_physical"] = psutil.cpu_count(logical=False)
+            if hasattr(os, "getloadavg"):
+                try:
+                    snapshot["load_avg"] = [round(x, 2) for x in os.getloadavg()]
+                except OSError:
+                    pass
             vm = psutil.virtual_memory()
             snapshot["ram_percent"] = round(vm.percent, 1)
             snapshot["ram_used_gib"] = round((vm.total - vm.available) / 1024**3, 2)
@@ -243,29 +275,9 @@ class Service(ThreadingHTTPServer):
         except Exception:
             snapshot.setdefault("cpu_percent", None)
             snapshot.setdefault("ram_percent", None)
-        try:
-            proc = subprocess.run(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            line = next((x.strip() for x in proc.stdout.splitlines() if x.strip()), "")
-            values = [x.strip() for x in line.split(",")]
-            if len(values) == 4:
-                snapshot["gpu"] = dict(
-                    utilization_percent=float(values[0]),
-                    memory_used_mib=float(values[1]),
-                    memory_total_mib=float(values[2]),
-                    temperature_c=float(values[3]),
-                )
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
+        gpu = cls._query_nvidia_smi()
+        if gpu is not None:
+            snapshot["gpu"] = gpu
         return snapshot, io_now, now
 
     def _monitor_loop(self):
@@ -277,6 +289,12 @@ class Service(ThreadingHTTPServer):
             prev_io, prev_time = io_now, now
             with self.monitor_lock:
                 self.monitor_snapshot = sample
+            try:
+                status = self.worker.status()
+                inference = self.dispatch.status()
+                self.monitor_history.record(hardware=sample, status=status, inference=inference, now_mono=now)
+            except Exception:
+                pass
             self.monitor_stop.wait(interval)
 
     def authenticate(self, auth_headers: list[str]) -> str | None:
@@ -686,77 +704,20 @@ class Handler(BaseHTTPRequestHandler):
     def dashboard_data(self):
         status = self.server.worker.status()
         inference = self.server.dispatch.status()
-        last = inference.get("last") or {}
-        input_tokens = last.get("input")
-        cached_tokens = last.get("cached")
-        prefix_hit_rate = None
-        if isinstance(input_tokens, int) and input_tokens > 0 and isinstance(cached_tokens, int):
-            prefix_hit_rate = max(0.0, min(1.0, cached_tokens / input_tokens))
-        native = status.get("native_last_decode") or {}
-        expert_hits = native.get("expert_cache_hits")
-        expert_misses = native.get("expert_cache_misses")
-        expert_total = None
-        expert_hit_rate = None
-        expert_rate_source = None
-        if isinstance(expert_hits, (int, float)) and isinstance(expert_misses, (int, float)):
-            expert_total = expert_hits + expert_misses
-            if expert_total > 0:
-                expert_hit_rate = expert_hits / expert_total
-                expert_rate_source = "native_cache_counters"
-        elif isinstance(native.get("gpu_experts"), (int, float)) and isinstance(
-            native.get("cpu_experts"), (int, float)
-        ):
-            expert_total = native["gpu_experts"] + native["cpu_experts"]
-            if expert_total > 0:
-                # The current native trace reports GPU and CPU expert executions.
-                # GPU residency is the exact cache-hit proxy until explicit hit/miss
-                # counters are emitted by a newer engine build.
-                expert_hit_rate = native["gpu_experts"] / expert_total
-                expert_rate_source = "gpu_residency_proxy"
         with self.server.monitor_lock:
             hardware = dict(self.server.monitor_snapshot)
             for key in ("gpu", "nvme"):
                 if isinstance(hardware.get(key), dict):
                     hardware[key] = dict(hardware[key])
-        ready = bool(status.get("loaded") and status.get("state") in ("ready", "generating"))
-        live_tps = None
-        if isinstance(native.get("tokens"), (int, float)) and isinstance(native.get("dur_ms"), (int, float)) and native["dur_ms"] > 0:
-            live_tps = round(native["tokens"] * 1000.0 / native["dur_ms"], 2)
-        elif isinstance(native.get("generated"), (int, float)) and isinstance(native.get("decode_ms"), (int, float)) and native["decode_ms"] > 0:
-            live_tps = round(max(0, native["generated"] - 1) * 1000.0 / native["decode_ms"], 2)
-        return dict(
-            timestamp=time.time(),
+        return build_dashboard_payload(
             model=MODEL,
-            availability=dict(ready=ready, state=status.get("state", "unknown")),
-            requests=dict(
-                active=inference.get("in_use", 0),
-                queued=inference.get("queued", 0),
-                slots=inference.get("slots", 0),
-            ),
-            performance=dict(
-                ttft_seconds=last.get("first_token_s"),
-                first_text_seconds=last.get("first_text_s"),
-                decode_tps=last.get("tps"),
-                live_tps=live_tps if live_tps is not None else last.get("tps"),
-                prefill_ms=last.get("prefill_ms"),
-                prefix_hit_rate=prefix_hit_rate,
-                cached_tokens=cached_tokens,
-            ),
-            experts=dict(
-                cache_hit_rate=expert_hit_rate,
-                cache_hits=expert_hits,
-                cache_misses=expert_misses,
-                cache_total=expert_total,
-                cache_rate_source=expert_rate_source,
-                gpu_experts=native.get("gpu_experts"),
-                cpu_experts=native.get("cpu_experts"),
-                tmac_cpu_experts=native.get("tmac_cpu_experts"),
-                htod_bytes=native.get("htod_bytes"),
-                cpu_ms=native.get("cpu_ms"),
-                draft_offered=native.get("drafts_offered"),
-                draft_accepted=native.get("drafts_accepted"),
-            ),
+            status=status,
+            inference=inference,
             hardware=hardware,
+            history=self.server.monitor_history,
+            uptime_seconds=time.monotonic() - self.server.started_monotonic,
+            poll_interval_ms=int(MONITORING_CONFIG["poll_interval_ms"]),
+            max_queue=self.server.max_queue,
         )
 
     def file_metadata(self, delete=False):
@@ -1485,6 +1446,8 @@ def main():
             ),
             flush=True,
         )
+        if MONITORING_CONFIG["enabled"]:
+            http.ensure_monitor()
         if args.warm:
 
             def warmup():

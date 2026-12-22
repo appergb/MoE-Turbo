@@ -28,10 +28,11 @@ from qwen_local.lowbit_engine import (
     Decode,
     build_info,
     executable,
+    kv_format,
     poly_session,
     uses_kv_block_cache,
 )
-from qwen_local.streaming import TokenStream
+from qwen_local.streaming import LoopGuard, TokenStream
 from qwen_local.vision import Picture, expand
 
 MODEL = "Qwen4-35B-A3B"
@@ -265,6 +266,33 @@ class ModelOutputError(RuntimeError):
     """Invalid or incomplete generated markup. The original request may be retried."""
 
 
+class LoopDetected(Cancelled):
+    """Raised when LoopGuard trips; inherits Cancelled so dispatch.py stops the native slot cleanly."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _canonical_assistant_signature(msg):
+    """Stable assistant output signature ignoring reasoning_content and tool_call IDs."""
+    calls = []
+    for c in msg.get("tool_calls") or ():
+        fn = c.get("function", c)
+        args = fn.get("arguments", {})
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                pass
+        calls.append([fn.get("name", ""), args])
+    return {
+        "role": "assistant",
+        "content": msg.get("content") or "",
+        "tool_calls": calls,
+    }
+
+
 def parse_completion(tok, effort, raw, tools):
     generated = raw["ids"]
     if raw["finish"] != "stop":
@@ -309,16 +337,79 @@ def digest(session, effort, tools, messages):
 class History:
     """Bounded immutable continuations keyed by tenant-scoped session, render parameters and transcript."""
 
-    def __init__(self, tok):
+    def __init__(self, tok, *, max_turns=96, max_reasoning=256, max_reasoning_bytes=16 << 20):
         self.tok = tok
         self.lock = threading.Lock()
         self.turns = OrderedDict()
         self.boundaries = OrderedDict()
+        self.reasoning_cache = OrderedDict()
+        self._reasoning_bytes = 0
+        self._max_turns = max_turns
+        self._max_reasoning = max_reasoning
+        self._max_reasoning_bytes = max_reasoning_bytes
 
     def clear(self):
         with self.lock:
             self.turns.clear()
             self.boundaries.clear()
+            self.reasoning_cache.clear()
+            self._reasoning_bytes = 0
+
+    @staticmethod
+    def _recovery_key(session, effort, tools, prior_messages, assistant_msg):
+        scope = session[:2] if isinstance(session, tuple) else str(session)
+        prior = []
+        for m in prior_messages:
+            if m.get("role") == "assistant":
+                prior.append(_canonical_assistant_signature(m))
+            else:
+                text = m.get("content") or ""
+                if len(text) > 65536:
+                    m = dict(m, content={"sha256": hashlib.sha256(text.encode()).hexdigest()})
+                prior.append(m)
+        payload = [scope, effort, tools, prior, _canonical_assistant_signature(assistant_msg)]
+        return hashlib.sha256(json_text(payload).encode()).digest()
+
+    def _put_reasoning(self, key, text, t_ids):
+        if not text:
+            return
+        packed = array.array("i", t_ids) if t_ids else None
+        size = len(text.encode("utf-8")) + (len(packed) * 4 if packed is not None else 0)
+        if size > self._max_reasoning_bytes:
+            return
+        with self.lock:
+            old = self.reasoning_cache.pop(key, None)
+            if old is not None:
+                self._reasoning_bytes -= old[2]
+            self.reasoning_cache[key] = (text, packed, size)
+            self._reasoning_bytes += size
+            self.reasoning_cache.move_to_end(key)
+            while (
+                len(self.reasoning_cache) > self._max_reasoning
+                or self._reasoning_bytes > self._max_reasoning_bytes
+            ):
+                _, evicted = self.reasoning_cache.popitem(last=False)
+                self._reasoning_bytes -= evicted[2]
+
+    def _restore_reasoning(self, session, effort, tools, messages):
+        """Non-destructively re-attach original reasoning_content when clients strip it."""
+        if not session or effort == "off" or not self.reasoning_cache:
+            return messages, False
+        restored = None
+        changed = False
+        for i, m in enumerate(messages):
+            if m.get("role") == "assistant" and not m.get("reasoning_content"):
+                key = self._recovery_key(session, effort, tools, messages[:i], m)
+                with self.lock:
+                    hit = self.reasoning_cache.get(key)
+                    if hit is not None:
+                        self.reasoning_cache.move_to_end(key)
+                if hit is not None:
+                    if restored is None:
+                        restored = list(messages)
+                    restored[i] = dict(m, reasoning_content=hit[0])
+                    changed = True
+        return (restored if changed else messages), changed
 
     @staticmethod
     def _fingerprint(session, prefix, text):
@@ -379,35 +470,48 @@ class History:
             ids.extend(self.tok.tokenize_segment(part.text, allow_special=part.allow_special))
         return ids
 
+    def _lookup_turn(self, session, effort, tools, messages):
+        count = len(messages)
+        while count and messages[count - 1]["role"] in ("tool", "user"):
+            count -= 1
+        if 0 < count < len(messages) and messages[count - 1]["role"] == "assistant":
+            identity = digest(session, effort, tools, messages[:count])
+            with self.lock:
+                match = self.turns.get(identity)
+                if match is not None:
+                    self.turns.move_to_end(identity)
+            if match is not None:
+                prefix, call_ids = match
+                rest = messages[count:]
+                if call_ids and rest[0]["role"] == "tool":
+                    n = next((i for i, m in enumerate(rest) if m["role"] != "tool"), len(rest))
+                    batch = {m.get("tool_call_id"): m for m in rest[:n]}
+                    if set(batch) != set(call_ids) or len(batch) != n or len(call_ids) != n:
+                        return None
+                    rest = [batch[k] for k in call_ids] + rest[n:]
+                suffix = append_turn(self.tok, [], [], rest, effort)
+                ids = prefix[:]
+                ids.extend(suffix)
+                return ids, len(prefix) + 2
+        return None
+
     def prepare(self, session, effort, tools, messages):
         if session:
-            count = len(messages)
-            while count and messages[count - 1]["role"] in ("tool", "user"):
-                count -= 1
-            if 0 < count < len(messages) and messages[count - 1]["role"] == "assistant":
-                identity = digest(session, effort, tools, messages[:count])
-                with self.lock:
-                    match = self.turns.get(identity)
-                    if match:
-                        self.turns.move_to_end(identity)
-                if match is not None:
-                    prefix, call_ids = match
-                    rest = messages[count:]
-                    if call_ids and rest[0]["role"] == "tool":
-                        n = next((i for i, m in enumerate(rest) if m["role"] != "tool"), len(rest))
-                        batch = {m.get("tool_call_id"): m for m in rest[:n]}
-                        if set(batch) != set(call_ids) or len(batch) != n or len(call_ids) != n:
-                            return chat_ids(self.tok, messages, effort, tools), None
-                        rest = [batch[k] for k in call_ids] + rest[n:]
-                    suffix = append_turn(self.tok, [], [], rest, effort)
-                    ids = prefix[:]
-                    ids.extend(suffix)
-                    return ids, len(prefix) + 2
+            hit = self._lookup_turn(session, effort, tools, messages)
+            if hit is not None:
+                return hit
+            recovered, changed = self._restore_reasoning(session, effort, tools, messages)
+            if changed:
+                hit = self._lookup_turn(session, effort, tools, recovered)
+                if hit is not None:
+                    return hit
+                return self._replay(session, effort, tools, recovered), None
         return self._replay(session, effort, tools, messages), None
 
     def remember(self, session, effort, tools, messages, reply, ids, generated):
         if not session:
             return
+        t_ids = reply.get("_thinking_ids")
         visible = normalize_messages([reply])[0]
         key = digest(session, effort, tools, messages + [visible])
         prefix = array.array("i", ids)
@@ -415,8 +519,11 @@ class History:
         with self.lock:
             self.turns[key] = (prefix, [c["id"] for c in visible.get("tool_calls", [])])
             self.turns.move_to_end(key)
-            while len(self.turns) > 96:
+            while len(self.turns) > self._max_turns:
                 self.turns.popitem(last=False)
+        if effort != "off" and visible.get("reasoning_content"):
+            rkey = self._recovery_key(session, effort, tools, messages, visible)
+            self._put_reasoning(rkey, visible["reasoning_content"], t_ids)
 
 
 def sampling(req):
@@ -538,7 +645,7 @@ class LocalSession:
             backend=self.backend,
             quantization=QUANTIZATION,
             ple=SERVING_PLE,
-            kv_format="q8_0",
+            kv_format="q8_0" if self.slots > 1 else kv_format(self.capacity, self.backend),
             kv_backing="kv_block_cache_4096_pinned_host" if uses_kv_block_cache(self.capacity, self.slots) else "cuda_vmm_device_host",
             kv_index="bf16" if os.environ.get("QWEN_KV_INDEX_BF16", "1") == "1" else "fp32",
             effort=DEFAULT_EFFORT,
@@ -744,8 +851,21 @@ class LocalSession:
             if output.answer is None:
                 job.thinking = n
 
+        def on_loop(reason):
+            print("loop_guard_tripped", dict(request=job.number, generated=job.generated, reason=reason), flush=True)
+            job.cancelled.set()
+            raise LoopDetected(reason)
+
+        loop_guard = LoopGuard(json_mode=validator is not None)
         output = TokenStream(
-            self.tok, effort, None if validator else on_text, decode, sink=job.sink, tools=tools
+            self.tok,
+            effort,
+            None if validator else on_text,
+            decode,
+            sink=job.sink,
+            tools=tools,
+            loop_guard=loop_guard,
+            on_loop=on_loop,
         )
         try:
             with awake():
@@ -812,7 +932,7 @@ class LocalSession:
             effort=effort,
             quantization=QUANTIZATION,
             ple=SERVING_PLE,
-            kv_format="q8_0",
+            kv_format="q8_0" if self.slots > 1 else kv_format(self.capacity, self.backend),
             kv_index="bf16" if os.environ.get("QWEN_KV_INDEX_BF16", "1") == "1" else "fp32",
             loaded_now=False,
             load_seconds=0,
@@ -827,6 +947,7 @@ class LocalSession:
             self.counters["cached_tokens"] += stats["prefix_reused"]
             self.counters["read_tokens"] += stats["read_tokens"]
             self.counters["generated_tokens"] += stats["generated_tokens"]
+            job.accounted = True
         usage = dict(
             prompt_tokens=len(ids),
             completion_tokens=raw["generated_tokens"],

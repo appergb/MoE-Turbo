@@ -44,10 +44,12 @@ class Turn:
     thinking: int = 0
     prompt: int = 0
     prefilled: int = 0
+    prefill_reused: int = 0
     effort: str = ""
     response_id: str = ""
     affinity: object = None
     scope: tuple = ()
+    accounted: bool = False
 
     def check(self):
         if self.cancelled.is_set():
@@ -60,11 +62,14 @@ class Turn:
             phase=self.phase,
             input_tokens=self.prompt,
             prefilled=self.prefilled,
+            prefill_reused=self.prefill_reused,
+            prefill_computed=max(0, self.prefilled - self.prefill_reused),
             generated=self.generated,
             first_reasoning_s=self.first_reasoning,
             first_text_s=self.first_text,
             first_tool_s=self.first_tool,
             effort=self.effort,
+            accounted=self.accounted,
             elapsed_seconds=round(time.monotonic() - self.started, 3),
         )
 
@@ -77,6 +82,8 @@ class Dispatch:
         self.jobs = {}
         self.sequence = 0
         self.last = None
+        self.aborted_generated = 0
+        self.aborted_prefilled = 0
         self.upload_slots = threading.BoundedSemaphore(2)
 
     def reserve(self):
@@ -90,7 +97,12 @@ class Dispatch:
 
     def release(self, job):
         with self.lock:
-            self.jobs.pop(job.number, None)
+            removed = self.jobs.pop(job.number, None)
+            if removed is not None and not removed.accounted:
+                self.aborted_generated += max(0, int(removed.generated or 0))
+                self.aborted_prefilled += max(
+                    0, int(removed.prefilled or 0) - int(removed.prefill_reused or 0)
+                )
 
     def maintenance(self):
         with self.lock:
@@ -110,6 +122,8 @@ class Dispatch:
                 queued=sum(j["phase"] == "queued" for j in jobs),
                 active=jobs,
                 last=self.last,
+                aborted_generated=self.aborted_generated,
+                aborted_prefilled=self.aborted_prefilled,
             )
 
 
@@ -385,6 +399,7 @@ class NativeBatch:
             self.cv.notify_all()
         elif op == b"RESUME":
             f.resumed = True
+            f.job.prefill_reused = int(fields[1])
             f.job.prefilled = int(fields[1])
             if f.stopping:
                 self._stop(f)
