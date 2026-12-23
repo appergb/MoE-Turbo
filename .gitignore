@@ -16,6 +16,8 @@ Qwen4-35B-A3B/*
 *.gguf
 *.safetensors
 *.exe
+# Reviewed sm_120 prebuilt engine (102,152,192 bytes, below GitHub's 100 MiB limit)
+!prebuilt/sm120/qwen4-sm89.exe
 *.dll
 *.bin
 *.prof
