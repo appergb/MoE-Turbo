@@ -16,7 +16,11 @@
 </p>
 
 <p>
-  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Download Portable</strong></a>
+  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face Portable</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://pan.quark.cn/s/e633f08abe26"><strong>Quark Drive (CN)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL"><strong>Google Drive</strong></a>
   &nbsp;·&nbsp;
   <a href="#-verified-benchmarks"><strong>Benchmarks</strong></a>
   &nbsp;·&nbsp;
@@ -58,7 +62,7 @@
 > **🚀 `v1.1.1-turbo` (2026-12-17) Full Source Code, Hybrid DDR5 1M Lossless `q8_0` KV & Hardware-Bandwidth Release is LIVE!**
 >
 > - **Full source code is now live in this repository**: OpenAI-compatible gateway (`serve.py`, `qwen_local/`), local service CLI (`local.py`, `desktop.py`), complete SM89 C++/CUDA patch (`native/qwen4-sm89.patch` + `native/build-info.json`), packaging pipeline (`setup_tools/`), and 39 unit tests (`tests/`).
-> - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)** or Google Drive and upgrade in place in 10 seconds!
+> - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)**, **[Hugging Face Hub](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)**, or Google Drive and upgrade in place in 10 seconds!
 > - **Key v1.1.1 upgrades**: **Hybrid Pinned+Pageable DDR5 Cold-Expert Mirror (`STRATA_POLY_MIRROR_PIN_GIB`)** keeps 100% of all 7,477 offloaded experts (`12.5 GiB`) in contiguous DDR5 RAM for full-speed CPU MoE (`119.2–120.1 tok/s` cold/warm, zero SSD page faults) while pinning only the hottest `~3.0 GiB` for GPU DMA — lifting 32 GiB Windows WDDM GPU-mappable `HOST_NUMA` KV headroom from `3.25 GiB` (~350K) to **`11.00 GiB`** (covering full **1M-context lossless `q8_0` KV = `10.29 GiB`**, verified `100%` needle recall at `198K` and `934 tok/s` prefill at `270K`; ensure Windows `pagefile.sys >= 32 GB` on 32 GiB hosts); BF16 VRAM-resident QSA `idx_pool` to 1M + single-pass `window=6/8` scorer + `64 MiB` Q8 prefill staging (**`1.96×` faster `143.6K` prefill**, **`2.43×` lower warm TTFT**, `0` pinned OOM via `STRATA_POLY_READ_MIB=256`); `STRATA_POLY_WIDE_MMA=1` (**`+20.3%` Code decode**); L1/L2 SHA-256 vision cache + resident `strata-vision.exe` (**`405×` faster 3-image repeat TTFT: `79.4s → 196ms`**); **Plan B adaptive historical image downsampling** (zero HTTP 400 on `>4 × 1080p` multi-turn chats, `5 × 1080p` replay in **`392 ms`**).
 
 ---
@@ -116,13 +120,22 @@ flowchart LR
 
 ## 🚀 Quick Start
 
-1. **Download the All-in-One Portable Package** (includes split archives, SHA-256 manifest, one-click extractor, and setup guide):
-   👉 **[Download from Google Drive](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
-2. **Verify & Extract** in one click:
-   ```powershell
-   .\Extract-Portable.ps1
-   ```
-3. **Launch & Connect**: Double-click the desktop launcher shortcut and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
+1. **Option A — One-Click Install & Incremental Sync from Hugging Face (Recommended, supports `hf-mirror.com` auto-acceleration + SHA-256 skip)**:
+   - 👉 **[Hugging Face Hub (`TRIPqing/Qwen4-8G-Turbo-Win64`)](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)** (China mirror: **[`hf-mirror.com`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)**)
+   - Run `Install-From-HuggingFace.ps1` (zero prerequisites; uses built-in Windows `curl.exe` & `tar.exe`):
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
+     ```
+2. **Option B — Single-Archive Direct Download via Quark Cloud Drive (China Fast Mirror)**:
+   - 👉 **[Download from Quark Cloud Drive](https://pan.quark.cn/s/e633f08abe26)** (App share code: `/~78533d406h~:/`)
+   - Extract the ZIP64 archive using **7-Zip** or built-in Windows `tar -xf` (do not use Windows Explorer's built-in "Extract All" for >4 GB ZIP64 files).
+3. **Option C — All-in-One Split Archive from Google Drive** (includes split archives, SHA-256 manifest, one-click extractor, and setup guide):
+   - 👉 **[Download from Google Drive](https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL)**
+   - Verify & extract in one click:
+     ```powershell
+     .\Extract-Portable.ps1
+     ```
+4. **Launch & Connect**: Run `.\Qwen4.cmd start` (or double-click the desktop launcher shortcut) and point any OpenAI-compatible tool (Cline, Roo Code, OpenCode, Continue, Cherry Studio) to `http://127.0.0.1:8051/v1` with model ID `Qwen4-35B-A3B`.
 
 ---
 

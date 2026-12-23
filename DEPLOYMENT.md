@@ -40,6 +40,25 @@ powershell -ExecutionPolicy Bypass -File .\Test-LAN.ps1 -Address <LAN_IP> -UseSe
 .\Qwen4.cmd stop
 ```
 
+## Windows 24x7 Production Service (Auto-Start at Boot)
+
+For a persistent Windows production deployment with an authenticated `0.0.0.0:8051` listener and automatic restart at boot:
+
+```powershell
+# 1. Verify weights and engine, then register + start the Qwen4ResponsesAPI boot task
+powershell -ExecutionPolicy Bypass -File .\deploy\Install-WindowsProduction.ps1 -InstallDir (Get-Location)
+
+# 2. Add or revoke production API keys in config\api_keys.txt
+.\deploy\Manage-ApiKeys.ps1 -Action list
+.\deploy\Manage-ApiKeys.ps1 -Action add -Tenant primary
+.\deploy\Manage-ApiKeys.ps1 -Action revoke -Match <prefix-or-tenant>
+
+# 3. Re-run end-to-end acceptance checks
+python -B .\deploy\Verify-Production.py --base-url http://127.0.0.1:8051 --api-key <YOUR_API_KEY>
+```
+
+The service is managed by `deploy\Watchdog-Server.ps1` (auto-restart on crash, rotating logs in `runtime\`) and stores the API key file at `config\api_keys.txt` (never commit it). Requests require `Authorization: Bearer <key>`; `/health` and `/v1/ready` remain public for liveness probes. If you prefer the legacy loopback-only + LAN-key flow, use `Qwen4.cmd start` / `Enable-LAN.cmd` instead.
+
 ## Notes
 
 - Keep `STRATA_POLY_PROFILE_RO=1` enabled in production so large prefills do not overwrite `lowbit/poly/profiles/heretic-v3-q4k-pure.prof`.

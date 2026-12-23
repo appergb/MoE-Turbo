@@ -1,6 +1,7 @@
 """Single-GPU multimodal service with local management and an authenticated subnet listener."""
 
 import argparse
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -108,14 +109,60 @@ class LanListener(ThreadingHTTPServer):
         self.server_close()
 
 
+def load_api_key_digests(*, keys_env="", single_env="", keys_file=None):
+    raw_keys = []
+    for token in keys_env.replace(",", " ").split():
+        if token.strip():
+            raw_keys.append(token.strip())
+    if single_env.strip():
+        raw_keys.append(single_env.strip())
+    if keys_file and keys_file.is_file():
+        for line in keys_file.read_text(encoding="utf-8-sig").splitlines():
+            clean = line.split("#", 1)[0].strip()
+            if clean:
+                raw_keys.append(clean)
+    seen = set()
+    digests = []
+    for key in raw_keys:
+        digest = hashlib.sha256(key.encode("utf-8")).digest()
+        if digest not in seen:
+            seen.add(digest)
+            digests.append(digest)
+    return digests
+
+
 class Service(ThreadingHTTPServer):
     remote = False
     allow_reuse_address = False
     request_queue_size = 128
     daemon_threads = True
 
-    def __init__(self, port, worker, *, idle=0, admin=None):
-        super().__init__(("127.0.0.1", port), Handler)
+    def __init__(
+        self,
+        port,
+        worker,
+        *,
+        idle=0,
+        admin=None,
+        host=None,
+        api_key_digests=None,
+        allow_anonymous=False,
+        allowed_hosts=None,
+        cors_origins="",
+        max_queue=None,
+    ):
+        production = host is not None or api_key_digests is not None
+        if production and not api_key_digests and not allow_anonymous:
+            raise ValueError(
+                "Production API requires at least one API key (set QWEN_API_KEYS, QWEN_API_KEY, "
+                "or --api-keys-file), or pass --allow-anonymous for trusted internal networks."
+            )
+        bind_host = host or "127.0.0.1"
+        if production:
+            # A restart during TIME_WAIT must be able to rebind the production port.
+            self.allow_reuse_address = True
+            self.request_queue_size = 256
+        super().__init__((bind_host, port), Handler)
         self.worker = worker
         self.lan = None
         self.lan_error = None
@@ -130,8 +177,19 @@ class Service(ThreadingHTTPServer):
         self.recovery_attempts = 0
         self.recovered_successes = 0
         self.admin = admin
-        self.key = os.getenv("QWEN_LOCAL_KEY")
-        self.allowed_hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
+        self.production = production
+        self.api_key_digests = list(api_key_digests or [])
+        self.allow_anonymous = bool(allow_anonymous)
+        self.key = None if production else os.getenv("QWEN_LOCAL_KEY")
+        self.cors_origins = cors_origins if production else ""
+        self.max_queue = max(1, max_queue) if max_queue else None
+        self.queue_sem = (
+            threading.BoundedSemaphore(self.dispatch.slots + self.max_queue) if self.max_queue else None
+        )
+        if production:
+            self.allowed_hosts = set(allowed_hosts) if allowed_hosts else None
+        else:
+            self.allowed_hosts = {f"127.0.0.1:{self.server_port}", f"localhost:{self.server_port}"}
 
     def configure_lan(self):
         if self.lan:
@@ -233,6 +291,32 @@ class Handler(BaseHTTPRequestHandler):
             self.timeout = 15
         super().setup()
 
+    def _write_cors_headers(self):
+        origins = getattr(self.server, "cors_origins", "")
+        if not origins:
+            return
+        origin = self.headers.get("Origin")
+        if origins == "*":
+            self.send_header("Access-Control-Allow-Origin", "*")
+        elif origin and origin in {item.strip() for item in origins.split(",") if item.strip()}:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Authorization, Content-Type, OpenAI-Beta, OpenAI-Organization, OpenAI-Project, "
+            "X-Request-Id, X-Session-ID, X-Api-Key, Anthropic-Version, Anthropic-Beta, X-Goog-Api-Key",
+        )
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Expose-Headers", "X-Request-Id, Retry-After")
+
+    def do_OPTIONS(self):
+        self.close_connection = True
+        self.send_response(204)
+        self._write_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
     def common(self):
         self.arrived = time.monotonic()
         self.job = None
@@ -243,20 +327,39 @@ class Handler(BaseHTTPRequestHandler):
         self.writer_lock = threading.Lock()
         self.disconnected = False
         self.close_connection = True
+        self.route = self.path.partition("?")[0].rstrip("/")
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) != 1 or hosts[0].lower() not in self.server.allowed_hosts or "Origin" in self.headers:
+        if self.server.allowed_hosts is None:
+            if len(hosts) != 1:
+                self.failure(403, "Invalid host or origin")
+                return False
+        elif len(hosts) != 1 or hosts[0].lower() not in self.server.allowed_hosts or "Origin" in self.headers:
             self.failure(403, "Invalid host or origin")
             return False
-        auth = self.headers.get_all("Authorization", [])
-        if self.server.key and (
-            len(auth) != 1
-            or not hmac.compare_digest(auth[0].encode(), ("Bearer " + self.server.key).encode())
-        ):
-            self.failure(401, "Invalid API key")
-            return False
+        public_probe = (
+            getattr(self.server, "production", False)
+            and self.command == "GET"
+            and self.route in ("/health", "/v1/health", "/v1/ready")
+        )
+        if not public_probe:
+            auth = self.headers.get_all("Authorization", [])
+            if self.server.api_key_digests:
+                ok = len(auth) == 1 and auth[0].startswith("Bearer ")
+                if ok:
+                    candidate = auth[0][7:].strip().encode("utf-8")
+                    digest = hashlib.sha256(candidate).digest()
+                    ok = any(hmac.compare_digest(digest, expected) for expected in self.server.api_key_digests)
+                if not ok:
+                    self.failure(401, "Invalid API key")
+                    return False
+            elif self.server.key and (
+                len(auth) != 1
+                or not hmac.compare_digest(auth[0].encode(), ("Bearer " + self.server.key).encode())
+            ):
+                self.failure(401, "Invalid API key")
+                return False
         if self.server.remote:
             self.connection.settimeout(90)
-        self.route = self.path.partition("?")[0].rstrip("/")
         self.scope = ("lan", self.client_address[0]) if self.server.remote else ("local", "")
         if self.server.remote and self.route in ("/shutdown", "/warm", "/lan/reload"):
             self.failure(403, "Local management only")
@@ -269,6 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        self._write_cors_headers()
         self.send_header("Content-Length", str(len(buf)))
         if code in (429, 503):
             self.send_header("Retry-After", "1")
@@ -396,6 +500,7 @@ class Handler(BaseHTTPRequestHandler):
             self.connection.settimeout(10)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
+            self._write_cors_headers()
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -528,23 +633,35 @@ class Handler(BaseHTTPRequestHandler):
             del data
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object")
-            if self.server.worker.status().get("state") == "idle":
-                with self.server.warm_lock:
-                    if self.server.worker.status().get("state") == "idle":
-                        self.server.worker.warm()
-            if self.server.worker.status().get("state") in ("warming", "loading"):
-                with self.server.gate:
-                    if not self.server.worker.status().get("loaded"):
-                        raise EngineError("Worker failed to start")
-            self.job = dispatch.reserve()
-            self.job.started = self.arrived
-            self.job.scope = self.scope
-            self.detached = False
+            sem_acquired = False
+            if self.server.queue_sem is not None:
+                if not self.server.queue_sem.acquire(blocking=False):
+                    self.failure(429, "Server queue is full. Retry after backoff.", error_code="rate_limit_exceeded")
+                    return
+                sem_acquired = True
             try:
-                self.generate(body, responses)
+                if self.server.worker.status().get("state") == "idle":
+                    with self.server.warm_lock:
+                        if self.server.worker.status().get("state") == "idle":
+                            self.server.worker.warm()
+                if self.server.worker.status().get("state") in ("warming", "loading"):
+                    with self.server.gate:
+                        if not self.server.worker.status().get("loaded"):
+                            raise EngineError("Worker failed to start")
+                self.job = dispatch.reserve()
+                self.job.started = self.arrived
+                self.job.scope = self.scope
+                self.detached = False
+                try:
+                    self.generate(body, responses)
+                    if self.detached:
+                        sem_acquired = False
+                finally:
+                    if not self.detached:
+                        dispatch.release(self.job)
             finally:
-                if not self.detached:
-                    dispatch.release(self.job)
+                if sem_acquired:
+                    self.server.queue_sem.release()
         except (ConnectionError, TimeoutError):
             if self.job and not self.background:
                 self.record_interrupted("disconnected")
@@ -779,6 +896,8 @@ class Handler(BaseHTTPRequestHandler):
             self.job.sink = None
             if self.background:
                 self.server.dispatch.release(self.job)
+                if self.server.queue_sem is not None:
+                    self.server.queue_sem.release()
 
     def infer(self, body, req, session, channel, media):
         worker = self.server.worker
@@ -869,7 +988,13 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     p = argparse.ArgumentParser()
+    p.add_argument("--host", default=None, help="Bind address (production mode when set; default 127.0.0.1)")
     p.add_argument("--port", type=int, default=8051)
+    p.add_argument("--api-keys-file", type=Path, default=None)
+    p.add_argument("--allow-anonymous", action="store_true")
+    p.add_argument("--max-queue", type=int, default=64)
+    p.add_argument("--cors-origins", default="*")
+    p.add_argument("--allowed-hosts", default=os.getenv("QWEN_ALLOWED_HOSTS", ""))
     p.add_argument("--backend", choices=["q4"], default="q4")
     p.add_argument("--context", type=int, default=0, help="fixed context per native sequence")
     p.add_argument("--parallel", type=int, default=1, choices=range(1, 17))
@@ -883,7 +1008,31 @@ def main():
     verify_package()
     worker = LocalSession(args.backend, args.threads, args.context, slots=args.parallel)
     admin = os.environ.pop("QWEN_LOCAL_ADMIN", None)
-    with Service(args.port, worker, idle=args.idle_seconds, admin=admin) as http:
+    production = args.host is not None or args.api_keys_file is not None or args.allow_anonymous
+    if production:
+        digests = load_api_key_digests(
+            keys_env=os.getenv("QWEN_API_KEYS", ""),
+            single_env=os.getenv("QWEN_API_KEY", os.getenv("QWEN_LOCAL_KEY", "")),
+            keys_file=args.api_keys_file,
+        )
+        allowed_hosts = {h.strip() for h in args.allowed_hosts.split(",") if h.strip()} or None
+        bind_host = args.host or "127.0.0.1"
+        http = Service(
+            args.port,
+            worker,
+            idle=args.idle_seconds,
+            admin=admin,
+            host=bind_host,
+            api_key_digests=digests,
+            allow_anonymous=args.allow_anonymous,
+            allowed_hosts=allowed_hosts,
+            cors_origins=args.cors_origins,
+            max_queue=args.max_queue,
+        )
+    else:
+        bind_host = "127.0.0.1"
+        http = Service(args.port, worker, idle=args.idle_seconds, admin=admin)
+    with http:
         print("listening", http.server_address, flush=True)
         if args.warm:
 
@@ -898,7 +1047,7 @@ def main():
                         http.request_shutdown()
 
             threading.Thread(target=warmup, name="load-model", daemon=True).start()
-        if args.port == 8051:
+        if args.port == 8051 and (not production or bind_host in ("127.0.0.1", "localhost")):
             http.configure_lan()
         try:
             http.serve_forever()

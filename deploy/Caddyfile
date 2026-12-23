@@ -1,0 +1,25 @@
+<YOUR_API_DOMAIN> {
+    encode zstd gzip
+
+    request_body {
+        max_size 128MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        -Server
+    }
+
+    reverse_proxy 127.0.0.1:8051 {
+        flush_interval -1
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Request-Id {http.request.uuid}
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+            response_header_timeout 3600s
+        }
+    }
+}
