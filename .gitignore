@@ -3,7 +3,7 @@ runtime/
 backup-pre-*/
 *.log
 
-# Model weights, binaries, and large archives (hosted on Google Drive / Releases)
+# Model weights, binaries, and large archives (hosted on Hugging Face / Releases)
 lowbit/
 python/
 Qwen4-35B-A3B/

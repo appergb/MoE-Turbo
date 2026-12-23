@@ -2,10 +2,8 @@
 
 > 本便携包为 **开箱即用的离线生产推理服务**，内置精简版 Python 3.12.10 运行时、CUDA 12.8/13 运行库、定制编译的高性能 SM89 原生引擎、完整无审查 `Q4_K_Pure` 模型权重、DFlash2 投机解码草稿模型、多模态视觉投影器及预热缓存。**目标 Windows 电脑无需安装 Python，也无需安装 CUDA Toolkit，只需装好 NVIDIA 显卡驱动即可直接拉取部署。**
 
-- **夸克网盘（国内单文件整包直下）**：`https://pan.quark.cn/s/e633f08abe26`（夸克网盘 APP 口令：`/~78533d406h~:/`）
 - **Hugging Face 官方高速仓库（推荐，支持单文件增量同步与 Xet 加速）**：`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`
 - **国内免代理镜像站（`hf-mirror.com`）**：`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`
-- **Google 云端硬盘备用分卷目录**：`https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL`
 - **默认模型 ID（OpenAI 兼容 API）**：`Qwen4-35B-A3B`
 - **默认推理强度**：`xhigh`（默认最大输出 `131,072` tokens，可按请求覆盖为 `none` / `low` / `high` / `xhigh`）
 - **最大上下文窗口**：`1,048,576` tokens（1M 双层 CUDA VMM `q8_0` KV 缓存）
@@ -14,16 +12,16 @@
 
 ## 最新更新（2026-12-17 硬件带宽极限优化版）与老用户极速升级
 
-> 本次更新已**原地同步**至同一 Google 云端硬盘分享目录（所有原链接与权限保持不变），并专门针对**已经下载过旧版的老用户**提供了免重下 33.6 GiB 的极速升级通道：
+> 本次更新已同步至 Hugging Face 仓库与 GitHub Releases，并专门针对**已经下载过旧版的老用户**提供了免重下 33.6 GiB 的极速升级通道：
 
 - **已解压旧版便携包的老用户（推荐，只需下载 ~27.6 MiB）**：
-  1. 仅从云盘下载 **`Qwen4-Update-20261217-Win64.zip`**（`27.56 MiB`）和 **`Apply-Update.ps1`**（可选一并更新 `SHA256SUMS.txt`）到同一目录；
+  1. 仅从 Hugging Face 仓库下载 **`Qwen4-Update-20261217-Win64.zip`**（`27.56 MiB`）和 **`Apply-Update.ps1`**（可选一并更新 `SHA256SUMS.txt`）到同一目录；
   2. 在该目录打开 PowerShell，将 `-Target` 指向你原有的便携包目录运行一键升级（自动安全停服、备份旧文件、覆盖 12 个升级文件、清理缓存、全量 SHA-256 校验，并自动保留原有权重、桌面快捷方式与 `%LOCALAPPDATA%\Qwen4Local\` 局域网密钥）：
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\Apply-Update.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
      ```
 - **仍保留旧版 9 个分卷压缩包的用户**：本次打包采用**精确字节偏移对齐**，**`.zip.002` ～ `.zip.008`（共 28.0 GiB）与旧版逐字节完全一致，无需重新下载**；只需重新下载更新后的 **`.zip.001`、`.zip.009`** 和 **`SHA256SUMS.txt`** 即可重新校验解压。
-- **全新下载的用户**：直接按原有链接下载 `.zip.001` ～ `.zip.009` + `Extract-Portable.ps1` + `SHA256SUMS.txt` 即自动获取 2026-12-17 最新版。
+- **全新下载的用户**：直接按 Hugging Face 仓库链接下载 `.zip.001` ～ `.zip.009` + `Extract-Portable.ps1` + `SHA256SUMS.txt` 即自动获取 2026-12-17 最新版。
 
 **本次核心升级亮点（RTX 4070 Laptop 8 GB 实测对比旧版）：**
 1. **原生 CUDA / C++ 引擎（`qwen4-sm89.exe` v1.1.1 SHA-256 `686c2931...`）**：
@@ -75,9 +73,9 @@
 
 ---
 
-## 三、云盘文件清单
+## 三、Hugging Face 文件清单
 
-Google 云端硬盘目录 `Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64-Portable` 内包含以下文件：
+Hugging Face 仓库 `TRIPqing/Qwen4-8G-Turbo-Win64` 内包含以下文件：
 
 | 文件名 | 大小 | 说明 |
 | :--- | :--- | :--- |
@@ -95,11 +93,9 @@ Google 云端硬盘目录 `Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64-Portable` �
 
 ## 四、快速部署步骤（约 5 分钟上手）
 
-### 第 0 步（国内推荐）：夸克网盘整包直下 或 Hugging Face 一键增量安装
+### 第 0 步（推荐）：Hugging Face / `hf-mirror.com` 一键增量安装
 
-- **方式 A（夸克网盘单文件整包）**：打开 `https://pan.quark.cn/s/e633f08abe26`（或复制口令 `/~78533d406h~:/` 打开夸克网盘 APP）下载整包 `Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip`。
-  > ⚠️ 因压缩包超过 4 GB（ZIP64 格式），请使用 **7-Zip** 或在 PowerShell 中运行 `tar -xf Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64.zip` 解压，切勿使用 Windows 资源管理器右键“全部解压缩”。
-- **方式 B（Hugging Face / `hf-mirror.com` 一键安装 & 后续增量更新）**：无需安装 Python、无需手动解压 9 分卷！下载仓库里的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 运行：
+- **Hugging Face / `hf-mirror.com` 一键安装 & 后续增量更新**：无需安装 Python、无需手动解压 9 分卷！下载仓库里的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
@@ -111,18 +107,9 @@ powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target 
 
 ---
 
-### 第 1 步（备用 Google Drive 分卷方式）：下载全部文件到同一目录
+### 第 1 步（可选备用分卷方式）：下载全部分卷到同一目录
 
-新建一个目录，例如 `D:\Qwen4-Download\`，将 Google 云端硬盘目录中的**所有文件**下载到同一文件夹内：
-
-- **方式 A（浏览器下载）**：打开分享链接，将所有 `.zip.001` ～ `.009`、`Extract-Portable.ps1`、`SHA256SUMS.txt` 逐个或打包下载到 `D:\Qwen4-Download\`（分卷每卷 4 GiB，即使单个断线只需重下那一卷）。
-- **方式 B（命令行批量拉取，推荐大文件用户）**：
-  - 使用 `gdown`（Python）：
-    ```powershell
-    pip install -U gdown
-    gdown --folder "https://drive.google.com/drive/folders/1bb7ycUwhioXovh3XWQbGbYdIGDiNJ3cL" -O D:\Qwen4-Download
-    ```
-  - 或使用 `rclone`（支持断线续传与多线程，最稳定）。
+如果改用分卷包，新建一个目录，例如 `D:\Qwen4-Download\`，将 `Hugging Face` 仓库中的 `.zip.001` ～ `.009`、`Extract-Portable.ps1`、`SHA256SUMS.txt` 下载到同一文件夹内，再执行第 2 步校验解压。
 
 ### 第 2 步：一键校验完整性并解压
 
