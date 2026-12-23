@@ -52,6 +52,7 @@ while ($true) {
     if ($Threads -ge 0) { $ArgsList += @("--threads", "$Threads") }
     if ($CorsOrigins) { $ArgsList += @("--cors-origins", $CorsOrigins) }
     $ArgsList += @("--context", "$Context")
+    $ArgsList += "--warm"
 
     $StartedAt = (Get-Date).ToString("o")
     $Proc = Start-Process -FilePath $PythonExe `
