@@ -43,9 +43,13 @@ if ($EnableOpenSSH) {
     if ($SshSvc) {
         Set-Service -Name sshd -StartupType Automatic
         if ($SshSvc.Status -ne "Running") { Start-Service sshd }
-        New-NetFirewallRule -Name "Qwen4-OpenSSH-LAN" -DisplayName "Qwen4 OpenSSH Management (LAN)" `
-            -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
-            -Profile Private,Domain -ErrorAction SilentlyContinue | Out-Null
+        if (Get-NetFirewallRule -Name "Qwen4-OpenSSH-LAN" -ErrorAction SilentlyContinue) {
+            Set-NetFirewallRule -Name "Qwen4-OpenSSH-LAN" -Enabled True -Direction Inbound -Action Allow
+        } else {
+            New-NetFirewallRule -Name "Qwen4-OpenSSH-LAN" -DisplayName "Qwen4 OpenSSH Management (LAN)" `
+                -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 `
+                -Profile Private,Domain | Out-Null
+        }
         Write-Host "  + OpenSSH Server (TCP 22) enabled and allowed on Private LAN."
     } else {
         Write-Warning "OpenSSH Server (sshd) service not installed. Run: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0"
@@ -53,9 +57,13 @@ if ($EnableOpenSSH) {
 }
 
 if ($OpenLanPort -and $BindHost -eq "0.0.0.0") {
-    New-NetFirewallRule -Name "Qwen4-ResponsesAPI-Port" -DisplayName "Qwen4 Responses API (TCP $Port)" `
-        -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort $Port `
-        -Profile Private,Domain -ErrorAction SilentlyContinue | Out-Null
+    if (Get-NetFirewallRule -Name "Qwen4-ResponsesAPI-Port" -ErrorAction SilentlyContinue) {
+        Set-NetFirewallRule -Name "Qwen4-ResponsesAPI-Port" -Enabled True -Direction Inbound -Action Allow
+    } else {
+        New-NetFirewallRule -Name "Qwen4-ResponsesAPI-Port" -DisplayName "Qwen4 Responses API (TCP $Port)" `
+            -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort $Port `
+            -Profile Private,Domain | Out-Null
+    }
     Write-Host "  + Opened TCP $Port on Private/Domain firewall profile."
 } else {
     Remove-NetFirewallRule -Name "Qwen4-ResponsesAPI-Port" -ErrorAction SilentlyContinue
@@ -101,7 +109,8 @@ if (Test-Path (Join-Path $RuntimeDir "watchdog.json")) {
     } catch {}
 }
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and $_.CommandLine -like "*$InstallDir*" -and $_.Name -in @("qwen4-sm89.exe", "python.exe", "powershell.exe")
+    $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*$InstallDir*" -and
+    $_.Name -in @("qwen4-sm89.exe", "python.exe", "powershell.exe")
 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 1
 Remove-Item -Force $StopFlag -ErrorAction SilentlyContinue
