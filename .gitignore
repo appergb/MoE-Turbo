@@ -1,0 +1,6 @@
+# Local-only sensitive files (never commit or push to GitHub)
+Windows.md
+
+# OS generated files
+.DS_Store
+._*
