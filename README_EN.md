@@ -30,8 +30,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/appergb/Qwen4-8G-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/Qwen4-8G-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://github.com/appergb/Qwen4-8G-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.1--turbo-2563eb?style=flat-square" alt="Release v1.1.1" /></a>
+  <a href="https://github.com/appergb/MoE-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/MoE-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
+  <a href="https://github.com/appergb/MoE-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.1--turbo-2563eb?style=flat-square" alt="Release v1.1.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
   <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
 </p>
@@ -58,7 +58,7 @@
 > **🚀 `v1.1.1-turbo` (2026-12-17) Full Source Code, Hybrid DDR5 1M Lossless `q8_0` KV & Hardware-Bandwidth Release is LIVE!**
 >
 > - **Full source code is now live in this repository**: OpenAI-compatible gateway (`serve.py`, `qwen_local/`), local service CLI (`local.py`, `desktop.py`), complete SM89 C++/CUDA patch (`native/qwen4-sm89.patch` + `native/build-info.json`), packaging pipeline (`setup_tools/`), and 39 unit tests (`tests/`).
-> - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/Qwen4-8G-Turbo/releases/tag/v1.1.1-turbo)** or **[Hugging Face Hub](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)** and upgrade in place in 10 seconds!
+> - **Already extracted v1.0.0 / v1.1.0?** No need to re-download 33.6 GiB — grab **`Qwen4-Update-20261217-Win64.zip` (~28.9 MB) + `Apply-Update.ps1`** from **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/MoE-Turbo/releases/tag/v1.1.1-turbo)** or **[Hugging Face Hub](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)** and upgrade in place in 10 seconds!
 > - **Key v1.1.1 upgrades**: **Hybrid Pinned+Pageable DDR5 Cold-Expert Mirror (`STRATA_POLY_MIRROR_PIN_GIB`)** keeps 100% of all 7,477 offloaded experts (`12.5 GiB`) in contiguous DDR5 RAM for full-speed CPU MoE (`119.2–120.1 tok/s` cold/warm, zero SSD page faults) while pinning only the hottest `~3.0 GiB` for GPU DMA — lifting 32 GiB Windows WDDM GPU-mappable `HOST_NUMA` KV headroom from `3.25 GiB` (~350K) to **`11.00 GiB`** (covering full **1M-context lossless `q8_0` KV = `10.29 GiB`**, verified `100%` needle recall at `198K` and `934 tok/s` prefill at `270K`; ensure Windows `pagefile.sys >= 32 GB` on 32 GiB hosts); BF16 VRAM-resident QSA `idx_pool` to 1M + single-pass `window=6/8` scorer + `64 MiB` Q8 prefill staging (**`1.96×` faster `143.6K` prefill**, **`2.43×` lower warm TTFT**, `0` pinned OOM via `STRATA_POLY_READ_MIB=256`); `STRATA_POLY_WIDE_MMA=1` (**`+20.3%` Code decode**); L1/L2 SHA-256 vision cache + resident `strata-vision.exe` (**`405×` faster 3-image repeat TTFT: `79.4s → 196ms`**); **Plan B adaptive historical image downsampling** (zero HTTP 400 on `>4 × 1080p` multi-turn chats, `5 × 1080p` replay in **`392 ms`**).
 
 ---
@@ -141,8 +141,8 @@ flowchart LR
 ## 📈 Star History
 
 <div align="center">
-  <a href="https://star-history.com/#appergb/Qwen4-8G-Turbo&Date">
-    <img src="https://api.star-history.com/svg?repos=appergb/Qwen4-8G-Turbo&type=Date" alt="Star History Chart" width="100%" />
+  <a href="https://star-history.com/#appergb/MoE-Turbo&Date">
+    <img src="https://api.star-history.com/svg?repos=appergb/MoE-Turbo&type=Date" alt="Star History Chart" width="100%" />
   </a>
 </div>
 
