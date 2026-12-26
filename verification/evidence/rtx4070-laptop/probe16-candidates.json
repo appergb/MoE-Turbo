@@ -1,0 +1,122 @@
+{
+  "schema_version": "1.0.0",
+  "label": "probe16-candidates",
+  "purpose": "Same-binary short A/B for safe-candidate screening before formal gate",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU",
+    "gpu_total_mib": 8188,
+    "cpu": "13th Gen Intel(R) Core(TM) i9-13900HX",
+    "ram_mib": 32496,
+    "driver": "621.47"
+  },
+  "model": "qwen4-35b-a3b-heretic-v3",
+  "binary": "6b2116a01281bac53c6a622106f0192771ad053cca4be5bf2b99d25b4c2564d5",
+  "weights_sha256": "2a4ad35f9f6339b41c2d37e474d9a1f9a8ae0956de0eed71ed4f93557253958c",
+  "draft_sha256": "a7b0df5f2de7bfa80da81cbc1508469845190b821ffab3e8110cc40165f9cd9b",
+  "workload": {
+    "tasks": [
+      "code"
+    ],
+    "input_tokens": 2048,
+    "output_limit": 192,
+    "warmup": 1,
+    "measured_repeats": 2,
+    "temperature": 0,
+    "seed": 42,
+    "prefix_reuse": 0
+  },
+  "baseline": {
+    "plan": "rtx4070-laptop.json with --no-diagnostic",
+    "repeat_mean_decode_tps": 97.0928291918627,
+    "total_decode_tps": 96.7912686209765,
+    "runs": [
+      {
+        "input_sha256": "0a0624182ac9bca9b2f61b0191af6bc75544e920109bfea4d212c7ef3cc24f7c",
+        "output_sha256": "d04af6739fb64341d24f4a7d71a777d7a986501025097d375e9cb619d1fd065a",
+        "decode_tps": 102.50387058886339,
+        "decode_steps_tps": 101.96999626287972,
+        "accepted": 122,
+        "offered": 182
+      },
+      {
+        "input_sha256": "86820d8e9363c0048a5b318e8a1672c33c7ff290973a7ce18ebe4077a9f03daf",
+        "output_sha256": "d59e210d28485a914ce3f45980f55b0f1482620e2d9b487cbfd1c49bfdc0b04f",
+        "decode_tps": 91.681787794862,
+        "decode_steps_tps": 91.20427848343043,
+        "accepted": 114,
+        "offered": 185
+      }
+    ]
+  },
+  "candidates": [
+    {
+      "name": "compact-index",
+      "flags": [
+        "--compact-index",
+        "--no-diagnostic"
+      ],
+      "repeat_mean_decode_tps": 102.667671021849,
+      "total_decode_tps": 101.94870705676206,
+      "runs": [
+        {
+          "input_sha256": "0a0624182ac9bca9b2f61b0191af6bc75544e920109bfea4d212c7ef3cc24f7c",
+          "output_sha256": "72dbb32eb779d4795d28f7400e92b584bea56a35be25fa627f948e7279fa3985",
+          "decode_tps": 94.076142878142,
+          "decode_steps_tps": 93.58616296731833,
+          "accepted": 115,
+          "offered": 177
+        },
+        {
+          "input_sha256": "86820d8e9363c0048a5b318e8a1672c33c7ff290973a7ce18ebe4077a9f03daf",
+          "output_sha256": "455a458ace344536267d4c00b9491ccbaedf1e76c3d48869a666efa630b49c9d",
+          "decode_tps": 111.259199165556,
+          "decode_steps_tps": 110.67972416990206,
+          "accepted": 120,
+          "offered": 176
+        }
+      ],
+      "output_matches_baseline": [
+        false,
+        false
+      ],
+      "decision": "rejected_output_mismatch"
+    },
+    {
+      "name": "full-graph",
+      "flags": [
+        "--full-graph",
+        "--no-diagnostic"
+      ],
+      "repeat_mean_decode_tps": 96.99892177269072,
+      "total_decode_tps": 96.72544080604534,
+      "runs": [
+        {
+          "input_sha256": "0a0624182ac9bca9b2f61b0191af6bc75544e920109bfea4d212c7ef3cc24f7c",
+          "output_sha256": "d04af6739fb64341d24f4a7d71a777d7a986501025097d375e9cb619d1fd065a",
+          "decode_tps": 102.14939348797617,
+          "decode_steps_tps": 101.61736539689296,
+          "accepted": 122,
+          "offered": 182
+        },
+        {
+          "input_sha256": "86820d8e9363c0048a5b318e8a1672c33c7ff290973a7ce18ebe4077a9f03daf",
+          "output_sha256": "d59e210d28485a914ce3f45980f55b0f1482620e2d9b487cbfd1c49bfdc0b04f",
+          "decode_tps": 91.84845005740527,
+          "decode_steps_tps": 91.3700727133563,
+          "accepted": 114,
+          "offered": 185
+        }
+      ],
+      "output_matches_baseline": [
+        true,
+        true
+      ],
+      "decision": "no_stable_gain_short_sample_keep_experimental"
+    }
+  ],
+  "limitations": [
+    "This is a 2K short probe and cannot pass the 16K formal gate.",
+    "The compact-index candidate is invalid for default use because both measured output hashes differ from the same-input baseline.",
+    "The full-graph candidate preserves measured output hashes but its short-sample mean is effectively unchanged."
+  ]
+}
