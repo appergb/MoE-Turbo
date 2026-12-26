@@ -60,6 +60,7 @@ with load() as model:
 | [安装与运维](docs/SETUP.md) | 权重复用、运行计划、启动、故障诊断 |
 | [Python 接口](docs/USAGE.md) | 定制加载、流式输出、取消、多轮工具调用 |
 | [系统架构](docs/architecture/README.md) | 垂直切片、端口与适配器、依赖方向 |
+| [实现与研究核查](docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md) | 协议公开依据、复用边界、精度事实和下一轮优化顺序 |
 | [团队分工与验收](docs/TEAM.md) | 七个角色的工作提示词、交接边界和独立评分规则 |
 | [应用组装](windows/launch/composition.py) | 将执行器、编解码、视觉、服务和观测连接至同一实例 |
 | [模型清单](models/qwen4_35b_a3b/manifest.json) | 权重、草稿、视觉投影和词表的版本与摘要 |

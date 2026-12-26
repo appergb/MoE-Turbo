@@ -110,3 +110,4 @@ upstream/                 上游版本清单、许可与必要的最小补丁
 - [当前运行架构图（HTML）](current-runtime.html)
 - [当前运行架构图（Mermaid）](current-runtime.mmd)
 - [精度与混合精度评估](../PRECISION_AND_MIXED_PRECISION.md)
+- [实现、协议与研究依据核查](../ARCHITECTURE_AND_RESEARCH_AUDIT.md)
