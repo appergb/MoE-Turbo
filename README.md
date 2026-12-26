@@ -4,10 +4,10 @@
 
 <h1>MoE-Turbo</h1>
 
-<p><strong>把 35B 级稀疏 MoE 大模型压进 8 GB 显存笔记本，依旧快得像阵风。</strong></p>
+<p><strong>Run a 35B sparse MoE model on an 8 GB VRAM laptop — and still fly.</strong></p>
 
 <p>
-  Windows 本地高性能 MoE 推理引擎 · 完整百万上下文 · 三家原生 API · 干净可改的垂直切片架构
+  High-performance local MoE inference engine for Windows · Full 1M context · OpenAI / Anthropic / Gemini native APIs · Clean vertical-slice codebase
 </p>
 
 <p>
@@ -21,208 +21,218 @@
 </p>
 
 <p>
-  <a href="#为什么是-moe-turbo"><strong>核心亮点</strong></a>
+  <strong>English</strong>
   &nbsp;·&nbsp;
-  <a href="#源码清爽改哪算哪"><strong>目录与自定义</strong></a>
+  <a href="README.zh-CN.md">简体中文</a>
   &nbsp;·&nbsp;
-  <a href="#几分钟跑起来"><strong>快速开始</strong></a>
+  <a href="README.ja.md">日本語</a>
   &nbsp;·&nbsp;
-  <a href="#一行-python-直接调用"><strong>Python 直调</strong></a>
+  <a href="README.ko.md">한국어</a>
+</p>
+
+<p>
+  <a href="#why-moe-turbo"><strong>Highlights</strong></a>
   &nbsp;·&nbsp;
-  <a href="#三家原生-api-与只读监控"><strong>API 与监控</strong></a>
+  <a href="#clean-code-change-only-what-you-touch"><strong>Structure &amp; Customization</strong></a>
   &nbsp;·&nbsp;
-  <a href="#更多文档"><strong>文档</strong></a>
+  <a href="#up-and-running-in-minutes"><strong>Quick Start</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#one-line-python-api"><strong>Python API</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#native-apis-and-read-only-monitor"><strong>APIs &amp; Monitor</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#further-reading"><strong>Docs</strong></a>
 </p>
 
 </div>
 
 ---
 
-## 为什么是 MoE-Turbo？
+## Why MoE-Turbo?
 
-在普通 Windows 笔记本上跑 35B 大模型，以前多半只有两种结局：爆显存起不来，或者慢到让人关窗口。
+Running a 35B model on an everyday Windows laptop used to leave you with two bad options: blow past VRAM and crash, or wait through output so slow you close the window.
 
-**MoE-Turbo** 直接掀翻这个限制。热专家驻留 GPU 显存，冷专家和分级 KV 交由主机内存与 NVMe 承接，再把提前预取、DFlash2 块投机验证和 Windows 原生调度拧成一股劲——**不用 4090，不用租云卡，也不用截断上下文凑数。**
+**MoE-Turbo** breaks that wall. Hot experts stay pinned in GPU VRAM, cold experts and tiered KV flow across host RAM and NVMe, while prefetching, DFlash2 block speculation, and Windows-native scheduling pull the whole stack together. **No 4090, no rented cloud GPU, no truncated context.**
 
-早期版本从 Qwen4-35B-A3B 这类稀疏 MoE 架构和社区版本切入，但整套代码是照着“能长久演进、随时能拆改”去写的。
+Early releases start with sparse MoE architectures like Qwen4-35B-A3B and community builds, while the codebase itself is built to stay clean, modular, and easy to extend.
 
-| | 亮点 | 你能直接感受到的 |
+| | Highlight | What you actually feel |
 | :-: | :--- | :--- |
-| ⚡ | **最高 186.67 tok/s Decode** | 8 GB 显存笔记本也能飙出流式飞字感（以往最高 180 左右，散热和环境给力时能冲到 **186+**） |
-| 💨 | **3,000+ tok/s 冷启动 Prefill** | 16K 级别的代码仓、长文档和复杂会话，丢进去就能开跑 |
-| ♾️ | **1,048,576 完整百万上下文** | 每一个位置原样保留——**不截断、不摘要、不偷换**，显存 / 锁页内存 / NVMe 三级 KV 自动兜底 |
-| 🎯 | **99%+ Agent 前缀缓存命中** | 多轮写代码、跑工具、改项目，长历史几乎瞬接 |
-| 👁️ | **多模态与全能力在线** | 文本、图片、视频、思考档位、工具调用一次配齐，不为了速度暗地砍能力 |
-| 🛡️ | **真路由，零作弊** | 预取只负责早点搬数据，草稿只负责提前探路，最终路由和每个 token 的拍板永远由模型自己决定 |
-| ⇄ | **OpenAI / Anthropic / Gemini 三协议** | 本地直出三家原生流式接口，手头在用哪款客户端就直接接过来 |
-| 📂 | **源码清爽，改哪算哪** | 按功能垂直切片，边界干净，执行器可替换；改一条策略只进一个目录，不用满仓库翻找 |
+| ⚡ | **Up to 186.67 tok/s Decode** | Streaming speed that feels effortless on an 8 GB VRAM laptop (previously ~180 tok/s peak; reaches **186+** when thermals and environment cooperate) |
+| 💨 | **3,000+ tok/s Cold Prefill** | Drop in 16K codebases, long docs, and deep sessions and start generating without watching a spinner |
+| ♾️ | **Full 1,048,576 Context** | Every position kept intact — **no truncation, no summaries, no silent drops**, backed by 3-tier VRAM / pinned RAM / NVMe KV |
+| 🎯 | **99%+ Agent Prefix Cache Hits** | Multi-turn coding, tool loops, and repo edits pick up almost instantaneously |
+| 👁️ | **Multimodal &amp; Full Capabilities** | Text, images, video, reasoning effort levels, and tool calls — all enabled out of the box |
+| 🛡️ | **Real Routing, Zero Cheating** | Prefetch only moves data early and drafts only look ahead; final routing and every committed token stay strictly in the target model's hands |
+| ⇄ | **OpenAI / Anthropic / Gemini APIs** | Three native local streaming protocols ready for whatever client or SDK you already use |
+| 📂 | **Clean Code, Change Only What You Touch** | Vertical slices, sharp boundaries, swappable backends — tweak a policy in one folder without spelunking through the repo |
 
-> 实际出字速度会随驱动、散热、电源策略和后台负载波动——同一台机器，状态好和状态差的时候体感会有差别。
+> Real-world speed fluctuates with driver state, thermals, power mode, and background load — the same laptop can feel different on a cool desk versus under heavy load.
 
 ---
 
-## 源码清爽，改哪算哪
+## Clean Code, Change Only What You Touch
 
-这个项目最看重的不是堆功能，而是**代码干净、边界硬朗、想改哪里一眼就能找到**。
+This project cares just as much about **clean structure** as raw speed. You should be able to open the repository and immediately know where to make a change.
 
-所有模块按业务功能和推理阶段垂直切片，协议层不碰底层引擎，策略层不碰 HTTP 或监控，具体实现只在 `windows/launch/composition.py` 这一处组装：
+Everything is organized into vertical slices by feature and inference stage. Protocol layers never touch engine internals, policy layers never know about HTTP or monitoring, and concrete implementations are wired in one single composition root (`windows/launch/composition.py`):
 
 ```text
 MoE-Turbo/
-├── MoE-Turbo.cmd                 # Windows 一键入口
-├── moe_turbo/                    # 轻量 Python 调用层（load / chat / image）
+├── MoE-Turbo.cmd                 # One-click Windows entry point
+├── moe_turbo/                    # Lightweight Python API (load / chat / image)
 ├── models/
-│   └── qwen4_35b_a3b/            # 模型清单、资产校验、编码器与解码辅助
-├── inference/                    # 推理核心（按阶段切片，互不缠绕）
-│   ├── execute/                  #   执行器端口与后端适配（PolyStrata / llama.cpp）
-│   ├── placement/                #   显存、内存与硬件联合放置
-│   ├── prefill/                  #   分块、gather、GDN、PLE 与流式预填充
-│   ├── experts/                  #   路由、驻留、预取、负载均衡与冷专家调度
-│   ├── kv/                       #   分层 KV、冷热溢出与提前预读
-│   ├── speculation/              #   DFlash2 草稿、提交与验证策略
-│   ├── decoding/                 #   采样与输出头
-│   ├── vision/                   #   图片与视频输入处理
-│   └── verification/             #   推理侧校验入口
-├── serving/                      # 标准协议层（各自独立，零互引）
+│   └── qwen4_35b_a3b/            # Model manifest, asset checks, codec & decode helpers
+├── inference/                    # Core inference engine (sliced by stage)
+│   ├── execute/                  #   Executor ports & backends (PolyStrata / llama.cpp)
+│   ├── placement/                #   Joint VRAM, RAM & hardware placement
+│   ├── prefill/                  #   Chunking, gather, GDN, PLE & streaming prefill
+│   ├── experts/                  #   Routing, residency, prefetch, balance & cold scheduling
+│   ├── kv/                       #   Tiered KV, cold spill & anticipation
+│   ├── speculation/              #   DFlash2 draft, commit & verification policies
+│   ├── decoding/                 #   Sampling & output head
+│   ├── vision/                   #   Image & video input handling
+│   └── verification/             #   Inference-side verification entry points
+├── serving/                      # Standard API layer (isolated, no cross-imports)
 │   ├── openai/                   #   Chat Completions / Responses / Conversations
 │   ├── anthropic/                #   Messages / count_tokens / thinking
 │   ├── gemini/                   #   GenerateContent / Interactions / Files / Cache
-│   ├── generation/               #   协议无关的生成用例与约束端口
-│   ├── resources/                #   会话与流资源存储
-│   └── transport/                #   HTTP / SSE / WebSocket 传输
+│   ├── generation/               #   Protocol-agnostic generation use cases & ports
+│   ├── resources/                #   Session & stream resource store
+│   └── transport/                #   HTTP / SSE / WebSocket transport
 ├── monitoring/
-│   ├── console/                  #   纯黑终端风只读监控面板
-│   └── health/                   #   指标采集与追踪
-├── windows/                      # 平台层与唯一组装根
-│   ├── launch/                   #   composition.py 组装根、构建与服务启动
-│   ├── machine/                  #   硬件探测、拓扑与带宽校准
-│   ├── maintenance/              #   本机命名管道运维动作
-│   └── setup/                    #   一键安装、体检、引擎选择与增量重编
-├── upstream/                     # 锁定的上游版本清单、原许可证与最小补丁集
-├── verification/                 # 回归测试、状态探针、能力验证与实测归档
-└── docs/                         # 设计、使用、架构与实测文档
+│   ├── console/                  #   Dark monochrome read-only terminal dashboard
+│   └── health/                   #   Metrics collection & tracing
+├── windows/                      # Platform layer & single composition root
+│   ├── launch/                   #   composition.py, build & server launcher
+│   ├── machine/                  #   Hardware probe, topology & bandwidth calibration
+│   ├── maintenance/              #   Local named-pipe maintenance actions
+│   └── setup/                    #   Bootstrap, doctor, engine selection & incremental rebuild
+├── upstream/                     # Pinned upstream manifests, original licenses & minimal patches
+├── verification/                 # Regression suites, probes, ability checks & recorded evidence
+└── docs/                         # Setup, usage, architecture & benchmark documentation
 ```
 
-### 想自定义？直接去这里
+### Want to customize something? Go straight here
 
-| 你想改什么 | 直接打开 |
+| What you want to change | Open this folder |
 | :--- | :--- |
-| 替换或新增模型资产、词表、编码逻辑 | `models/qwen4_35b_a3b/` |
-| 调整专家驻留、预取、冷热均衡、Doorbell | `inference/experts/` |
-| 折腾分级 KV、NVMe 溢出或提前预读 | `inference/kv/` |
-| 定制 DFlash2 投机窗口、分支与提交策略 | `inference/speculation/` |
-| 改预填充调度、GDN 或 PLE 读取 | `inference/prefill/` |
-| 换底层执行器或改默认硬件放置策略 | `inference/execute/`、`inference/placement/` |
-| 扩展 OpenAI / Anthropic / Gemini 某套接口 | `serving/openai/`、`serving/anthropic/`、`serving/gemini/` |
-| 改监控面板外观或新增只读指标 | `monitoring/console/`、`monitoring/health/` |
-| 调整启动组装、端口、默认参数或校准 | `windows/launch/`、`windows/machine/` |
-| 更新或调试上游引擎补丁 | `upstream/patches/`、`upstream/prepare.py` |
+| Model assets, tokenizer, or encoding logic | `models/qwen4_35b_a3b/` |
+| Expert residency, prefetching, cold balance, or Doorbell | `inference/experts/` |
+| Tiered KV, NVMe spill, or block anticipation | `inference/kv/` |
+| DFlash2 draft window, branching, or commit logic | `inference/speculation/` |
+| Prefill scheduling, GDN, or PLE loading | `inference/prefill/` |
+| Executor backend or default hardware placement | `inference/execute/`, `inference/placement/` |
+| OpenAI / Anthropic / Gemini endpoints | `serving/openai/`, `serving/anthropic/`, `serving/gemini/` |
+| Dashboard styling or read-only metrics | `monitoring/console/`, `monitoring/health/` |
+| Startup wiring, ports, defaults, or calibration | `windows/launch/`, `windows/machine/` |
+| Pinned upstream engine patches | `upstream/patches/`, `upstream/prepare.py` |
 
-### 数据流一眼看懂
+### Data flow at a glance
 
 ```mermaid
 flowchart LR
-    C[OpenAI / Anthropic / Gemini 客户端] --> S[本地 API 服务]
-    S --> R[请求与会话切片]
-    R --> P[Prefill / Decode 调度]
-    P --> X[专家路由与预取]
-    P --> K[三级 KV 与前缀复用]
-    P --> V[DFlash2 草稿与逐 token 确认]
-    X --> E[GPU 热专家 + CPU 冷专家]
-    K --> M[显存 / 锁页内存 / NVMe]
+    C[OpenAI / Anthropic / Gemini Clients] --> S[Local API Server]
+    S --> R[Request & Session Slice]
+    R --> P[Prefill / Decode Scheduler]
+    P --> X[Expert Routing & Prefetch]
+    P --> K[3-Tier KV & Prefix Reuse]
+    P --> V[DFlash2 Draft & Token Verify]
+    X --> E[Hot GPU Experts + Cold CPU Experts]
+    K --> M[VRAM / Pinned RAM / NVMe]
     V --> P
-    E --> O[流式输出 + 只读终端监控]
+    E --> O[Streaming Output + Read-Only Monitor]
     M --> O
 ```
 
-完整交互版架构图在 [docs/architecture/current-runtime.html](docs/architecture/current-runtime.html)。
+Open [docs/architecture/current-runtime.html](docs/architecture/current-runtime.html) for the full interactive diagram.
 
 ---
 
-## 几分钟跑起来
+## Up and Running in Minutes
 
-准备一台 **Windows 10 / 11 x64** 机器：推荐 **8 GB+ 显存的 NVIDIA RTX 40 系列**（RTX 20 / 30 / 50 也有对应适配，无 CUDA 可自动回退 Vulkan / CPU），**32 GB 内存** + **NVMe SSD**，把项目放在**无空格路径**下（如 `D:\MoE-Turbo`）。
+You'll want **Windows 10 / 11 x64**, ideally with an **8 GB+ NVIDIA RTX 40 series GPU** (RTX 20 / 30 / 50 are supported too, with Vulkan / CPU fallback when CUDA isn't available), **32 GB RAM**, and an **NVMe SSD**. Place the repo in a **path without spaces** (e.g. `D:\MoE-Turbo`).
 
-最省事：直接双击 **`MoE-Turbo.cmd`**。首次自动备齐环境、引擎和模型并拉起服务，以后双击直接启动。
+Easiest option: double-click **`MoE-Turbo.cmd`**. The first run sets up the environment, engine, and model assets automatically and launches the server; every run after that starts right up.
 
-习惯 PowerShell 的话：
+Or from PowerShell:
 
 ```powershell
 cd D:\MoE-Turbo
-.\MoE-Turbo.cmd setup      # 自动准备独立 .venv、引擎和模型资产
-.\MoE-Turbo.cmd doctor     # 一键体检：驱动、空间、工具链、模型
-.\MoE-Turbo.cmd start      # 启动后台服务并等待就绪
-.\MoE-Turbo.cmd status     # 查看状态、端口与日志路径
+.\MoE-Turbo.cmd setup      # Prepare isolated .venv, engine & model assets
+.\MoE-Turbo.cmd doctor     # Check driver, disk, toolchain & model health
+.\MoE-Turbo.cmd start      # Start the background service and wait until ready
+.\MoE-Turbo.cmd status     # Inspect status, ports & log paths
 ```
 
-日常顺手命令：
+Everyday commands:
 
 ```powershell
-.\MoE-Turbo.cmd stop                       # 停服并释放显存
-.\MoE-Turbo.cmd rebuild                    # 改完原生算子或补丁后增量重编（先 stop）
-.\MoE-Turbo.cmd fill --context 1048576     # 顶满 1M 上下文跑边界检查（先 stop）
+.\MoE-Turbo.cmd stop                       # Stop service and free VRAM
+.\MoE-Turbo.cmd rebuild                    # Incrementally rebuild after kernel/patch edits (stop first)
+.\MoE-Turbo.cmd fill --context 1048576     # Push full 1M context boundary check (stop first)
 ```
 
-- 已有模型权重：加 `--reuse D:\你的模型目录 --no-download`，同卷硬链接直接复用。
-- 没有 MSVC / CUDA 编译环境：加 `--stock`，直接拉锁定版 CUDA 引擎。
-- 所有缓存、临时文件、Python 环境和模型都收在项目根目录里，不污染系统盘，无需管理员权限。排错详见 [docs/SETUP.md](docs/SETUP.md)。
+- Already have weights on disk? Pass `--reuse D:\your-models --no-download` to hardlink them without re-downloading.
+- No MSVC / CUDA build tools? Pass `--stock` to fetch the pinned CUDA engine directly.
+- All caches, temp files, Python environment, and model weights stay inside the project directory — zero system clutter, no admin rights required. See [docs/SETUP.md](docs/SETUP.md) for troubleshooting.
 
 ---
 
-## 一行 Python 直接调用
+## One-Line Python API
 
-不想起服务，直接把模型拉进脚本里用（8 GB 显卡记得先 `.\MoE-Turbo.cmd stop` 释放显存）：
+Skip the HTTP server and load the model straight inside your Python code (stop the background service first on 8 GB cards with `.\MoE-Turbo.cmd stop`):
 
 ```python
 from moe_turbo import load
 
 with load(context=65_536) as model:
     result = model.generate(
-        "用两句话讲清楚稀疏专家路由为什么又省又快。",
+        "Explain why sparse expert routing is fast and memory-efficient in two sentences.",
         effort="off",
         max_tokens=128,
     )
     print(result.text)
 ```
 
-加载器会自动根据显存、内存、CPU 拓扑和窗口大小排好计划；想完全接管，传字典或完整 `Plan` 即可。流式输出、多轮 `Chat`、工具调用、图像输入和取消控制见 [docs/USAGE.md](docs/USAGE.md)。
+The loader automatically plans placement from your VRAM, RAM, CPU topology, and context window. Pass a dict or a full `Plan` whenever you want complete control. Streaming, multi-turn `Chat`, tool calls, image inputs, and cancellation live in [docs/USAGE.md](docs/USAGE.md).
 
 ---
 
-## 三家原生 API 与只读监控
+## Native APIs and Read-Only Monitor
 
-MoE-Turbo 直接在本地提供三套标准接口，不转发云端，不要厂商账号，也不挑客户端。
+MoE-Turbo speaks OpenAI, Anthropic, and Gemini natively right on your machine — no cloud proxy, no vendor accounts, no client lock-in.
 
-| 服务 | 默认地址 | 覆盖内容 |
+| Service | Default Address | What's Included |
 | :--- | :--- | :--- |
-| 监控面板 | `http://127.0.0.1:8090` | 银盐黑底终端风只读面板：吞吐、GPU / CPU、显存、KV 与缓存命中 |
-| OpenAI | `http://127.0.0.1:8091/v1` | Chat Completions、Responses、Conversations、WebSocket 流式、工具调用与取消 |
-| Anthropic | `http://127.0.0.1:8092/v1/messages` | Messages、`count_tokens`、thinking、工具调用与完整流式事件 |
-| Gemini | `http://127.0.0.1:8093/v1beta` | GenerateContent、`streamGenerateContent`、CachedContent、Files、Interactions |
+| Monitor | `http://127.0.0.1:8090` | Monochrome dark terminal dashboard: throughput, GPU / CPU, VRAM, KV & cache hits |
+| OpenAI | `http://127.0.0.1:8091/v1` | Chat Completions, Responses, Conversations, WebSocket streaming, tools & cancel |
+| Anthropic | `http://127.0.0.1:8092/v1/messages` | Messages, `count_tokens`, thinking, tools & full streaming events |
+| Gemini | `http://127.0.0.1:8093/v1beta` | GenerateContent, `streamGenerateContent`, CachedContent, Files & Interactions |
 
-服务默认只监听回环地址，内网面板只读不改；启停、排空、重载和清缓存仅限 Windows 本机操作。本地密钥首次启动时生成在 `.runtime/accounts.json`，切勿提交 `.runtime/` 或 `.work/`。
-
----
-
-## 引擎背后在压榨什么
-
-- **异构专家协同**：热专家稳住显存，冷专家在连续 DDR5 上由 CPU 并行接管，配合 Doorbell 和预取把等待藏在计算后面。
-- **MFlashKV 思路的三级 KV**：显存热区、锁页内存温层、NVMe 冷层（Windows Overlapped I/O / IOCP），把 1M 上下文变成笔记本真能跑的日常容量。
-- **DFlash2 块投机验证**：草稿一次多探几步，目标模型并行核验，猜中就整段吃掉。
-- **多代显卡分档适配**：针对 RTX 20 / 30 / 40 / 50 的 Tensor Core、精度能力和 WDDM 锁页行为按探测结果自动切换，底层执行器随时可通过端口替换。
-
-更多路线拆解与论文脉络见 [NEXT_GEN_OPTIMIZATION_RESEARCH.md](NEXT_GEN_OPTIMIZATION_RESEARCH.md) 与 [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md)。
+Servers bind to loopback by default, and LAN monitoring stays strictly read-only. Start, stop, drain, reload, and cache clearing are restricted to local Windows commands. Local keys are generated on first launch at `.runtime/accounts.json` — keep `.runtime/` and `.work/` out of git.
 
 ---
 
-## 更多文档
+## What's Pushing the Hardware
 
-- **上手与开发**：[安装与运维](docs/SETUP.md) · [Python 源码调用](docs/USAGE.md)
-- **架构与路线**：[架构与契约](docs/architecture/README.md) · [运行架构图](docs/architecture/current-runtime.html) · [迭代计划](docs/ITERATION_PLAN.md) · [研究手册](NEXT_GEN_OPTIMIZATION_RESEARCH.md)
-- **验证与记录**：[实测记录](docs/RESULTS.md) · [计量规范](docs/MEASUREMENTS.md) · [精度与混合精度](docs/PRECISION_AND_MIXED_PRECISION.md) · [能力验收](docs/ABILITY.md) · [协议与研究审计](docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md) · [团队分工](docs/TEAM.md)
+- **Heterogeneous Expert Scheduling**: Hot experts stay in VRAM while cold experts run in parallel across contiguous DDR5 on the CPU, with Doorbell signaling and prefetching hiding latency behind compute.
+- **MFlashKV-Inspired 3-Tier KV**: VRAM hot tier, pinned-RAM warm tier, and NVMe cold tier (Windows Overlapped I/O / IOCP), turning 1M context into practical laptop capacity.
+- **DFlash2 Block Speculation**: Draft ahead in multi-token blocks and verify in parallel with the target model — when predictions hit, accept the whole chunk at once.
+- **Multi-Generation GPU Adaptation**: Probes RTX 20 / 30 / 40 / 50 Tensor Core features, precision paths, and WDDM pinning behavior dynamically behind a clean swappable executor port.
+
+Deep dives and paper notes live in [NEXT_GEN_OPTIMIZATION_RESEARCH.md](NEXT_GEN_OPTIMIZATION_RESEARCH.md) and [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md).
 
 ---
 
-## 上游与许可
+## Further Reading
 
-项目复用并集成了多个开源组件（如 PolyStrata、llama.cpp、Chart.js），各自保留原许可证；详见 [upstream/LICENSE.PolyStrata](upstream/LICENSE.PolyStrata)、[upstream/chartjs/LICENSE.md](upstream/chartjs/LICENSE.md) 及 [upstream/](upstream/) 下的锁定清单与补丁说明。
+- **Setup & Usage**: [Setup & Ops](docs/SETUP.md) · [Python API](docs/USAGE.md)
+- **Architecture & Roadmap**: [Architecture & Contracts](docs/architecture/README.md) · [Runtime Diagram](docs/architecture/current-runtime.html) · [Iteration Plan](docs/ITERATION_PLAN.md) · [Research Handbook](NEXT_GEN_OPTIMIZATION_RESEARCH.md)
+- **Verification & Records**: [Results](docs/RESULTS.md) · [Measurements](docs/MEASUREMENTS.md) · [Precision & Mixed Precision](docs/PRECISION_AND_MIXED_PRECISION.md) · [Ability Tests](docs/ABILITY.md) · [Protocol & Research Audit](docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md) · [Team](docs/TEAM.md)
+
+---
+
+## Upstream & Licenses
+
+This project reuses and integrates open-source components such as PolyStrata, llama.cpp, and Chart.js, each under its original license. See [upstream/LICENSE.PolyStrata](upstream/LICENSE.PolyStrata), [upstream/chartjs/LICENSE.md](upstream/chartjs/LICENSE.md), and the pinned manifests and patch list under [upstream/](upstream/).
