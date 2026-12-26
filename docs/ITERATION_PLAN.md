@@ -62,7 +62,7 @@ PolyStrata 是当前首选执行器，但依赖被隔离在执行端口之后。
 - 十轮正式记录的 trace 事件为零。`expert_hit_rate=72.80%` 只表示驻留命中统计，不能解释为预取命中率。
 - 草稿接受率约 **72.57%**。DFlash2 草稿不是唯一瓶颈。
 - 诊断记录显示 192 个输出的目标验证约 27 到 29 ms，草稿轮约 2.1 ms。`bell_add_kernel` 在一组诊断中累计约 310 ms，CPU 回传等待占冷专家回传区间的大部分。内核累计时间存在重叠，不能直接相加作为端到端耗时。
-- 同一最终二进制的 2K 短测中，`compact-index` 为 102.67 tok/s，但两次输出摘要都变化，已拒绝。`full-graph` 为 97.00 tok/s，基线为 97.09 tok/s，输出摘要相同，保留实验开关但没有稳定收益。详见 `verification/evidence/rtx4070-laptop/probe16-candidates.json`。 `window=4` 与 `window=8, adaptive` 的短测也出现输出摘要变化，`window=12` 被锁定引擎拒绝，详见 `verification/evidence/rtx4070-laptop/probe16-window-candidates.json`。
+- 同一最终二进制的 2K 短测中，`compact-index` 为 102.67 tok/s，但两次输出摘要都变化，已拒绝。`full-graph` 为 97.00 tok/s，基线为 97.09 tok/s，输出摘要相同，保留实验开关但没有稳定收益。详见 `verification/evidence/rtx4070-laptop/probe16-candidates.json`。 `window=4` 与 `window=8, adaptive` 的短测也出现输出摘要变化，`window=12` 被锁定引擎拒绝，详见 `verification/evidence/rtx4070-laptop/probe16-window-candidates.json`。 0 GiB 和 2 GiB 冷专家镜像预算短测也都改变输出摘要，2 GiB 的局部速度提升不能进入默认路径，详见 `verification/evidence/rtx4070-laptop/probe16-mirror-candidates.json`。
 
 当前正式数值主线为 Q4_K/Q6_K 权重、FP16 KV、GDN FP32、敏感归约 FP32、线性 DFlash2 逐 token 验证。425 个位置的同权重同配置对照 Top-1 为 425/425，平均 KL 为 0。与同版 Heretic BF16 的对照为 415/425，平均 KL 为 0.012552。量化权重不能因此被表述为与官方 BF16 能力等价。
 
