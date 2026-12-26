@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="MoE-Turbo">
+  <defs>
+    <radialGradient id="tileBg" cx="50%" cy="46%" r="68%">
+      <stop offset="0%" stop-color="#1A1A1A"/>
+      <stop offset="60%" stop-color="#111111"/>
+      <stop offset="100%" stop-color="#0F0F0F"/>
+    </radialGradient>
+    <radialGradient id="mistGlow" cx="50%" cy="50%" r="44%">
+      <stop offset="0%" stop-color="#E6E6E2" stop-opacity="0.16"/>
+      <stop offset="48%" stop-color="#8C8C8A" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0F0F0F" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E6E6E2" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#404040" stop-opacity="0.65"/>
+      <stop offset="100%" stop-color="#8C8C8A" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="vaneLight" x1="112" y1="40" x2="198" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E6E6E2"/>
+      <stop offset="62%" stop-color="#CECEC9"/>
+      <stop offset="100%" stop-color="#8C8C8A"/>
+    </linearGradient>
+    <linearGradient id="vaneMist" x1="138" y1="42" x2="210" y2="146" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8C8C8A" stop-opacity="0.82"/>
+      <stop offset="68%" stop-color="#404040" stop-opacity="0.60"/>
+      <stop offset="100%" stop-color="#404040" stop-opacity="0"/>
+    </linearGradient>
+
+    <clipPath id="innerDisc">
+      <circle cx="128" cy="128" r="88"/>
+    </clipPath>
+
+    <!-- Original 3-fold sweeping hurricane / turbo impeller vane -->
+    <g id="vane">
+      <path d="M 118 46
+               C 168 38, 212 72, 212 126
+               C 201 88, 171 62, 134 62
+               C 118 62, 108 67, 102 74
+               C 103 58, 109 49, 118 46 Z"
+            fill="url(#vaneMist)"/>
+      <path d="M 152 108
+               C 146 78, 126 56, 94 52
+               C 134 40, 186 58, 200 104
+               C 207 127, 202 152, 189 170
+               C 192 145, 182 121, 162 111
+               C 158 109, 155 108, 152 108 Z"
+            fill="url(#vaneLight)"
+            stroke="#0F0F0F"
+            stroke-width="2"
+            stroke-linejoin="round"/>
+    </g>
+  </defs>
+
+  <!-- Silver-halide ink tile -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tileBg)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#mistGlow)"/>
+  <rect x="9.5" y="9.5" width="237" height="237" rx="54.5" fill="none" stroke="url(#tileRim)" stroke-width="2"/>
+
+  <!-- Vortex clipped cleanly inside a hairline aperture ring -->
+  <g clip-path="url(#innerDisc)">
+    <use href="#vane" transform="rotate(0 128 128)"/>
+    <use href="#vane" transform="rotate(120 128 128)"/>
+    <use href="#vane" transform="rotate(240 128 128)"/>
+  </g>
+  <circle cx="128" cy="128" r="88" fill="none" stroke="#404040" stroke-width="1.5" stroke-opacity="0.9"/>
+
+  <!-- Storm eye cutout & segmented silver aperture -->
+  <circle cx="128" cy="128" r="29" fill="#0F0F0F"/>
+  <circle cx="128" cy="128" r="23" fill="none" stroke="#404040" stroke-width="1.5"/>
+  <path d="M 128 105 A 23 23 0 0 1 148 116.5" fill="none" stroke="#E6E6E2" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 148 139.5 A 23 23 0 0 1 128 151" fill="none" stroke="#8C8C8A" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M 108 139.5 A 23 23 0 0 1 108 116.5" fill="none" stroke="#E6E6E2" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="128" cy="128" r="5.5" fill="#E6E6E2"/>
+</svg>
