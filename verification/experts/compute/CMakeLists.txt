@@ -1,0 +1,15 @@
+foreach(name IN ITEMS q4k_parity q4k_e2e q4k_bench q4k_dispatch_test)
+  add_executable(${name} "${name}.cpp")
+  target_link_libraries(${name} PRIVATE verified_cpu_experts)
+  if(NOT name STREQUAL "q4k_bench")
+    add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+endforeach()
+
+add_subdirectory(q6k)
+
+get_property(moe_contracts DIRECTORY PROPERTY TESTS)
+if(moe_contracts)
+  set_tests_properties(${moe_contracts} PROPERTIES LABELS "moe-turbo")
+endif()

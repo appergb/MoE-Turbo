@@ -1,0 +1,13 @@
+diff --git a/engine/cmake/strata_poly.cmake b/engine/cmake/strata_poly.cmake
+--- a/engine/cmake/strata_poly.cmake
++++ b/engine/cmake/strata_poly.cmake
+@@ -38,6 +38,9 @@
+ endfunction()
+ 
+ macro(strata_poly)
++  if(MSVC)
++    set_property(SOURCE src/poly/engine.cpp APPEND PROPERTY COMPILE_OPTIONS /bigobj)
++  endif()
+ option(STRATA_POLY_MSVC_Z7 "Use /Z7 embedded debug info instead of /Zi on MSVC Release builds for compiler-launcher caching" OFF)
+ option(STRATA_POLY_MINIMAL_UPSTREAM
+        "Build strata-poly against a minimal upstream kernel library instead of full strata_kernels (opt-in)" OFF)

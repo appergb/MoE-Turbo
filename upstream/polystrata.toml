@@ -1,0 +1,340 @@
+repository = "https://github.com/simplexai-labs/PolyStrata.git"
+revision = "12c2c95c4d0826fcdb33a258ac841dadb4da2136"
+license = "MIT"
+
+[draft_vocabulary.en-cjk]
+file = "draft_vocab.bin"
+sha256 = "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
+
+[draft_vocabulary.en]
+file = "draft_vocab_en.bin"
+sha256 = "369151522226a5edaa5f12cfd1e2ae7db8f4fbdbd222f3dcf327dced9597fb25"
+
+[windows_cuda]
+release = "v0.2.20-poly.18"
+revision = "1d358f5cc985e559ff9ec0517c23836cb659e4a5"
+url = "https://github.com/simplexai-labs/PolyStrata/releases/download/v0.2.20-poly.18/strata-poly-windows-x64-932700327a247a50.zip"
+sha256 = "963bcf47bf0670d9e422ac0569669d0fc5ae93736b1619c52b5009f5e760e701"
+cuda_packages = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
+
+[inputs]
+"cpu_experts.hpp" = "6a133eef7225eb9eca57498c9560561fe1dfe8248876fbe9b03cb3b887d0dc04"
+"engine.cpp" = "a2b44df6ab4c267ed8e620777d475269c492a122fb3a3eb72ef937adcaf45efb"
+"engine.hpp" = "f744225e1d6f65b1ac50a76ff39d147fababec072140c74bb6ee0ee81d6820eb"
+"main.cpp" = "78f4958245040ee524c70e078c9fac0c4713e470c549c362f154bbf37ece57ce"
+
+[vision_inputs]
+"terminal/tools/vision/own/image_prep.h" = "4bc701e45f120d1ef6c74a12e082f2959afdc4e74ad04cb67d911f9d7af4c0c1"
+"terminal/tools/vision/own/image_prep.cpp" = "372b8fc69ccb5bce65c558b618e2524db3c4a013b7dd748b2fb543ff4aa7571d"
+"terminal/tools/vision/own/own_reader.cpp" = "d90ed8419f5568fa2c314594818251af9571f1f6682094351dfb46883d730c61"
+"terminal/tools/vision/own/vit_cpu.cpp" = "e8d882cb102b3ce93f8685347b3c07a7760beddd46a888965fe29bf557c3ef53"
+"engine/src/poly/vision_pictures.hpp" = "f52d8b00afbaf0c65f5d854cc91235a6e25b7ea5a69f7e675708acaa7880d476"
+
+[kv_inputs]
+"engine/src/poly/qwen4_hostkv.cu" = "29d610fb026248e5e6908186541627e7ccca839ca1f882481551bdef2cfc18ee"
+"engine/src/poly/qwen4.hpp" = "51fa616840b61a10c8bfae8eb55b57589c2817a5ce08eab52cf4c4994c1231a2"
+"engine/src/poly/qwen4.cpp" = "0a177a195004239b6a74ac11fc22cad9c2d884db43e3aacb0134fadc3b190ecc"
+"engine/src/poly/hk_chunked_mirror.hpp" = "597ceda11edbbe04e50743dc32b64e5b96e563b7e2e8520d6a0e1b4650dd33e2"
+"engine/cmake/strata_poly.cmake" = "622e2636aae6e787b8b6b914063353137c0d07b8280efd374abd34139fefebd1"
+
+[compute_inputs]
+"engine/src/poly/cpu_experts.cpp" = "71215296839705153adb4058945adaeb4954dccf9f9e9d21bbf9a790253279d9"
+"engine/src/poly/cpu_iq_avx2_8row.cpp" = "ac2f7b238f0de242bf10c1d08acdbeec8adb29c322fb57c9ac9f00367dccbf37"
+"engine/src/poly/cpu_iq_avxvnni_8row.cpp" = "ef8a3153dbcab8630c1da579c80aa41a57ce4dd3d0593b8ad2e0cc87fdb5d86e"
+
+[speculation_inputs]
+"engine/src/poly/guesses.hpp" = "5079bf422b3afd2da8b96e7c1f644a3323ed4673fb598d5fded44d2dc485a718"
+
+[dispatch_inputs]
+"engine/src/poly/engine.cpp" = "308e728de211750bce2c1bdab7cf5347a986dd837239f606bc8bc582582dc3db"
+"engine/src/poly/kernels.cu" = "1c67a8e8cab81c2629379f1ca3853c5a57e9cd04341e08b796da27e53e98fce3"
+"engine/src/poly/prefill_q8_gemm.cu" = "5fa5b2abef1fdfde2e870b2d4c5ea10a8b379eb0110522f57f6cd24a71cd052f"
+
+[draft_vocabulary_inputs]
+"engine/src/poly/draft_head_screen.hpp" = "44f23903260fd1652974f5183997d67ffee77790551f7d311da46298c5abf194"
+"engine/src/poly/draft_head_screen.cu" = "d76ec415ad6d049d60e1f8004a6921727758dc493fa389d3e8a4ab3ee2249320"
+"engine/src/poly/dflash2_poly.hpp" = "7123137bc81da47ff81808481f1678b4bc4a491da9f16d283b4b7e39ce659d19"
+"engine/src/poly/dflash2_poly.cu" = "8b74285dcc9cdbd25cd6c477424dd8604d99d0cf051c5267cd599e7408f956fa"
+
+[worker_inputs]
+"engine/src/poly/cpu_experts.cpp" = "5262429109a0cf8f988733f3f970a30c80f11554f49f40756084153a7101e003"
+"engine/src/poly/cpu_experts.hpp" = "1a98ce234547a87b429a066418df7cb5defb11e2028fb1cecfc94a444119c986"
+
+[residency_inputs]
+"engine/src/poly/engine.cpp" = "7c379fa2cfcc990b7eef9029a02954db9e817d5e6275b532a732f058b91871f0"
+
+[kv_read_inputs]
+"engine/src/poly/engine.cpp" = "5e9396112a0d06ecf96ec9020ef686aa72dc71a52303cfcd5b42aaa14303c09b"
+
+[expert_handoff_inputs]
+"engine/src/poly/engine.cpp" = "0f1976284bb843b3e4de64c859ec4606e48cc1921184e0a91b6d2f69302c6ccc"
+"engine/src/poly/moe_grouped.hpp" = "e00ad35cd2fd347bce2f26ea2b5196a4d0a2644d794bfb9aef8f761a8f844f01"
+"engine/src/poly/moe_grouped.cu" = "fe16799572a84e295593d36e34b279764b51f2b2c852615b320eb32c6f6a12f1"
+
+[history_proposals_inputs]
+"engine/src/poly/main.cpp" = "42fa3a9cae729c3019db6dcf4aa29c2b851dd2141edc3e0887a9eb8dfc4f133b"
+
+[cold_team_inputs]
+"engine/src/poly/cpu_experts.cpp" = "c9ccc52d9399eaf7da062d4541fcb8f4d43cc22e9314b812ba0207001cab98dd"
+"engine/src/poly/cpu_experts.hpp" = "8756a4a91c96a28a1e65fcb49945dee4d677943815517c82f421640ac4f76f3f"
+
+[q8_projection_inputs]
+"engine/src/poly/prefill_q8_gemm.cu" = "919fec68a968325414043cb05320f5203e5f99892b63079536f40bc44d8445d9"
+
+[expert_stripes_inputs]
+"engine/src/poly/cpu_experts.hpp" = "c64486b70c3f5f412e92ded5e73b5a287c69c66e2e279158544f115979ca9b29"
+"engine/src/poly/cpu_experts.cpp" = "55fda651079a9d795b0c7aa295ed9d9370b2041aa8453e2453ed96611114984c"
+"engine/src/poly/engine.hpp" = "22444675131c5e0c3aa68aa6b30c1a3ebe985d753a669e88caf60d5ba34b077e"
+"engine/src/poly/engine.cpp" = "e97e74f9ca569c12de98197cc1f8ffdc405a7059e0cb1abff54e15bfbceaa1c4"
+
+[kv_lifecycle_inputs]
+"engine/src/poly/engine.cpp" = "335e8b54ff9f78c82a022e87696629456ef0bf13a4c903e2fd1c091013370665"
+"engine/src/poly/engine.hpp" = "03b8c035e4846a37cd2f14096e82427d5df2fb43f0c598acd9c7e5ede6b8375a"
+"engine/src/poly/qwen4.cpp" = "87b752e27ade1a72b793b78ac7cb59d1609fe2ee42fefb7febe539190e129e33"
+"engine/src/poly/qwen4.hpp" = "8ef21b6b41c5ab7d9c07c33d46d71fa74444b8584de2c7a9e63d69a3dad34772"
+
+[q4_tiles_inputs]
+"engine/src/poly/moe_grouped.cu" = "a9842099b1d75ad2d12dc1e69f3a05ca843b9bf9ccc24a0dd8079ab22521c7df"
+
+[prefill_weight_pages_inputs]
+"engine/src/poly/engine.cpp" = "6596a919f0d5bf2ab04cc15e25d14dbd6d66282452af018552330d02d51255b5"
+"engine/src/poly/qwen4.cpp" = "13e57aca47df6f2efd9cd5c73b0f61e75311f37e332a62eddfca3c08ef88ea3d"
+
+[kv_layer_read_inputs]
+"engine/src/poly/qwen4.cpp" = "cef16185e8fbb7e339153a3776f64f594798f23868ef3308d45141bcd90d5287"
+"engine/src/poly/qwen4_hostkv.cu" = "067c283a34a738e4570ead83d554160c6c6840e67816872c1f60579dd36c6389"
+
+[kernel_observation_inputs]
+"engine/src/poly/engine.cpp" = "ddf54781fb1326b21358c68ab974f819c3ebaa300644c935804fdad0e939a344"
+
+[branch_verification_inputs]
+"engine/src/poly/dflash2_poly.cu" = "0d873ec34ad1a0aa4e1926fa684ecba8d65c10807c609fb06531e190b09eb5a1"
+"engine/src/poly/dflash2_poly.hpp" = "4380680bcfd39ceee2b7bf536daaf8540447c19589433ca56f8ba39f7ab74227"
+"engine/src/poly/main.cpp" = "847b9d0b5f968649683c02be5d54862faf526f312af86e8ac89229ebe8306acc"
+"engine/src/poly/qwen4.cpp" = "ec13a7b935c37f323dbddd13ab6619865dacac1552012022147f2942899f3524"
+"engine/src/poly/qwen4.cu" = "c20be40b9da8a613dfd163eb29f3593e896f6633863fcb6c340b4092cc32225d"
+"engine/src/poly/qwen4.hpp" = "f972ee7b4820fd2d9b347f164ef61853043188739b8b5d0e514ba13ac24078f5"
+"engine/src/poly/qwen4_kernels.hpp" = "4f52f7f4cdf23036cf8d939d0f42cde44d2d7000642a3f724201b2f05aa651e3"
+
+[gdn_prefill_inputs]
+"engine/src/poly/qwen4_gdn_prompt.cu" = "0bc7cc576d34918b1eccc560d8b50ef52cc8b16cc63f330406b10fb8b563ca42"
+
+[gdn_observation_inputs]
+"engine/src/poly/engine.cpp" = "33b9f9d0333853678a7511b755cb193cb6c5399ac964576fa98574f0a2705558"
+
+[aggregate_transfer_inputs]
+"engine/src/poly/engine.cpp" = "c821043eb72b397d95afc610f2f3339ada93c66519428324019ab7b9c4c581b0"
+"engine/src/poly/engine.hpp" = "60f32638c1132400d94981f6b35535aad37b83011edb616ad64a25eace5ce2fe"
+
+[cold_runahead_inputs]
+"engine/src/poly/cpu_experts.cpp" = "1c51575099e621efa38a91bbe713a32c90dccaebef3e224894b79e0ea8b82693"
+"engine/src/poly/cpu_experts.hpp" = "332c3db85738b2ef8ddff92add6ccb706122229e38d2a646c398eb062a48119f"
+"engine/src/poly/engine.cpp" = "4ee3278f398336481b200bcc709b542af3f12c39fd001bfb881206df2aaba719"
+"engine/src/poly/engine.hpp" = "0c4b481d13af4cf4dd10094729a16ced30f22ad4bb40dcc414f1916836af39d3"
+"engine/src/poly/main.cpp" = "e05bd7d12aca6945cf1e440cda1285832ea7f098e11925816d0c50a2b3344acf"
+
+[windows_bigobj_inputs]
+"engine/cmake/strata_poly.cmake" = "abd872fe5dc6d406fe71e52aa61547867993b1d2c613bc67e369fef21c595813"
+
+[kv_stripe_inputs]
+"engine/src/poly/qwen4_hostkv.cu" = "2ea6fdd98530472db7b87ab4dabeee2087cc7a298e9ad85cfea22a89e4af0cbc"
+
+[async_memory_inputs]
+"engine/src/poly/qwen4.cu" = "7d7aae50e2c3eadca35f3c615d89456860336c9e13feb920ba8d0ba1a5857bec"
+"engine/src/poly/qwen4_qsa_tc.cu" = "bcdc0c934858e4619a4ad08499d88b3c93bf8ad306a451709751fbbcaa35301b"
+"engine/src/poly/qwen4_gdn_prompt.cu" = "e90f1b743b436ac72ea63a460199fc3113b2c45fab9fa759977d2d37c205b976"
+
+[gdn_striped_inputs]
+"engine/src/poly/qwen4_gdn_prompt.cu" = "fac50e16a8239e33421c38ae8d23812af3a00ee3a2d5ab7d1e62ea08f24821cf"
+
+[striped_observations_inputs]
+"engine/src/poly/engine.cpp" = "dcc8d819dc64b7daed0b9387bda1a016618b78e1d1539eda8f0f487007586832"
+
+[branch_probe_inputs]
+"engine/src/poly/dflash2_poly.cu" = "767d4b853d2a1ce937dc30435c9ee32e9677dc5c4ccd5afdb12011c938c69b44"
+"engine/src/poly/dflash2_poly.hpp" = "96b41bfb81c0948b81cbc93ed79a226811ee2b636bb618e7f801cc2562e1bd8a"
+"engine/src/poly/engine.hpp" = "d906416fa2371144e7207e7db5e0affdfad61583bc33aac8a27bb40dca528c50"
+"engine/src/poly/main.cpp" = "a191c25c495ee766c1d3bc2da786aeb9d2c5645ca95b9267eade2d4c8c2b6730"
+"engine/src/poly/qwen4.cpp" = "c0cb4ff201d66ca970e352a3ad3724c9a99051478196c7d5626ab679d26fc172"
+"engine/src/poly/qwen4.hpp" = "fcecf284c79194a7d7aaa9df3df372429c0b525359e2373d3d67c18d17024994"
+
+[bell_return_inputs]
+"engine/src/poly/kernels.cu" = "ea3d658772c995f2e24e1a4e10564e2caec3a0fa2f40b21dbf57d66bdd038066"
+"engine/src/poly/engine.cpp" = "9c1d3614aabb6e42fef8d856f64161bd14fef8bb255e9bd4b369f7f684e8aa72"
+
+[aggregate_fallback_inputs]
+"engine/src/poly/engine.cpp" = "b3574cec6d98cbab3ef7c712268f7a8ee5f0925129a1e0a7cdfe5d09aeae5a18"
+
+[short_rows_inputs]
+"engine/src/poly/engine.cpp" = "5a5b6f279a3115761ac006bf75b4217d57054e0b19dc7ae1a22e5f01435f523b"
+"engine/src/poly/moe_grouped.cu" = "63d60e7631d7eaea636062b5715cef8f3551a8ea987437817fea123cb08f0402"
+
+[bell_host_cost_inputs]
+"engine/src/poly/cpu_experts.cpp" = "f2ced5fb6d7161a4bd2c619a0dc387ac19beee2f5e698c5c66f701024596c747"
+"engine/src/poly/engine.cpp" = "04e8426bdabad3ab3ca7d17e3a0c3d21cae72f52819982cb628adcfb3bddd0d8"
+
+[prefill_gather_inputs]
+"engine/src/poly/kernels.cu" = "e08cb7e1eb077e95e8547b4f95538894df3f6adf3c352f953a2d7fdfb9bc1738"
+"engine/src/poly/engine.cpp" = "07ccec1023472a7abdf1a795361c0aa027c96eff79e08c5fbb5ee3bc342b5c1c"
+
+[cold_wave_inputs]
+"engine/src/poly/cpu_experts.cpp" = "7a86ec6b6eed81b5adce8b3e2bde6057a33365cabaf0c449fa02a90c03eed2aa"
+
+[shutdown_join_inputs]
+"engine/src/poly/engine.hpp" = "ec4823bae8e8f09f242f229ccc72b853f21677a9ccbce571b52d091b8b9daa4a"
+"engine/src/poly/engine.cpp" = "11ea18cc535db2662e0f78b33ae638abdb3003b7519718af20c09968ff77954c"
+
+[residual_prefill_inputs]
+"engine/src/poly/qwen4.cpp" = "3b04ab35334cd700f3acc729094c0bf9e57bfe6d56b0777ed4635be9b56eca70"
+"engine/src/poly/qwen4.cu" = "ee16fca44db5da358226fe874ee16e83ebe4f966e7a08b0650d9b14b5e6806cd"
+"engine/src/poly/qwen4.hpp" = "d2dd86f5d20ea317806c2248e5dff14563c3d0e41b759f80f3bb77870deb81b3"
+
+[residual_observations_inputs]
+"engine/src/poly/engine.cpp" = "974fd2c4061bb04ac9f85e4432b1fea9143e4a354c9130585783f750c56660dd"
+
+[frozen_headroom_inputs]
+"engine/src/poly/engine.cpp" = "97b0908749eadbc7f1352d3738e5137d022745c006dee5bf02f394a791dc42d3"
+"engine/src/poly/engine.hpp" = "de49266f1fd14f61300a7d0a02a97960603798ac2e2f3eae74d8e489952bb399"
+
+[wave_observation_inputs]
+"engine/src/poly/engine.cpp" = "304c0d105e61f3e45fc19d1f13d0b3e8b4943b49b542a13dd4075ed11b56efec"
+
+[residency_epoch_inputs]
+"engine/src/poly/engine.hpp" = "3a2821b23530d3d059806eda5d0d1339c190943e2db65ad183c4761c391912ce"
+"engine/src/poly/engine.cpp" = "240bfe521cca32b7f409cb338b669ea961769d01c94cf9aca4770835f8ea72dc"
+
+[residual_window_inputs]
+"engine/src/poly/engine.cpp" = "a06b2241e891ef5ef24ce39d876756d9f8248010f684a29762342f36d417a491"
+"engine/src/poly/engine.hpp" = "68ca713e4ea4c0ef2e4a964f4acb9c889fbece28070172774b3fd2a65df28ea8"
+
+[branch_alignment_inputs]
+"engine/src/poly/cpu_experts.cpp" = "2332ff606af5e66cb953ad65b64b95ae21f8583cac8c2a80a1f649db6fc6ec1f"
+"engine/src/poly/main.cpp" = "38b315932239cecb8d1d009846b1e8757b3ed860cf5d1065cd5699dad44da200"
+"engine/src/poly/qwen4.cpp" = "4f31d966ebf7243266c8c9c81a8bd51277ce8374e6e228d3f9dde89b3f2c192b"
+"engine/src/poly/qwen4.cu" = "f1637458550dcd348a65f6749733ff00d3c5e48aff8fed5f727ebf7468461de1"
+"engine/src/poly/qwen4_kernels.hpp" = "c45c8e2db0b7b75a645686766ab18ca6a3f375d4fff604814a73f77c560a73ec"
+"engine/src/poly/qwen4_qsa_select.cu" = "c7740ab8176246aab1e2e4de30d5d16763055dac60d23de8d85408b520eb15bd"
+"engine/src/poly/wide_mmvq.cu" = "f07226fcfc327fc307fc544d4dd94c79344e27b13de522ca53ed63c10de9bd89"
+
+[router_lens_inputs]
+"engine/src/poly/cpu_iq_avx2_8row.cpp" = "cddf00b2e3bd8bcc817f4418d6e2dda7bc87092fa0aa6ff06d4d434676931996"
+"engine/src/poly/cpu_iq_avxvnni_8row.cpp" = "e659225b349baa4db0832e1afffc4b3fbe0ec3cff07d6be3e971a2bc04b57b01"
+"engine/src/poly/engine.cpp" = "8360c6a3bbca1a0dfd779fa7af7c573536532703999743b6a5379861120ad261"
+"engine/src/poly/engine.hpp" = "de0cdb71f33aee146b1167754fbc1f94d6bc35c29b6e585f04822c45ac17088b"
+"engine/src/poly/main.cpp" = "d6ffd9ec03781e559ef370a6bfdd9a34b965b96ebed91298b365cd944649b17e"
+
+[verify_q8_inputs]
+"engine/src/poly/engine.cpp" = "66b3443c2b7c96e77859334c3938cbd18c0244cd921e6bb633c6e58bd16b9bc1"
+"engine/src/poly/engine.hpp" = "b70844632e652eef4eba666c50069065addce1da9abf883495e0eafcf6ac2afe"
+"engine/src/poly/kernels.cu" = "c35cb262644e8549cbf396857506df2d83b81568ea082cf2be63cd0265e20959"
+"engine/src/poly/qwen4.cpp" = "0de63cbf4988f7158f25cca0ec16351b2c0672f2bc76efba1f6031db30526712"
+
+[kv_anticipation_inputs]
+"engine/src/poly/qwen4.cpp" = "d459eab46cba0ce7ad616d4a0e64115af48478451d05e96f3df7ff3d0fa8c537"
+"engine/src/poly/qwen4.hpp" = "40f2839b7c30cd20f5401d004fa6eea11c90cd895f4f4cf70d95b59061f96bc3"
+"engine/src/poly/qwen4_hostkv.cu" = "cf3b25eee8be784aba4adc723f5728478f36c35f17fdcb141c9c2104ddec837b"
+
+[residency_bootstrap_inputs]
+"engine/src/poly/engine.cpp" = "2da222669426a8a46a5ad4dfc8fc902ba697cd322ee8c23e087988d361526416"
+"engine/src/poly/engine.hpp" = "00019b9799869afb926e7e98fb23c3b3a07152fae706e13f1fa2384cb29932a2"
+
+[branch_commit_inputs]
+"engine/src/poly/main.cpp" = "e0503da732c6ca3b3231533434af9e2092558497a6d921f3f70dca63ba4abd9e"
+"engine/src/poly/qwen4.cpp" = "201300f275bf7297d4849b68c3b9d7cfc19cb836f468e7c310a2aef64b986a64"
+"engine/src/poly/qwen4.cu" = "6b099acfaec000d319375b026a015325a92d4a3f5c878df468e5fbcea452c147"
+"engine/src/poly/qwen4_kernels.hpp" = "32783bfbf7eaf39bf36f11c2db246bec437934a4f816de6e759b5cf8bf23d127"
+"engine/src/poly/qwen4_qsa_idx_f16.cu" = "058f1bb27003ff3a41687d96dfd8211e17d126063849b44e4b2de23fc42709fe"
+"engine/src/poly/engine.cpp" = "fdec4ccf76eaaf635590fd223f0ae25eaa38f3c69c66c209f2f6d76ef759d04f"
+
+[early_dispatch_inputs]
+"engine/src/poly/engine.hpp" = "3b4b6437b3b3911890f53659262d350ea064f6219b4ddf31d197b530380ce12d"
+"engine/src/poly/engine.cpp" = "cbfdd06b1f49fcab4f7d8b8739d859c2a23ac1380e21764ca261ab1e52b98f2d"
+"engine/src/poly/qwen4.cpp" = "f87d62c4692b461cceec807a167022372cbdd21ff2267b0811977733ad964863"
+"engine/src/poly/kernels.cu" = "6810e7bfd8be0e1ef3ca5060c5d1364692905781df1be0f4af9d8ed58e79f171"
+
+[prefill_streaming_inputs]
+"engine/src/poly/engine.cpp" = "c6c427f55561ce607662cde64ff178242a98c00f4558145910be279d41ac6006"
+
+[cold_balance_inputs]
+"engine/src/poly/cpu_experts.cpp" = "7ff0f4d31d7d006328e47f381d070e2283fa1863d9e47b30eda20391fbcccddb"
+"engine/src/poly/cpu_iq_avx2_8row.cpp" = "05f36618f0ec9957238d5ca34071a4bdfaa916960c2d90923d72d85d3f673303"
+"engine/src/poly/cpu_iq_avxvnni_8row.cpp" = "5d6cea0a89bbff11bb7d2e772e0750252eb9cbd33d0eac6048d29b38a843f7ef"
+
+[kv_claim_inputs]
+"engine/src/poly/qwen4.hpp" = "deedffc28bd3ad968abde7045405794d4d2f821dbc084bcb548cc594baea459f"
+"engine/src/poly/qwen4.cpp" = "aed7cdb79ed821333446c98ed60d873e58eda869676a0f93d486b0b3839845ba"
+"engine/src/poly/qwen4_hostkv.cu" = "9a262d7b8e5cdbf69add116211431e8ed3f207839cd7d0d0f658007a9adf4efb"
+
+[kv_body_prefetch_inputs]
+"engine/src/poly/qwen4.cpp" = "a1bd7e15e3ea90eb685d10f6963d58b8e67302b49740526b858c3ab4578b2a43"
+
+[active_rows_inputs]
+"engine/src/poly/moe_grouped.cu" = "709dca5d8bf63114d6708dd903b7cd5d2bbb65bba5ac415a0ca5f79d95445f39"
+"engine/src/poly/engine.cpp" = "44e2d87166bb3cc6011dae7cc4c08a5d9252b3e8a5655aace4940615cf2b0d7a"
+
+[cold_drain_inputs]
+"engine/src/poly/cpu_experts.cpp" = "f5b9289e7c4f9f7e43183837190ce80be5eed0a4e54d53706f5f1aaee9d1317b"
+
+[residency_reclaim_inputs]
+"engine/src/poly/dense_tc.cu" = "6e874c7373e90b8e12785400925a98fb11cec87c441a3f7728ef2cd7aa971391"
+"engine/src/poly/dense_tc.hpp" = "943776e128e5b7d072a04f1661998e92e41e7aa7b43390a4d0adce7a4355d7e7"
+"engine/src/poly/engine.cpp" = "a2510fe902cfb51232e0997544e7c43a62d13d46d068c2ca8092160fc7da67b1"
+"engine/src/poly/engine.hpp" = "5ace5fb935bc7dca28a610fadf7128696163136ecc9c240d96f79cdb5477c8da"
+"engine/src/poly/qwen4.cpp" = "b7d3907f6c071091ec8fe1681b64ddbeadb3771bfdc998b88a8b4fb75543b39d"
+"engine/src/poly/qwen4.cu" = "57e20eb9e8ac30ad1f6975de649429956cdd71e0b00cf1191bd99566ecf7600d"
+"engine/src/poly/qwen4.hpp" = "f4b24395c5ebe2210d78ee01507fac81fe6d5e42cb8eda89e7cbb323027ce9fa"
+"engine/src/poly/qwen4_kernels.hpp" = "27902c2cbe2891b1ad901433595d4cbb159d1f5b9709e853f88da12ce58df7d8"
+"engine/src/poly/qwen4_qsa_select.cu" = "c5d1ad0c2b0aa9859814d3352466faa52c6064a5f7dc47097729c953dd99ba18"
+
+[branch_divergence_inputs]
+"engine/src/poly/engine.cpp" = "56a6c01af1e9ac78b69eb14ea30fe30a02fa6d659c3410474f6489811387c838"
+"engine/src/poly/engine.hpp" = "416ad0685346b7865a09da9f4eb5f37ebef5cbfb4410ca8e21b389e1d5ec9d59"
+"engine/src/poly/qwen4.cpp" = "5783b457a1789bc5b84267e8bbc104347abac05be4ae58e7e54b1602eb3aae52"
+"engine/src/poly/qwen4.cu" = "9f1228152c49b49b7e8e14a360dbe4e9a511a8a068563af8506b8d6437cb7449"
+"engine/src/poly/wide_mmvq.cu" = "f18802674bb9b9414489ea2eeae3046e54e16b410f60746de5f135147fd77124"
+
+[cold_pairs_inputs]
+"engine/src/poly/cpu_experts.cpp" = "e25249c61f85848df971ccb16058742820133b42d9d317809baafa919f82c4d1"
+
+[stream_parity_inputs]
+"engine/src/poly/engine.cpp" = "14611455757000963ec6ddf09c8e6ab9ab906e30ff4078ed7ab28ec90c54ef68"
+
+[branch_logits_inputs]
+"engine/src/poly/engine.cpp" = "ea90cfbfa41afdb4aff6747f9ad1cfd5cc98530698ca57e6951196148ed26fe7"
+
+[cold_pages_inputs]
+"engine/src/poly/cpu_experts.cpp" = "9ffb852e02880d8950bb07efcc10ed019bc5c8d7aaba1c538d92c809daf384f3"
+
+[gr_bell_bridge_inputs]
+"engine/src/poly/engine.cpp" = "0b6dab451b4634228b96def44eae3ab0ac32aaac004ad7b706fa519f750aa5c6"
+"engine/src/poly/engine.hpp" = "d2073069ff5deda5a3d96377ff1500be38fc014aa4b6154482c77925cf833ec7"
+"engine/src/poly/qwen4.cpp" = "aa9d0c0371f30a5bc5106a9f18acfb69fc2d0d6d4edded9d9ab341dd816b60e3"
+"engine/src/poly/qwen4.cu" = "a3519c667d6905d472b227ad62b11aa5681a73be2f95c59f4e4c05fe93a227ee"
+
+[front_l2_warm_inputs]
+"engine/src/poly/engine.cpp" = "782809daf46e47aed8894a7f23f81f1425a6f903e6d1b6a8cf12b1b20c262ad4"
+"engine/src/poly/engine.hpp" = "b208d46ab6a41fdf8e19bdb68df3a329352a485c29d8c88812b38723f5326d42"
+"engine/src/poly/kernels.cu" = "13e0db3002cd8e159c3943cddab8f78c532c117b98c5d9e9977ece2570e37964"
+"engine/src/poly/qwen4.cpp" = "31e7268ce662bb37aa0d372f3e42b5e0744403d4aa174a967d2650614069087f"
+"engine/src/poly/qwen4.hpp" = "a2b61e7d71c47d91be69ceabbf2fb26edfb40d4cf13bd1c1cd7617df3a3aee4e"
+
+[branch_solo_inputs]
+"engine/src/poly/engine.cpp" = "a3d3cd5bd8983fb658fd29ec92add79dbb11fc78246b0132f6c2a9f40cfb4940"
+
+[verify_q8_local_inputs]
+"engine/src/poly/engine.cpp" = "580b96e8ff36cd8ad7112954547862413faaa0570090467f7b3cc3119bfe2026"
+"engine/src/poly/engine.hpp" = "9722e246cd9fd43c86c820317e660dd6d7785b02cfdfd9ac67005a7d8a919a6b"
+"engine/src/poly/qwen4.cpp" = "21401b355bae47bb05437d89a61f64479a89e64b8aed2b29b10c8522f917885e"
+"engine/src/poly/qwen4.hpp" = "ea43fae9b925a368da48b9b199d8b0d6e4330995405421abf834232108653a11"
+
+[ple_parallel_inputs]
+"engine/src/poly/qwen4.hpp" = "783e7fd4f87bafa2046a0e2c116b52aa84cce862cc40429fa30324417453ac94"
+"engine/src/poly/qwen4.cpp" = "5e2fd630857b4046557a01a3f6419c3569501d03214b2268ee4c76ad9b519c37"
+
+[cold_q5k_opt_inputs]
+"engine/src/poly/cpu_experts.cpp" = "6b6419a782b5163398be9d6e1a3cb1d26586c10c94090102cf57e1baf6425e37"
+"engine/src/poly/cpu_iq_avx2_8row.cpp" = "f6497918a1906e97ad6c8171a41dbf2c8a22ec627af716102a375360cc65de83"
+"engine/src/poly/cpu_iq_avxvnni_8row.cpp" = "e2952b0a29f8314a6d74f0c3bd04b8a34e75aba9db88b21c1dd58dbb7b4b4d78"
+
+[ple_open_order_inputs]
+"engine/src/ngram/ple_reader.cpp" = "ad61c821432226dcc9fc6ba4d1c55c7d90afe7fb2cfe699d0c8ad01655735d9a"

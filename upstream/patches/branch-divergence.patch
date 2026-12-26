@@ -1,0 +1,307 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index b403fe5..541c346 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -35,6 +35,7 @@
+ #include "inference/prefill/streaming/runtime.hpp"
+ #include "inference/speculation/projection/verify_q8_api.hpp"
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
++#include "inference/speculation/divergence/runtime.hpp"
+ #endif
+ #include "device_pick.hpp"
+ #include "draft_graph_policy.hpp"
+@@ -20755,6 +20756,12 @@ void Engine::reset() {
+         win_tree_verify_ = false;
+         tree16_verify_ = false;
+         win_tree16_verify_ = false;
++        diverge_capture_active_ = false;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++        if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++            moe_turbo::speculation::divergence::process_runtime().recorder().on_reset();
++        }
++#endif
+         tree16_request_allowed_ = true;
+         ro_step_verify_tree_ = false;
+         if (step_seqs_.empty()) {
+@@ -35833,7 +35840,7 @@ void Engine::run(const int32_t* tokens, int n) {
+                                            : (ro_burst_graph ? std::max(opt_.window, ro_graph_cap) : opt_.window);
+     bool replay = opt_.graphs && can_record(n) && n <= graph_max_n &&
+                   (windowed_ || ro_burst_graph || block_pass_ || n == 1) &&
+-                  !opt_.dump && !prompt_scratch_;
++                  !opt_.dump && !prompt_scratch_ && !diverge_capture_active_;
+     for (int t = 0; t < n && replay; ++t) replay = !image_at(pos_ + t);
+     if (replay && n == 1 && !layer_records() && !card_routes() && !bell_on(n)) replay = false;   // a token's own launches
+     const auto replayed = [&](std::vector<void*>& made, size_t key, auto&& work) -> bool {
+@@ -40574,6 +40581,11 @@ bool Engine::try_eval_full_graph(const int32_t* tokens, bool picks, bool keep_lo
+     for (int il = lo_; il < hi_; il = next_layer(il))
+         stats_.gpu_experts += layers_[(size_t) il].moe ? n_used_ : 0;
+     on_eval_done(pos_, 1);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(pos_, tokens, 1);
++    }
++#endif
+     pos_ += 1;
+     draft_pos_ = pos_;
+     stats_.tokens += 1;
+@@ -40953,6 +40965,11 @@ void Engine::eval(const int32_t* tokens, int n, bool want_logits) {
+         kick_async_rank(1);
+     }
+     on_eval_done(pos_, n);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(pos_, tokens, n);
++    }
++#endif
+     pos_ += n;
+     if (!draft_) draft_pos_ = pos_;
+     stats_.tokens += n;
+@@ -41716,7 +41733,15 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+     settle_swaps();
+     InReadGuard layer_major_guard(layer_major_read_);
+     if (groups) {
++        const int64_t read_pos0 = pos_;
+         const bool ok = read_groups(marks, n_marks, turn, n);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++        if (ok && moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++            moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(read_pos0, tokens, n);
++        }
++#else
++        (void) read_pos0;
++#endif
+ #if defined(STRATA_GPU_METAL)
+         if (ok && STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled()) && !recording_ && st_ && !next_ && !want_last_logits) {
+             prof_scope.defer_end_on_stream(cs(st_));
+@@ -43948,6 +43973,11 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                     on_state_saved(marks[m].state, card_state_bytes(), pos0 + marks[m].at);
+         }
+     }
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (n > 0 && moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(pos0, tokens, n);
++    }
++#endif
+     pos_ = pos0 + n;
+     if (!draft_) draft_pos_ = pos_;
+     stats_.tokens += n;
+@@ -44302,7 +44332,15 @@ void Engine::window(const int32_t* tokens, int t, const PolyTreeSpec* tree, cons
+         clear_next_picks();
+         throw std::invalid_argument("window: t > opt_.window requires active Tree16 verify");
+     }
+-    if (try_window_full_graph(tokens, t, picks, want_fuse, tree, keep_logits, tree16)) return;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    const bool diverge_want =
++        moe_turbo::speculation::divergence::capture_configured() && !next_ && !pass_ && !want_tree16 &&
++        moe_turbo::speculation::divergence::process_runtime().recorder().should_capture_now(
++            pos_, bound_, split_, recording_);
++#else
++    constexpr bool diverge_want = false;
++#endif
++    if (!diverge_want && try_window_full_graph(tokens, t, picks, want_fuse, tree, keep_logits, tree16)) return;
+     full_graph_synced_ = false;
+     const bool want_tree8 = !want_tree16 && !next_ && !pass_ && tree != nullptr && !tree->is_linear &&
+                             t >= 2 && t <= 8 && tree_verify_active(t);
+@@ -44346,6 +44384,25 @@ void Engine::window(const int32_t* tokens, int t, const PolyTreeSpec* tree, cons
+     tree16_verify_ = use_tree16;
+     snap_bits_ = use_ro ? 0u : snap_tokens(t);
+     snap_at_ = use_ro ? nullptr : snap_;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    struct DivergeWindowGuard {
++        bool& active;
++        bool armed = false;
++        bool synced = false;
++        ~DivergeWindowGuard() {
++            active = false;
++            if (armed && !synced) {
++                moe_turbo::speculation::divergence::process_runtime().recorder().discard_staged();
++            }
++        }
++    } diverge_guard{diverge_capture_active_};
++    if (diverge_want && !halves_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().begin_window(
++            pos_, tokens, t, use_tree, use_tree ? cur_tree_.depth : nullptr, use_tree ? cur_tree_.anc : nullptr);
++        diverge_capture_active_ = true;
++        diverge_guard.armed = true;
++    }
++#endif
+     if (eff_want_fuse && block_guess_)
+         cover(std::min<int64_t>(opt_.max_context, pos_ + t + draft_block_cap()));
+     try {
+@@ -44444,6 +44501,22 @@ void Engine::window(const int32_t* tokens, int t, const PolyTreeSpec* tree, cons
+     sync_st("window");
+     topk_active_ = use_topk;
+     finish_fold_use(folded_use);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (diverge_guard.armed) {
++        auto& rec = moe_turbo::speculation::divergence::process_runtime().recorder();
++        for (int u = 0; u < t; ++u) {
++            if (picks && h_picks_) {
++                rec.record_row_pick(u, h_picks_[u].token, h_picks_[u].prob);
++            } else if (!picks && !use_topk && h_wlogits_ && n_vocab_ > 0) {
++                const float* row_l = h_wlogits_ + (size_t) u * (size_t) n_vocab_;
++                const int32_t tok = most_likely(row_l, n_vocab_);
++                rec.record_row_pick(u, tok, tok >= 0 && tok < n_vocab_ ? row_l[tok] : 0.0f);
++            }
++        }
++        diverge_guard.synced = true;
++        diverge_capture_active_ = false;
++    }
++#endif
+     async_rank_last_written_ = t;
+     kick_async_rank(t);
+     if (fused_draft_ready_) on_fused_draft_synced();
+@@ -44493,6 +44566,8 @@ void Engine::keep(int n, const PolyCommitPath* path) {
+     // row is the same, whatever came after it.
+     int32_t kept_tok[16] = {};
+     const int32_t* draft_tok_ptr = win_tok_;
++    PolyCommitPath diverge_path_copy{};
++    const PolyCommitPath* diverge_path_ptr = nullptr;
+     bool replayed_run = false;
+     if (win_tree_verify_) {
+         PolyCommitPath p{};
+@@ -44506,6 +44581,8 @@ void Engine::keep(int n, const PolyCommitPath* path) {
+             kept_tok[i] = win_tok_[(int) p.idx[i]];
+         }
+         draft_tok_ptr = kept_tok;
++        diverge_path_copy = p;
++        diverge_path_ptr = &diverge_path_copy;
+         win_tree_verify_ = false;
+         win_tree16_verify_ = false;
+         win_ro_verify_ = false;
+@@ -44545,6 +44622,15 @@ void Engine::keep(int n, const PolyCommitPath* path) {
+     on_keep(pos_, n);
+     on_after_keep(pos_ + n);
+     if (next_) next_->keep(n);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().finish_keep(
++            pos_, n, diverge_path_ptr ? diverge_path_ptr->idx : nullptr, draft_tok_ptr);
++    }
++#else
++    (void) diverge_path_copy;
++    (void) diverge_path_ptr;
++#endif
+     pos_ += n;
+     if (!draft_) draft_pos_ = pos_;
+     stats_.tokens += n;
+@@ -44718,6 +44804,11 @@ void Engine::burst_keep(int n) {
+     if (draft_) draft_rows(burst_tok_.data(), ahead_pos_ == pos_ && burst_tok_[0] == ahead_tok_ ? 1 : 0, n);
+     on_eval_done(pos_, n);
+     if (prompt_scratch_) end_read();
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++        moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(pos_, burst_tok_.data(), n);
++    }
++#endif
+     pos_ += n;
+     stats_.tokens += n;
+     burst_n_ = 0;
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 7d85fa4..dd2aaee 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -3603,6 +3603,7 @@ protected:
+     bool win_tree_verify_ = false; ///< pending window() used tree_verify_ and awaits commit_ro_verify_tree() in keep()
+     bool tree16_verify_ = false; ///< the call under way is a B<=16 Metal Apple10 solo tree verify window
+     bool win_tree16_verify_ = false; ///< pending window() used tree16_verify_
++    bool diverge_capture_active_ = false; ///< bounded diagnostic per-layer capture active for current window()
+     bool tree16_request_allowed_ = true; ///< per-request gate: false for T>0, active grammar, Leviathan, or OOM fallback
+     PolyTreeSpec cur_tree_{};    ///< host copy of active B<=8 tree topology during window()
+     PolyTreeSpec16 cur_tree16_{}; ///< host copy of active B<=16 tree topology during window()
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 54b602f..82a6ff5 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -18,6 +18,7 @@
+ #include "inference/speculation/alignment/runtime.hpp"
+ #include "inference/speculation/branches/runtime.hpp"
+ #include "inference/speculation/commit/runtime.hpp"
++#include "inference/speculation/divergence/runtime.hpp"
+ #include "phase_prof.hpp"
+ #include "mmq.hpp"
+ #if defined(STRATA_POLY_HIP_K128)
+@@ -14624,6 +14625,9 @@ void Qwen4::layer_head(Layer& L, int il, int n) {
+     attn_xq_skipped_ = false;
+ #endif
+     dbg("attn", il, ao_, n_embd_);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/speculation/divergence/adapters/cuda_layer_head_attn.inc"
++#endif
+ #if defined(STRATA_GPU_METAL)
+     const bool skip_ffn_xq = (gr_xq != nullptr) && a10_ffn_skips_xq(L, il, n);
+     void* const gr_xq_ffn = skip_ffn_xq ? nullptr : gr_xq;
+@@ -14675,6 +14679,9 @@ void Qwen4::layer_head(Layer& L, int il, int n) {
+     }
+ #endif
+     dbg("ffn_in", il, xn_, n_embd_);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/speculation/divergence/adapters/cuda_layer_head_ffn.inc"
++#endif
+     if (!batched(L, n)) {
+ #if defined(STRATA_GPU_METAL)
+         if (can_moe_parallel_wave(L, il, n)) {
+@@ -15843,7 +15850,7 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
+     }
+     if (!hip_tail_done) {
+ #endif
+-    if (cuda_defer_gr && !loop_on() && !opt_.dump && il + 1 < hi_ &&
++    if (cuda_defer_gr && !loop_on() && !opt_.dump && !diverge_capture_active_ && il + 1 < hi_ &&
+         !blocks_[(size_t) (il + 1)].has_ple &&
+         !strata::kernels::cvec().covers(il) &&
+         !(opt_.defer_rank >= 0 && n <= kStageRows && gr_inj_def_ && can_defer_step(il)) &&
+@@ -15901,6 +15908,9 @@ void Qwen4::layer_tail(Layer&, int il, int n) {
+         strata::kernels::cvec_apply(r_, il, n, hc_dim_, nullptr, 0, nullptr, 0, /*write=*/false, cs(st_));
+ #endif
+     dbg("l_last", il, r_, hc_dim_);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/speculation/divergence/adapters/cuda_layer_tail.inc"
++#endif
+     if (in_step_batch_df2_ && df2_ && !df2_tap_block_input_ && d_batch_df2_step_taps_ &&
+         il < (int) df2_tap_slot_.size() && n <= kBatchRoMaxRows) {
+         const int slot = df2_tap_slot_[(size_t) il];
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+index ddfbd7f..3f41e38 100644
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -9,6 +9,7 @@
+ #include "qwen4_kernels.hpp"
+ #include "inference/speculation/alignment/runtime.hpp"
+ #include "inference/speculation/commit/runtime.hpp"
++#include "inference/speculation/divergence/runtime.hpp"
+ #if defined(STRATA_POLY_HIP_F16_WMMA) && defined(__linux__)
+ #include "npu_xdna_linear.hpp"
+ #endif
+@@ -9404,7 +9405,10 @@ void q4_gdn_decode_fused_ro_tree(const float* qkv_gate, const float* beta_alpha,
+     const int conv_heads = 2 * k_heads + v_heads;
+     const int conv_dim = conv_heads * s_dim;
+ 
+-    if (moe_turbo::speculation::commit::active_conv_fma_for_tree()) {
++    const bool tree_conv_ordered = moe_turbo::speculation::divergence::active_conv_fma_tree_ordered(
++        moe_turbo::speculation::commit::active_conv_fma_for_linear(),
++        moe_turbo::speculation::commit::active_conv_fma_for_tree());
++    if (tree_conv_ordered) {
+         launch_pdl(q4_gdn_conv_l2_gates_ro_tree_kernel<true>, dim3(conv_heads + 1), dim3(s_dim), 0, cs(stream),
+                    qkv_gate, beta_alpha, conv_w, past, ro_raw_qkv, ro_qkv, ro_alpha, ro_beta, dt, a, d_tree,
+                    s_dim, k_heads, v_heads, rows, eps);
+diff --git a/engine/src/poly/wide_mmvq.cu b/engine/src/poly/wide_mmvq.cu
+index bc399ab..94d56d0 100644
+--- a/engine/src/poly/wide_mmvq.cu
++++ b/engine/src/poly/wide_mmvq.cu
+@@ -9,6 +9,7 @@
+ #include "strata/kernels/pdl.hpp"
+ #if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
+ #include "inference/speculation/alignment/runtime.hpp"
++#include "inference/speculation/divergence/runtime.hpp"
+ #endif
+ 
+ #include <cuda_fp16.h>
+@@ -1247,7 +1248,8 @@ bool run(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+ #else
+     if (n_out <= 0 || n_in <= 0 || ncols <= 0 || !weights || !x_q8_1 || !y) return false;
+     if (ncols <= 8) {
+-        if (allow_narrow_q80 && ggml_type == 8 && ncols >= 4 && (n_in % kWideQ8K) == 0)
++        if (moe_turbo::speculation::divergence::active_q80_mma_narrow(
++                allow_narrow_q80, ggml_type, ncols, n_in, kWideQ8K))
+             return run_q80_8blk(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+         static const bool fast_kq = [] {
+             const char* v = std::getenv("STRATA_POLY_WIDE_MMA_FAST");

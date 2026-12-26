@@ -1,0 +1,151 @@
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -25,6 +25,7 @@
+ #include "sampler.hpp"
+ #include "think_budget.hpp"
+ #include "guesses.hpp"
++#include "inference/speculation/policy/history.hpp"
+ #include "host_ram_guard_policy.hpp"
+ #include "suffix_tree.hpp"
+ #include "conv_disk_writer.hpp"
+@@ -894,7 +895,7 @@
+     }
+     return strata::poly::metal_detail::metal_tier_defaults_now().stream_warmup_rounds;
+ #else
+-    return 0;
++    return moe_turbo::speculation::history_policy().swap_warmup;
+ #endif
+ }
+ 
+@@ -956,6 +957,7 @@
+     // time, which of the two pays.  It and the repeats are the other engine's (strata/spec).
+     int most;                             // the tokens of a window at most; 1: no guesses
+     bool look;                            // guess from repeats
++    int lookup_min;
+     strata::spec::SuffixDrafter repeats;
+     std::vector<int32_t> repeats_synced;
+     strata::poly::ContextSuffixAutomaton sam;
+@@ -1147,6 +1149,7 @@
+           kept(e, with_floor(e, f, conv_disk_binds, shared_prefix_binds, conv_disk_writer, ram_policy)),
+           most(lookup > 0 || e.drafts() ? std::min<int>(e.max_window(), strata::spec::DraftPolicy::kMaxT) : 1),
+           look(lookup > 0 && most > 1),
++          lookup_min(lookup > 0 ? std::max(lookup, 3) : 0),
+           repeats(std::max(lookup, 3), 64, (size_t) e.max_context() + 4096), policy(most),
+           wide(e.partial_window_on() && e.drafts() ? std::min(most, e.guesses_at_once() ? most : kBlockWindow) : 0),
+           conv_cache_dir(f.conv_cache_dir),
+@@ -2007,7 +2010,8 @@
+         };
+         std::vector<int32_t> history = kept.seq();
+         std::replace_if(history.begin(), history.end(), [](int32_t t) { return t < 0; }, pad);
+-        static const bool omni_tree_on = [] {
++        const auto& history_cfg = moe_turbo::speculation::history_policy();
++        const bool omni_tree_on = (!history_cfg.strict || look) && [] {
+             const char* v = std::getenv("STRATA_POLY_OMNI_TREE");
+             return !(v != nullptr && v[0] == '0');
+         }();
+@@ -2350,6 +2354,8 @@
+                 if (omni_tree_on && step_most > 1 && room) {
+                     const int max_sam = std::max(step_most - 1, std::min(aimd_cap, tb_max_win) - 1);
+                     sam_k = sam.propose_two(max_sam, sam_buf.data(), sam_match, 6, sam2_buf, sam2_k, sam2_match);
++                    if (!history_cfg.allows(lookup_min, sam_match)) sam_k = sam_match = 0;
++                    if (!history_cfg.allows(lookup_min, sam2_match)) sam2_k = sam2_match = 0;
+                     // Tier 1 (Adaptive Tile-Aligned SAM Copy Ramp):
+                     // Jump straight to captured M=15 on a strong exact suffix match (sam_match >= 8 && sam_k >= 10)
+                     // or ramp 15 -> 31 -> 63 on verified copy streaks (100% lossless greedy equivalence).
+@@ -2504,6 +2510,7 @@
+                 const strata::poly::PolyTreeSpec* active_tree = nullptr;
+                 const strata::poly::PolyTreeSpec16* active_tree16 = nullptr;
+                 int dcut_sent = 0;
++                int before_extension = 0;
+                 const int64_t cold0 = wide.active() ? engine.stats().cpu_experts : 0;   // --partial-window only
+                 int drafts_called = 0;
+                 engine.set_tree16_request_allowed(
+@@ -2772,6 +2779,19 @@
+                     // When MEGA_GRAPH / full graphs are active, tree_verify runs uncaptured and disables MEGA_GRAPH,
+                     // so require a strong sam_match >= 5 before grafting a tree; partial-VRAM cards benefit from >= 3.
+                     const int min_graft_match = engine.can_fuse_draft() ? 5 : 3;
++                    if (history_cfg.agreement && !all_cached_now && cache_frac_now < 0.22f &&
++                        !grammar && !use_leviathan && !use.lookup && step_card_picks && room &&
++                        !active_tree && !active_tree16 && engine.guesses_at_once() && use.t >= 3) {
++                        const int current = use.t - 1;
++                        const int extra_room = static_cast<int>(std::clamp<int64_t>(max_new - r.produced, 0, max_d));
++                        const int extend = history_cfg.extend(d, current, sam_buf.data(), sam_k, sam_match,
++                                                              lookup_min, extra_room);
++                        if (extend > current) {
++                            std::copy(sam_buf.data() + current, sam_buf.data() + extend, d + current);
++                            before_extension = current;
++                            use.t = extend + 1;
++                        }
++                    }
+                     if (omni_tree_on && (all_cached_now || cache_frac_now >= 0.22f) && step_most > 1 && !use_leviathan &&
+                         s.temperature <= 0.0f && !use.lookup && !(grammar && grammar->active()) &&
+                         active_tree == nullptr && active_tree16 == nullptr &&
+@@ -2877,7 +2897,8 @@
+                 // When Block 1 produced a full confident block (use.t == most == 8, greedy T=0, linear),
+                 // extend up to M=15 and verify in ONE zero-replay RO burst_window() (captured CUDA Graph on full-VRAM,
+                 // 1-pass bit-plane LM head + cold-expert amortization on 8 GB offload). 100% lossless T=0!
+-                if (chain_cascade_on && ask && !use.lookup && active_tree == nullptr && active_tree16 == nullptr &&
++                if (chain_cascade_on && !grammar && !before_extension && ask && !use.lookup &&
++                    active_tree == nullptr && active_tree16 == nullptr &&
+                     !use_leviathan &&
+                     s.temperature <= 0.0f && step_card_picks && tb_max_win > most && use.t == most && most >= 8 &&
+                     engine.can_burst_window() && engine.max_burst_window() >= 15) {
+@@ -2893,7 +2914,7 @@
+                             int32_t tail_buf[8] = {};
+                             int tail_match = 0;
+                             const int tail_k = sam.propose_after(d, n_blk1, ext_cap - 1 - n_blk1, tail_buf, &tail_match);
+-                            if (tail_match >= 4 && tail_k >= 2) {
++                            if (tail_match >= 4 && tail_k >= 2 && history_cfg.allows(lookup_min, tail_match)) {
+                                 for (int i = 0; i < tail_k; ++i) {
+                                     d[n_blk1 + i] = tail_buf[i];
+                                     dp[n_blk1 + i] = 0.92f;
+@@ -3213,7 +3234,10 @@
+                 if (trace_step) s_commit_ms += ms_since(win_ct0);
+                 r.guessed += use.t - 1;
+                 r.guessed_right += right + (more ? 0 : 1);
+-                if (use_dcut && !use.lookup && dcut_sent > 0) guesses.observe_block(use.t - 1, right);
++                if (use_dcut && !use.lookup && dcut_sent > 0) {
++                    const int observed = before_extension ? before_extension : use.t - 1;
++                    guesses.observe_block(observed, std::min(observed, right));
++                }
+                 if (use_mtp_cum && !use.lookup && ask) guesses.observe_mtp(use.t - 1, right);
+                 const double win_round_ms = ms_since(round);
+                 const bool win_recorded = engine.took_record();
+@@ -3236,7 +3260,7 @@
+                 }
+                 policy.observe(use.lookup, use.t, right, match,
+                                guesses.end(use.t, right + 1, win_round_ms, win_recorded, engine.fused_draft_ready(),
+-                                           win_warmup));
++                                           win_warmup, use.lookup || before_extension != 0));
+                 if (omni_tree_on && most > 1 && aimd_cap > most) {
+                     if (sam_match >= 6 && right >= most - 1 && more) {
+                         ++sam_streak;
+@@ -5297,6 +5321,8 @@
+                             (sl.s.temperature <= 0.0f && engine.can_burst_window()) ? engine.max_burst_window() : most;
+                         const int max_sam = std::min<int>(63, std::max(most, burst_cap) - 1);
+                         solo_sam_k = sl.sam->propose(max_sam, solo_sam_buf.data(), &solo_sam_match);
++                        if (!moe_turbo::speculation::history_policy().allows(ss.lookup_min, solo_sam_match))
++                            solo_sam_k = solo_sam_match = 0;
+                         if (sl.s.temperature <= 0.0f && engine.can_burst_window() && burst_cap > most &&
+                             ((solo_sam_match >= 8 && solo_sam_k >= 10) ||
+                              (solo_sam_match >= 6 && sl.sam_streak >= 1 && sl.aimd_win > most))) {
+@@ -6301,6 +6327,8 @@
+                     }
+                     sync_slot_sam(sl);
+                     copy_k[(size_t) i] = sl.sam->propose(max_copy_ask, copy_buf[(size_t) i].data(), &copy_match[(size_t) i]);
++                    if (!moe_turbo::speculation::history_policy().allows(ss.lookup_min, copy_match[(size_t) i]))
++                        copy_k[(size_t) i] = copy_match[(size_t) i] = 0;
+                     if (copy_match[(size_t) i] >= 6 && copy_k[(size_t) i] >= 4) {
+                         slot_is_copy[(size_t) i] = 1;
+                         min_copy_k = std::min(min_copy_k, copy_k[(size_t) i]);
+@@ -6794,7 +6822,8 @@
+                             int32_t tmp_copy[8];
+                             int cm = 0;
+                             const int ck = sl.sam->propose(8, tmp_copy, &cm);
+-                            if (!(cm >= 6 && ck >= 4)) post_all_copy = false;
++                            if (!(cm >= 6 && ck >= 4 && moe_turbo::speculation::history_policy().allows(ss.lookup_min, cm)))
++                                post_all_copy = false;
+                         }
+                         ++n_post;
+                     }

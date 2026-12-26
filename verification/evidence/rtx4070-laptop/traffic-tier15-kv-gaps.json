@@ -1,0 +1,112 @@
+{
+  "scope": "engine_lifetime",
+  "kv_read": [
+    {
+      "rows": 8192,
+      "batch": 1024,
+      "context": 65536
+    }
+  ],
+  "kv_ahead": [
+    {
+      "exact": 3415297,
+      "forecast": 0,
+      "used_next": 3415297,
+      "misses": 54893816
+    }
+  ],
+  "kv_layers": [
+    {
+      "requested": 60,
+      "issued": 54,
+      "ready": 54,
+      "joined": 0,
+      "wasted": 0,
+      "fallback": 0,
+      "peak": 201326592,
+      "reads": 210,
+      "bytes": 3523215360,
+      "pipelined": 150,
+      "ready_fraction_of_hints": 1.0,
+      "ready_fraction_of_requests": 0.9
+    }
+  ],
+  "kv_cold": [
+    {
+      "sealed": 66,
+      "restored": 0,
+      "reads": 18190,
+      "demanded": 20680,
+      "hints": 13694,
+      "used": 12735,
+      "ready": 11768,
+      "joined": 3189,
+      "io_bytes": 176119808,
+      "reused": 260,
+      "hint_reads": 11121,
+      "overlapped": 3082,
+      "block_bytes": 8192,
+      "peak_live": 553648128,
+      "staging": 8426768,
+      "shared": 0,
+      "non_reused_demand": 20420,
+      "late_hint_joins": 967,
+      "on_demand_blocks": 7685,
+      "ready_fraction_of_hints": 0.8593544618080912,
+      "ready_fraction_of_non_reused_demand": 0.5762977473065622,
+      "ready_fraction_of_all_demand": 0.5690522243713733
+    }
+  ],
+  "kv_anticipate": [
+    {
+      "demanded": 20680,
+      "reuse": 260,
+      "ready": 11768,
+      "late_join": 967,
+      "on_demand": 7685,
+      "issued": 13694,
+      "wasted_evict": 156,
+      "wasted_inval": 0,
+      "cancelled": 0,
+      "io_ops": 18190,
+      "io_bytes": 176119808,
+      "gap_bytes": 9666560,
+      "coalesced": 3189,
+      "staging_peak": 19914752,
+      "inflight_peak": 64,
+      "hot_prot_hits": 26,
+      "hot_prot_saved": 14306,
+      "gate_throttles": 118,
+      "exact_sub_ready": 2733,
+      "exact_qkv_ready": 8777,
+      "temporal_ready": 0,
+      "spatial_ready": 2,
+      "gap_ready": 256,
+      "shared": 0,
+      "unresolved": 803,
+      "ready_fraction_of_all_demand": 0.5690522243713733,
+      "ready_fraction_of_hints": 0.8593544618080912
+    }
+  ],
+  "kv_claim": [
+    {
+      "calls": 270,
+      "projected": 0,
+      "copied": 25777,
+      "wait_us": 12891,
+      "gather_us": 248604
+    }
+  ],
+  "source": {
+    "report": "tier15-kv-gaps.jsonl",
+    "report_sha256": "ca56a2c77be7202b702d3e2c8c509fd0b3db48c9f0caf04564b0f988b49ef89f",
+    "counter_lines": [
+      "moe-turbo: kv_read rows=8192 batch=1024 context=65536",
+      "moe-turbo: kv_ahead exact=3415297 forecast=0 used_next=3415297 misses=54893816",
+      "moe-turbo: kv_layers requested=60 issued=54 ready=54 joined=0 wasted=0 fallback=0 peak=201326592 reads=210 bytes=3523215360 pipelined=150",
+      "moe-turbo: kv_cold sealed=66 restored=0 reads=18190 demanded=20680 hints=13694 used=12735 ready=11768 joined=3189 io_bytes=176119808 reused=260 hint_reads=11121 overlapped=3082 block_bytes=8192 peak_live=553648128 staging=8426768 shared=0",
+      "moe-turbo: kv_anticipate demanded=20680 reuse=260 ready=11768 late_join=967 on_demand=7685 issued=13694 wasted_evict=156 wasted_inval=0 cancelled=0 io_ops=18190 io_bytes=176119808 gap_bytes=9666560 coalesced=3189 staging_peak=19914752 inflight_peak=64 hot_prot_hits=26 hot_prot_saved=14306 gate_throttles=118 exact_sub_ready=2733 exact_qkv_ready=8777 temporal_ready=0 spatial_ready=2 gap_ready=256 shared=0",
+      "moe-turbo: kv_claim calls=270 projected=0 copied=25777 wait_us=12891 gather_us=248604"
+    ]
+  }
+}

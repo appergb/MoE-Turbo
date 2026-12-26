@@ -1,0 +1,578 @@
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -20,6 +20,7 @@
+ #include "checkpoint_dtype.hpp"
+ #include "cpu_experts.hpp"
+ #include "inference/experts/runahead/runtime.hpp"
++#include "inference/experts/residency/epoch/runtime.hpp"
+ #include "moe_turbo_pipeline.hpp"
+ #include "cuda_agg_defer_save.hpp"
+ #include "cuda_moe_agg.hpp"
+@@ -2959,6 +2960,8 @@ protected:
+     int64_t kv_ahead() const;   ///< and the rows it maps past the call's
+     void held_is_budget();
+     void settle_swaps(bool drain_loan = true);
++    void settle_swaps_for_epoch();
++    void epoch_step_residency(int rows);
+     bool st_is_capturing() const;
+     void quiesce_swaps_for_capture();
+     virtual void clear_arch_graphs() {}
+@@ -3161,6 +3164,7 @@ protected:
+     std::array<int, 40> recent_transfer_{};
+     int hinted_layer_ = -1, hinted_expert_ = -1;
+     std::unique_ptr<moe_turbo::runahead::ColdRunaheadRuntime> cold_runahead_;
++    std::unique_ptr<moe_turbo::residency::epoch::ResidencyEpochRuntime> residency_epoch_;
+     struct BellRunaheadSnap {
+         int layer = -1;
+         int n = 0;
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1840,6 +1840,9 @@ Engine::Engine() {
+     if (moe_turbo::runahead::active_config().active()) {
+         cold_runahead_ = std::make_unique<moe_turbo::runahead::ColdRunaheadRuntime>();
+     }
++    if (moe_turbo::residency::epoch::active_config().enabled()) {
++        residency_epoch_ = std::make_unique<moe_turbo::residency::epoch::ResidencyEpochRuntime>();
++    }
+ #if defined(STRATA_GPU_METAL)
+     if (STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled())) {
+         metal_prof_ensure_hooks();
+@@ -2029,6 +2032,9 @@ Engine::~Engine() {
+         runahead_sync_stats();
+         cold_runahead_->emit_trace_summary(stderr);
+     }
++    if (residency_epoch_ && residency_epoch_->digest_boundaries()) {
++        residency_epoch_->emit_summary_digest(layers_, n_expert_, exp_, coming_.data(), coming_.size());
++    }
+     drop_held_x();
+     mmq_.reset();
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+@@ -9932,9 +9938,77 @@ void Engine::settle_swaps(bool drain_loan) {
+         throw std::runtime_error(msg);
+     }
+     ck(cudaStreamSynchronize(cs(swap_st_)), "expert upload");
++    if (residency_epoch_ && drain_loan) {
++        auto drain_guard = residency_epoch_->force_drain_scope();
++        follow(0);
++    } else {
++        follow(0);
++    }
++}
++
++void Engine::settle_swaps_for_epoch() {
++    OnCard here(device_, split_);
++    if (n_swap_ == 0) {
++        finish_async_loan_return(false);
++        return;
++    }
++    const auto failed = [&] {
++        std::lock_guard<std::mutex> l(swap_m_);
++        return !swap_error_.empty();
++    };
++    for (int j = 0; j < n_swap_; ++j) {
++        if (residency_epoch_ && !residency_epoch_->is_swap_due(j)) continue;
++        while (swap_[(size_t) j].at.load() == Swap::kAsked && !failed()) std::this_thread::yield();
++    }
++    if (failed()) {
++        std::string err;
++        {
++            std::lock_guard<std::mutex> l(swap_m_);
++            err = swap_error_;
++        }
++        const std::string msg = "expert upload: " + err;
++        if (is_fatal_gpu_error_text(err.c_str())) throw FatalGpuError(msg);
++        throw std::runtime_error(msg);
++    }
++    for (int j = 0; j < n_swap_; ++j) {
++        if (residency_epoch_ && !residency_epoch_->is_swap_due(j)) continue;
++        if (swap_[(size_t) j].at.load() == Swap::kSent) {
++            ck(cudaEventSynchronize(swap_[(size_t) j].done), "expert upload");
++        }
++    }
+     follow(0);
+ }
+ 
++void Engine::epoch_step_residency(int rows) {
++    if (!residency_epoch_) {
++        if (n_swap_ > 0) follow(rows);
++        return;
++    }
++    if (!freeze_experts_ && !st_is_capturing()) {
++        residency_epoch_->begin_verify_epoch();
++    }
++    if (residency_epoch_->gate_active() && !freeze_experts_ && !st_is_capturing()) {
++        if (n_swap_ > 0) {
++            settle_swaps_for_epoch();
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++            const bool loan_defers = cuda_agg_async_return_ && loan_ret_.active();
++#else
++            const bool loan_defers = false;
++#endif
++            if (!loan_defers) follow(rows);
++        } else if (loan_ret_.active()) {
++            finish_async_loan_return(false);
++        }
++    } else {
++        if (n_swap_ > 0) follow(rows);
++    }
++    if (residency_epoch_->digest_per_epoch()) {
++        residency_epoch_->emit_epoch_digest(
++            layers_, n_expert_, exp_, coming_.data(), coming_.size(),
++            pos_, rows, loan_ret_.published, loan_ret_.entries.size());
++    }
++}
++
+ bool Engine::st_is_capturing() const {
+ #if defined(STRATA_GPU_METAL) || defined(STRATA_GPU_SYCL)
+     return false;
+@@ -10030,6 +10104,7 @@ void Engine::shrink_cache(size_t bytes) {
+         }
+         return;
+     }
++    const int cached_before_shrink = cached_;
+     const bool was_all_cached = all_cached();
+     size_t cut = arena_.mapped;
+     for (size_t i = arena_.pieces.size(); i > 0 && arena_.mapped - cut < bytes; --i) cut -= arena_.pieces[i - 1].second;
+@@ -10060,7 +10135,9 @@ void Engine::shrink_cache(size_t bytes) {
+         const size_t i = (size_t) il * ne + (size_t) e;
+         return Held{recent_.empty() ? 0.f : recent_[i], (prior_.empty() ? 0 : prior_[i]) + use_[i], il, e};
+     };
+-    const auto more = [](const Held& a, const Held& b) {
++    const bool strict_order = residency_epoch_ && residency_epoch_->gate_active();
++    const auto more = [strict_order](const Held& a, const Held& b) {
++        if (strict_order) return moe_turbo::residency::epoch::strict_held_higher(a, b);
+         return a.recent != b.recent ? a.recent > b.recent : a.prior > b.prior;
+     };
+     std::vector<Held> past;
+@@ -10123,6 +10200,11 @@ void Engine::shrink_cache(size_t bytes) {
+     staged_il_ = -1;
+     ring_il_ = -1;
+     drop_ring_next();
++    if (residency_epoch_) {
++        residency_epoch_->emit_shrink_digest(
++            layers_, n_expert_, exp_, coming_.data(), coming_.size(),
++            bytes, cached_before_shrink, cached_);
++    }
+     recompute_outside_bytes();
+     refresh_stage_uncached();
+     if (was_all_cached != all_cached()) {
+@@ -12609,8 +12691,25 @@ void Engine::fill_expert_cache() {
+         all = 0;
+         for (const Cand& c : cands) all += c.bytes;
+     }
++    moe_turbo::residency::epoch::InitialBudgetDecision epoch_budget{};
++    if (residency_epoch_ && residency_epoch_->gate_active()) {
++        epoch_budget = residency_epoch_->plan_initial_budget(
++            cands.size(), expert_cap_ >= 0, pool_on_ ? pg_ : grain_);
++        if (epoch_budget.clamp_init_experts) {
++            if (residency_epoch_->config().strict_init &&
++                (size_t) residency_epoch_->config().init_experts > cands.size()) {
++                throw std::runtime_error("MOE_TURBO_RESIDENCY_EPOCH: init_experts=" +
++                                         std::to_string(residency_epoch_->config().init_experts) +
++                                         " exceeds cacheable experts (" + std::to_string(cands.size()) + ")");
++            }
++            cands.resize(epoch_budget.effective_init_experts);
++            all = 0;
++            for (const Cand& c : cands) all += c.bytes;
++        }
++    }
+ 
+     n_trade_ = (int) sizes.size();
++    size_t epoch_claimed_pool_bytes = 0;
+     if (claim_later) {
+         // What the engine can use is every expert's slot, the attention caches' whole address range and 512 MiB for the
+         // staging buffer and the rounding: a card that holds more than that keeps the rest for its other programs.
+@@ -12633,6 +12732,10 @@ void Engine::fill_expert_cache() {
+         } else {
+             pool_cap_bytes_ = std::max(pool_cap_bytes_, limit);
+         }
++        if (epoch_budget.clamp_pool_bytes && epoch_budget.effective_pool_bytes > 0) {
++            limit = std::min(limit, epoch_budget.effective_pool_bytes);
++            pool_cap_bytes_ = std::min(pool_cap_bytes_, epoch_budget.effective_pool_bytes);
++        }
+         // The card's free VRAM bounds the budget's claim too.  Under Windows on an RTX 4070 Laptop (8,188 MiB) the
+         // budget's usage did not grow while the handles were created, and the pool took 13,204 MiB with 4,760 free:
+         // the expert cache filled all of it, and every prompt past a few dozen words then failed with "no VRAM for
+@@ -12642,6 +12745,7 @@ void Engine::fill_expert_cache() {
+         size_t by_budget = 0;
+         const bool handled = vpool_claim_to_budget(reserve, cap, by_budget);
+         if (!handled) vpool_claim(cap);
++        epoch_claimed_pool_bytes = vpool_bytes();
+         const bool under_os_budget = handled && !vram_physical_;
+         pool_claimed_ = vpool_bytes() > 0;   // a card with nothing to spare keeps the maps that create their handles
+         std::fprintf(stderr, "strata-poly: VRAM pool: %zu MiB claimed for the run (the card had %zu MiB free; margin left "
+@@ -13547,6 +13651,29 @@ void Engine::fill_expert_cache() {
+         full_bytes_ = arena;
+         full_cached_ = cached_;
+     }
++    if (residency_epoch_) {
++        const auto val = residency_epoch_->validate_initial_budget(
++            epoch_budget.clamp_init_experts ? epoch_budget.effective_init_experts : 0,
++            (size_t) cached_,
++            (claim_later && epoch_budget.clamp_pool_bytes) ? epoch_budget.effective_pool_bytes : 0,
++            epoch_claimed_pool_bytes);
++        if (val.should_throw) {
++            throw std::runtime_error(
++                "MOE_TURBO_RESIDENCY_EPOCH: strict_init unmet (cached=" + std::to_string(cached_) +
++                "/" + std::to_string(epoch_budget.effective_init_experts) + ", vpool_mib=" +
++                std::to_string(epoch_claimed_pool_bytes >> 20) + "/" +
++                std::to_string(epoch_budget.effective_pool_bytes >> 20) + ")");
++        }
++        if (val.experts_short || val.pool_short) {
++            std::fprintf(stderr,
++                         "moe-turbo: residency-epoch: initial budget fallback (cached=%d/%zu, vpool=%zu/%zu MiB)\n",
++                         cached_, epoch_budget.effective_init_experts,
++                         epoch_claimed_pool_bytes >> 20, epoch_budget.effective_pool_bytes >> 20);
++        }
++        residency_epoch_->emit_init_digest(
++            layers_, n_expert_, exp_, coming_.data(), coming_.size(),
++            (claim_later ? epoch_claimed_pool_bytes : vpool_bytes()) >> 20, arena >> 20);
++    }
+     slots_table_dirty_ = true;
+ }
+ 
+@@ -13975,16 +14102,34 @@ void Engine::kick_async_rank(int predicted_written) {
+         for (size_t e = 0; e < ne; ++e)
+             if (L.slot[e]) async_rank_->req_resident[il * ne + e] = 1;
+     }
+-    // Predict settle_swaps() before the next follow(): every active swap lands into VRAM and clears coming_.
++    // Predict settle_swaps() before the next follow(): every active swap due by the next epoch lands
++    // into VRAM and clears coming_; under swap_lag > 1, deferred swaps remain in coming_ and occupy slots.
++    async_rank_->req_coming.assign(total, 0);
++    int pred_free = n_swap_;
+     if (swap_) {
+         for (int j = 0; j < n_swap_; ++j) {
+             const Swap& s = swap_[(size_t) j];
+             if (s.at.load() != Swap::kFree && s.il >= 0 && (size_t) s.il < layers_.size() && s.e >= 0 &&
+-                s.e < n_expert_)
+-                async_rank_->req_resident[(size_t) s.il * ne + (size_t) s.e] = 1;
++                s.e < n_expert_) {
++                const bool lands_next =
++                    !residency_epoch_ || !residency_epoch_->gate_active() ||
++                    residency_epoch_->will_swap_commit_next_epoch(j);
++                if (lands_next) {
++                    async_rank_->req_resident[(size_t) s.il * ne + (size_t) s.e] = 1;
++                } else {
++                    async_rank_->req_coming[(size_t) s.il * ne + (size_t) s.e] = 1;
++                    --pred_free;
++                }
++            }
+         }
+     }
+-    async_rank_->req_coming.assign(total, 0);
++    if (residency_epoch_ && residency_epoch_->gate_active()) {
++        int eff_nf = std::max(0, pred_free);
++        if (card_far_) eff_nf = std::min(eff_nf, kFarTrades);
++        eff_nf = std::min(eff_nf, warm_trades_ > 0 ? warm_trades_ : kSwapTrades);
++        if (eff_nf <= 0) return;
++        async_rank_->req_n_free = eff_nf;
++    }
+     ++async_rank_->req_seq;
+     lk.unlock();
+     async_rank_->cv.notify_one();
+@@ -16184,6 +16329,7 @@ void Engine::begin_async_loan_return(std::vector<LoanEntry> entries) {
+             sync_st("the expert cache");
+             for (const LoanEntry& le : entries)
+                 if (le.mirror && !refills_mirror()) mirror_give(le.il, le.e);
++            if (residency_epoch_) residency_epoch_->on_loan_fallback_sync();
+             if (was_all_cached != all_cached()) invalidate_card_moe_graphs();
+             return;
+         }
+@@ -16195,12 +16341,20 @@ void Engine::begin_async_loan_return(std::vector<LoanEntry> entries) {
+             need_pin = true;
+             break;
+         }
++    const uint64_t loan_fnv =
++        residency_epoch_ ? moe_turbo::residency::epoch::compute_loan_digest(entries) : 0ULL;
+     loan_ret_.entries = std::move(entries);
+     loan_ret_.landed = 0;
+     loan_ret_.published = 0;
+     loan_ret_.copy_error.clear();
+     loan_ret_.recorded.store(0, std::memory_order_relaxed);
+     loan_ret_.done.store(false, std::memory_order_relaxed);
++    if (residency_epoch_) {
++        residency_epoch_->on_loan_begin(loan_ret_.entries.size(), kLoanReturnBatch, loan_fnv);
++        residency_epoch_->emit_loan_begin_digest(
++            layers_, n_expert_, exp_, coming_.data(), coming_.size(),
++            loan_ret_.entries.size(), batches, loan_fnv);
++    }
+     try {
+         if (need_pin && slot_max_ > loan_pin_bytes_) {
+             for (int b = 0; b < 2; ++b) {
+@@ -16216,6 +16370,7 @@ void Engine::begin_async_loan_return(std::vector<LoanEntry> entries) {
+         loan_ret_.worker = std::thread([this] {
+             copy_loan_batches();
+             loan_ret_.done.store(true, std::memory_order_release);
++            if (residency_epoch_) residency_epoch_->notify_loan_progress();
+         });
+     } catch (...) {
+         // Fallback: upload synchronously on st_ if pinned host alloc (WDDM pressure) or thread spawn fails
+@@ -16245,6 +16400,7 @@ void Engine::begin_async_loan_return(std::vector<LoanEntry> entries) {
+         for (const LoanEntry& le : fallback)
+             if (le.mirror && !refills_mirror()) mirror_give(le.il, le.e);
+         loan_ret_.done.store(true, std::memory_order_release);
++        if (residency_epoch_) residency_epoch_->on_loan_fallback_sync();
+         if (was_all_cached != all_cached()) invalidate_card_moe_graphs();
+     }
+ #endif
+@@ -16309,6 +16465,7 @@ void Engine::copy_loan_batches() {
+         }
+         ++batch;
+         loan_ret_.recorded.store(batch, std::memory_order_release);
++        if (residency_epoch_) residency_epoch_->notify_loan_progress();
+         // Throttle copy engine: sleep (BlockingSync) until this 64-expert batch lands before submitting the next.
+         if (const cudaError_t sync = cudaEventSynchronize(ev); sync != cudaSuccess) {
+             loan_ret_.copy_error = cudaGetErrorString(sync);
+@@ -16325,19 +16482,37 @@ void Engine::finish_async_loan_return(bool wait) {
+ #else
+     if (!loan_ret_.active()) return;
+     const size_t total = loan_ret_.entries.size();
++    const bool epoch_gated =
++        !wait && residency_epoch_ && residency_epoch_->gate_active() && !residency_epoch_->is_force_drain();
++    size_t batch_limit = (total + kLoanReturnBatch - 1) / kLoanReturnBatch;
++    if (epoch_gated) {
++        batch_limit = residency_epoch_->loan_batch_limit(false);
++        const size_t entry_limit = residency_epoch_->loan_entry_limit(false);
++        if (loan_ret_.published >= entry_limit) return;
++        residency_epoch_->wait_loan_recorded(
++            batch_limit,
++            [&]() noexcept { return loan_ret_.recorded.load(std::memory_order_acquire); },
++            [&]() noexcept { return loan_ret_.done.load(std::memory_order_acquire); });
++    }
+     const bool worker_done = loan_ret_.done.load(std::memory_order_acquire);
+     const bool worker_failed = worker_done && !loan_ret_.copy_error.empty();
+-    if (wait || worker_failed) {
++    const size_t rec = loan_ret_.recorded.load(std::memory_order_acquire);
++    const bool reached_failure = worker_failed && (!epoch_gated || batch_limit > rec);
++    if (wait || reached_failure) {
+         if (loan_ret_.worker.joinable()) loan_ret_.worker.join();
+         if (up_) (void) cudaStreamSynchronize(cs(up_));
+     }
+-    const size_t rec = loan_ret_.recorded.load(std::memory_order_acquire);
++    const size_t rec_after = (wait || reached_failure) ? loan_ret_.recorded.load(std::memory_order_acquire) : rec;
++    const size_t effective_rec = epoch_gated ? std::min(rec_after, batch_limit) : rec_after;
++    const size_t extra_ready = (epoch_gated && rec_after > batch_limit) ? (rec_after - batch_limit) : 0;
++    size_t newly_batches = 0;
+     bool ev_failed = false;
+     while (loan_ret_.landed < total) {
+         const size_t batch = loan_ret_.landed / kLoanReturnBatch;
+-        if (batch >= rec) break;
+-        const cudaError_t q = wait ? cudaEventSynchronize((cudaEvent_t) loan_ret_.events[batch])
+-                                   : cudaEventQuery((cudaEvent_t) loan_ret_.events[batch]);
++        if (batch >= effective_rec) break;
++        const cudaError_t q = (wait || epoch_gated)
++                                  ? cudaEventSynchronize((cudaEvent_t) loan_ret_.events[batch])
++                                  : cudaEventQuery((cudaEvent_t) loan_ret_.events[batch]);
+         if (q == cudaErrorNotReady) break;
+         if (q != cudaSuccess) {
+             (void) cudaGetLastError();
+@@ -16345,8 +16520,10 @@ void Engine::finish_async_loan_return(bool wait) {
+             break;
+         }
+         loan_ret_.landed = std::min(total, (batch + 1) * kLoanReturnBatch);
++        ++newly_batches;
+     }
+     if (loan_ret_.published < loan_ret_.landed) {
++        const size_t newly_entries = loan_ret_.landed - loan_ret_.published;
+         const bool was_all_cached = all_cached();
+         const size_t ne = (size_t) n_expert_;
+         for (size_t i = loan_ret_.published; i < loan_ret_.landed; ++i) {
+@@ -16368,13 +16545,17 @@ void Engine::finish_async_loan_return(bool wait) {
+         }
+         slots_table_dirty_ = true;
+         loan_ret_.published = loan_ret_.landed;
++        if (residency_epoch_) {
++            residency_epoch_->on_loan_batches_published(newly_entries, newly_batches, extra_ready);
++        }
+         staged_il_ = -1;
+         ring_il_ = -1;
+         if (was_all_cached != all_cached()) invalidate_card_moe_graphs();
+     }
+-    const bool finished = (loan_ret_.landed == total) || wait || worker_failed || ev_failed;
++    const bool finished = (loan_ret_.landed == total) || wait || reached_failure || ev_failed;
+     if (!finished) return;
+     if (loan_ret_.worker.joinable()) loan_ret_.worker.join();
++    const bool completed_all = (loan_ret_.published == total);
+     if (loan_ret_.published < total) {
+         // Partial failure: keep the landed prefix resident, release coming_ on unlanded experts cleanly.
+         const size_t ne = (size_t) n_expert_;
+@@ -16387,6 +16568,7 @@ void Engine::finish_async_loan_return(bool wait) {
+                          loan_ret_.published, total, loan_ret_.copy_error.c_str());
+         }
+     }
++    if (residency_epoch_) residency_epoch_->on_loan_finished(completed_all);
+     loan_ret_.entries.clear();
+     loan_ret_.landed = 0;
+     loan_ret_.published = 0;
+@@ -17485,10 +17667,26 @@ void Engine::follow(int written) {
+     }
+ #endif
+     int n_free = 0;
++    const bool epoch_gate = residency_epoch_ && residency_epoch_->gate_active();
++    const auto swap_failed = [&] {
++        std::lock_guard<std::mutex> l(swap_m_);
++        return !swap_error_.empty();
++    };
+     for (int j = 0; j < n_swap_; ++j) {
+         Swap& s = swap_[(size_t) j];
++        if (epoch_gate) {
++            if (!residency_epoch_->is_swap_due(j)) {
++                if (s.at.load() == Swap::kSent) residency_epoch_->on_swap_held();
++                continue;
++            }
++            while (s.at.load() == Swap::kAsked && !swap_failed()) std::this_thread::yield();
++            if (swap_failed()) {
++                std::lock_guard<std::mutex> l(swap_m_);
++                throw std::runtime_error("expert upload: " + swap_error_);
++            }
++        }
+         if (s.at.load() == Swap::kSent) {
+-            const cudaError_t arrived = cudaEventQuery(s.done);
++            const cudaError_t arrived = epoch_gate ? cudaEventSynchronize(s.done) : cudaEventQuery(s.done);
+             if (arrived == cudaErrorNotReady) continue;
+             ck(arrived, "expert upload");
+             layers_[(size_t) s.il].slot[(size_t) s.e] = s.slot;
+@@ -17525,6 +17723,7 @@ void Engine::follow(int written) {
+             cached_ += s.adds;
+             s.adds = false;
+             s.at.store(Swap::kFree);
++            if (residency_epoch_) residency_epoch_->on_swap_committed(j, residency_epoch_->is_force_drain());
+             ++stats_.swapped_experts;
+             staged_il_ = -1;   // the staging buffer holds what was not cached
+             ring_il_ = -1;
+@@ -17570,6 +17769,7 @@ void Engine::follow(int written) {
+         s.mapped = soft_mmap_ || (mapped_expert(s.il, (size_t) s.e) && !has_cold_lut(s.il, s.e));
+         s.takes = -1;
+         s.at.store(Swap::kAsked);
++        if (residency_epoch_) residency_epoch_->on_swap_dispatched(j);
+         asked = true;
+         --n_free;
+     }
+@@ -17605,8 +17805,12 @@ void Engine::follow(int written) {
+     // Dispatch helper: launches one (in, out) swap pair on a free Swap slot.
+     const auto dispatch_pair = [&](int in_il, int in_e, int out_il, int out_e) {
+         Swap* s = nullptr;
++        int s_idx = -1;
+         for (int j = 0; j < n_swap_ && !s; ++j)
+-            if (swap_[(size_t) j].at.load() == Swap::kFree) s = &swap_[(size_t) j];
++            if (swap_[(size_t) j].at.load() == Swap::kFree) {
++                s = &swap_[(size_t) j];
++                s_idx = j;
++            }
+         if (!s) return;
+         uint8_t*& given = layers_[(size_t) out_il].slot[(size_t) out_e];
+         if (!given) return;
+@@ -17682,13 +17886,16 @@ void Engine::follow(int written) {
+             }
+         }
+         s->at.store(Swap::kAsked);
++        if (residency_epoch_) residency_epoch_->on_swap_dispatched(s_idx);
+         asked = true;
+     };
+ 
+     if (async_swap_) {
+         std::vector<SwapPair> local_pairs;
+         std::vector<SwapPair>& pairs = async_rank_ ? async_rank_->main_pairs : local_pairs;
+-        if (!take_async_rank(written, n_free, pairs)) {
++        const bool rank_hit = take_async_rank(written, n_free, pairs);
++        if (residency_epoch_) residency_epoch_->on_rank_outcome(rank_hit);
++        if (!rank_hit) {
+             std::vector<uint8_t> local_res;
+             std::vector<uint8_t>& resident = async_rank_ ? async_rank_->main_resident : local_res;
+             resident.assign(layers_.size() * ne, 0);
+@@ -20420,6 +20627,13 @@ void Engine::reset() {
+         bell_ra_snap_.valid = false;
+         runahead_sync_stats();
+     }
++    if (residency_epoch_ && !in_kv_reclaim_hook_) {
++        if (residency_epoch_->gate_active() && step_seqs_.empty() && !st_is_capturing() &&
++            std::uncaught_exceptions() == 0) {
++            settle_swaps(/*drain_loan=*/true);
++        }
++        residency_epoch_->on_reset(layers_, n_expert_, exp_, coming_.data(), coming_.size());
++    }
+     if (moe_turbo::fixed_dma(opt_.transport)) recent_transfer_.fill(-1);
+     full_graph_synced_ = false;
+     if (!in_kv_reclaim_hook_) {
+@@ -35185,6 +35399,10 @@ void Engine::run(const int32_t* tokens, int n) {
+     // lock_loop()'s copies are not waited for: until one is the mirror's, its expert is read from the mapping, and a
+     // card_far_ call that routes to it goes to the host.
+     lock_settle();
++    const bool decode_epoch = (n > 0 && n < moe_stage_min_rows());
++    if (residency_epoch_ && decode_epoch && !freeze_experts_ && !st_is_capturing()) {
++        residency_epoch_->begin_verify_epoch();
++    }
+     if (n_swap_ > 0) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+         const bool drain_loan =
+@@ -35192,14 +35410,22 @@ void Engine::run(const int32_t* tokens, int n) {
+ #else
+         constexpr bool drain_loan = true;
+ #endif
+-        settle_swaps(drain_loan);
+-        // When STRATA_POLY_CUDA_AGG_ASYNC_RETURN=1 keeps loan_ret_ streaming on up_ during Decode,
+-        // settle_swaps(false) already ran follow(0) (polling finish_async_loan_return(false), folding
+-        // d_use_, and retiring any swap_st_ arrivals). Defer new swap_st_ trade dispatches until
+-        // loan_ret_ completes so swap_st_ does not contend on PCIe or trigger mirror_give() up_ syncs.
+-        if (drain_loan || !loan_ret_.active()) {
+-            follow(n < moe_stage_min_rows() ? n : 0);
++        if (residency_epoch_ && residency_epoch_->gate_active() && decode_epoch) {
++            if (drain_loan) finish_async_loan_return(true);
++            settle_swaps_for_epoch();
++            if (drain_loan || !loan_ret_.active()) follow(n);
++        } else {
++            settle_swaps(drain_loan);
++            // When STRATA_POLY_CUDA_AGG_ASYNC_RETURN=1 keeps loan_ret_ streaming on up_ during Decode,
++            // settle_swaps(false) already ran follow(0) (polling finish_async_loan_return(false), folding
++            // d_use_, and retiring any swap_st_ arrivals). Defer new swap_st_ trade dispatches until
++            // loan_ret_ completes so swap_st_ does not contend on PCIe or trigger mirror_give() up_ syncs.
++            if (drain_loan || !loan_ret_.active()) {
++                follow(n < moe_stage_min_rows() ? n : 0);
++            }
+         }
++    } else if (residency_epoch_ && residency_epoch_->gate_active() && decode_epoch && loan_ret_.active()) {
++        finish_async_loan_return(false);
+     }
+     tok_ = tokens;
+     const size_t e_row = (size_t) n_embd_, r_row = (size_t) streams() * e_row;
+@@ -35426,6 +35652,11 @@ void Engine::run(const int32_t* tokens, int n) {
+     // shown it routes there (Layer::card).  With the doorbell (bells()) a token's misses go to this thread's
+     // workers from inside the launches, which bell_serve() answers once they are all handed to the card.
+     finish_async_loan_return(false);
++    if (residency_epoch_ && decode_epoch && residency_epoch_->digest_per_epoch()) {
++        residency_epoch_->emit_epoch_digest(
++            layers_, n_expert_, exp_, coming_.data(), coming_.size(),
++            pos_, n, loan_ret_.published, loan_ret_.entries.size());
++    }
+     bell_ = bell_on(n);
+     bell_chunk_rows_ = (bell_ && n * n_used_ > kBellJobs) ? std::max(1, kBellJobs / std::max(1, n_used_)) : 0;
+     bell_counts_ |= bell_;
+@@ -36657,7 +36888,7 @@ void Engine::step_windows(const int* seqs, const int32_t* tokens, const int* cou
+     moe_left_ = false;
+     moe_left_scale_ = nullptr;
+     reset_call_state();
+-    if (n_swap_ > 0) follow(R);
++    epoch_step_residency(R);
+     tok_ = rtok.data();
+     windowed_ = false;
+     snap_bits_ = 0;
+@@ -37326,7 +37557,7 @@ void Engine::step_impl(const int* seqs, const int32_t* tokens, int n, const int3
+     moe_left_ = false;
+     moe_left_scale_ = nullptr;
+     reset_call_state();
+-    if (n_swap_ > 0) follow(R);
++    epoch_step_residency(R);
+     const int64_t gate_gpu0 = stats_.gpu_experts;
+     const int64_t gate_cpu0 = stats_.cpu_experts;
+     const double gate_cpu_ms0 = stats_.cpu_ms;
+@@ -38890,7 +39121,7 @@ void Engine::step_batch(const int* seqs, const int32_t* tokens, const int* row_c
+     moe_left_ = false;
+     moe_left_scale_ = nullptr;
+     reset_call_state();
+-    if (n_swap_ > 0) follow(R);
++    epoch_step_residency(R);
+     tok_ = rtok.data();
+     windowed_ = false;
+     snap_bits_ = 0;

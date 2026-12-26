@@ -1,0 +1,161 @@
+diff --git a/engine/src/poly/vision_pictures.hpp b/engine/src/poly/vision_pictures.hpp
+index c4e37a3..4da02a3 100644
+--- a/engine/src/poly/vision_pictures.hpp
++++ b/engine/src/poly/vision_pictures.hpp
+@@ -299,12 +299,15 @@ std::string take_pictures_impl(const std::string& path, int32_t pad, int n_embd,
+         if (!ferr.empty()) return ferr;
+     }
+ 
++    const auto media_pad = [pad](int32_t token) {
++        return token == pad || (pad == 248056 && token == 248057);
++    };
+     size_t i = 0;
+     for (size_t k = 0; k < records.size(); ++k) {
+         const Record& r = records[k];
+-        while (i < ids.size() && ids[i] != pad) ++i;
++        while (i < ids.size() && !media_pad(ids[i])) ++i;
+         for (int j = 0; j < r.n; ++j)
+-            if (i + (size_t) j >= ids.size() || ids[i + (size_t) j] != pad)
++            if (i + (size_t) j >= ids.size() || ids[i + (size_t) j] != ids[i])
+                 return "picture " + std::to_string(k + 1) + " has " + std::to_string(r.n) +
+                        " rows and the prompt fewer places for it";
+         const float* rows = r.is_meta ? nullptr : (r.is_file ? (out.rows.data() + r.off) : r.ptr);
+@@ -321,7 +324,7 @@ std::string take_pictures_impl(const std::string& path, int32_t pad, int n_embd,
+         out.at.push_back({(int64_t) i, r.n, r.nx, rows});
+         i += (size_t) r.n;
+     }
+-    if (std::find(ids.begin() + (std::ptrdiff_t) i, ids.end(), pad) != ids.end())
++    if (std::find_if(ids.begin() + (std::ptrdiff_t) i, ids.end(), media_pad) != ids.end())
+         return "the prompt has more pictures than the embeddings file";
+     if (!ids.empty() && ids.back() < 0) return "a prompt cannot end in a picture";
+     return {};
+diff --git a/terminal/tools/vision/own/image_prep.cpp b/terminal/tools/vision/own/image_prep.cpp
+index 62a17c1..1014699 100644
+--- a/terminal/tools/vision/own/image_prep.cpp
++++ b/terminal/tools/vision/own/image_prep.cpp
+@@ -19,6 +19,23 @@
+ namespace strata_vit {
+ 
+ bool image_decode(const uint8_t* data, size_t n, ImageU8& out, std::string& err) {
++    out.second.clear();
++    if (n >= 16 && std::memcmp(data, "MOETUBE1", 8) == 0) {
++        uint32_t w = 0, h = 0;
++        std::memcpy(&w, data + 8, 4);
++        std::memcpy(&h, data + 12, 4);
++        if (!w || !h || w > 32768 || h > 32768 || (w % 32) || (h % 32) ||
++            (uint64_t) w * h > 25165824 || 16 + (uint64_t) w * h * 6 != n) {
++            err = "invalid Qwen video tubelet";
++            return false;
++        }
++        const size_t bytes = (size_t) w * h * 3;
++        out.w = (int) w;
++        out.h = (int) h;
++        out.rgb.assign(data + 16, data + 16 + bytes);
++        out.second.assign(data + 16 + bytes, data + n);
++        return true;
++    }
+     int nx = 0, ny = 0, nc = 0;
+     if (n == 0 || n > 0x7FFFFFFFu) { err = "the picture is empty or too large"; return false; }
+     unsigned char* px = stbi_load_from_memory(data, (int) n, &nx, &ny, &nc, 3);
+diff --git a/terminal/tools/vision/own/image_prep.h b/terminal/tools/vision/own/image_prep.h
+index 57e9b05..9a7173e 100644
+--- a/terminal/tools/vision/own/image_prep.h
++++ b/terminal/tools/vision/own/image_prep.h
+@@ -22,6 +22,7 @@ namespace strata_vit {
+ struct ImageU8 {
+     int w = 0, h = 0;
+     std::vector<uint8_t> rgb;   // h rows of w * 3 bytes
++    std::vector<uint8_t> second;  // optional second frame of a temporal tubelet
+ };
+ 
+ struct PreparedImage {
+diff --git a/terminal/tools/vision/own/own_reader.cpp b/terminal/tools/vision/own/own_reader.cpp
+index 2b520bc..fb22dae 100644
+--- a/terminal/tools/vision/own/own_reader.cpp
++++ b/terminal/tools/vision/own/own_reader.cpp
+@@ -343,6 +343,11 @@ int own_reader_run(const OwnReaderOptions& o) {
+             continue;
+         }
+         int nx = 0, ny = 0;
++        if (!src.second.empty() && (!fast || geo.patch_taps != 2)) {
++            std::printf("ERR video pairs require the CPU tower with two temporal taps\\n");
++            std::fflush(stdout);
++            continue;
++        }
+ #ifdef STRATA_VIT_CUDA
+         if (gpu && gpu->supports_fast_u8()) {
+             if (src.w <= 0 || src.h <= 0 || src.rgb.size() != (size_t) src.w * src.h * 3) {
+@@ -375,6 +380,18 @@ int own_reader_run(const OwnReaderOptions& o) {
+ #endif
+         {
+             if (!prepare_image(src, geo, o.min_tokens, o.max_tokens, prep, err)) { std::printf("ERR the image could not be preprocessed (%s)\n", err.c_str()); std::fflush(stdout); continue; }
++            if (!src.second.empty()) {
++                src.rgb.swap(src.second);
++                src.second.clear();
++                PreparedImage second;
++                if (!prepare_image(src, geo, o.min_tokens, o.max_tokens, second, err) ||
++                    second.w != prep.w || second.h != prep.h) {
++                    std::printf("ERR inconsistent video patch geometry\\n");
++                    std::fflush(stdout);
++                    continue;
++                }
++                prep.chw.insert(prep.chw.end(), second.chw.begin(), second.chw.end());
++            }
+             const int n_expect = (prep.w / geo.align()) * (prep.h / geo.align());
+             // never silently produce many times the budget (I7, #3690): over the limit (a rounding margin of an eighth) the picture is refused
+             if (o.max_tokens > 0 && n_expect > o.max_tokens + o.max_tokens / 8) {
+diff --git a/terminal/tools/vision/own/vit_cpu.cpp b/terminal/tools/vision/own/vit_cpu.cpp
+index 03215fb..125fcda 100644
+--- a/terminal/tools/vision/own/vit_cpu.cpp
++++ b/terminal/tools/vision/own/vit_cpu.cpp
+@@ -74,7 +74,7 @@ struct VitCpu::Impl {
+     const CpuOps* ops = nullptr;
+     int act_round = 0;                  // STRATA_VIT_REF_ROUND: 0 none, 1 BF16, 2 F16 (the weight's type)
+     std::vector<float> patch_b, pos, post_w, post_b, mm0_b, mm2_b;
+-    Mat patch_w, mm0, mm2;
++    Mat patch_w, video_w, mm0, mm2;
+     std::vector<Layer> layers;
+     std::vector<GemmaLayer> glayers;          // gemma4v
+     std::vector<float> std_bias, std_scale;   // gemma4v, when the file has them
+@@ -340,6 +340,16 @@ bool VitCpu::load(const Gguf& gg, const VitGeometry& g, std::string& err) {
+             const GgufTensorInfo* t1 = gg.tensor("v.patch_embd.weight.1");
+             std::vector<float> w1(w.size());
+             if (!t1 || !gg.read_f32(*t1, w1.data(), err)) { if (err.empty()) err = "the mmproj file lacks v.patch_embd.weight.1"; return false; }
++            const int k = 3 * g.patch * g.patch;
++            m.video_w.kind = 0;
++            m.video_w.rows = g.width;
++            m.video_w.cols = 2 * k;
++            m.video_w.f32.resize(w.size() * 2);
++            for (int h = 0; h < g.width; ++h) {
++                float* row = m.video_w.f32.data() + (size_t) h * k * 2;
++                std::copy_n(w.data() + (size_t) h * k, k, row);
++                std::copy_n(w1.data() + (size_t) h * k, k, row + k);
++            }
+             for (size_t i = 0; i < w.size(); ++i) w[i] += w1[i];
+         }
+         m.patch_w.kind = 0;
+@@ -418,7 +428,9 @@ bool VitCpu::encode(const PreparedImage& img, int threads, std::vector<float>& r
+     std::vector<std::vector<float>> scratch((size_t) nth, std::vector<float>((size_t) kKC * 2 * ops.NR));
+ 
+     // ---- patch embedding: im2col of a chunk of rows in merge order, one product; then the position table (bilinear, align corners) ----
+-    const int K0 = 3 * P * P;
++    const bool temporal = img.chw.size() == (size_t) img.w * img.h * 6;
++    if (temporal && m.video_w.f32.empty()) { err = "missing temporal patch projection"; return false; }
++    const int K0 = (temporal ? 6 : 3) * P * P;
+     std::vector<float> x((size_t) N * D);
+     {
+         std::vector<float> A((size_t) R * K0);
+@@ -429,11 +441,11 @@ bool VitCpu::encode(const PreparedImage& img, int threads, std::vector<float>& r
+                 const int t = r0 + i;
+                 float* a = &A[(size_t) i * K0];
+                 const int py = ty[(size_t) t], px = tx[(size_t) t];
+-                for (int c = 0; c < 3; ++c)
++                for (int c = 0; c < (temporal ? 6 : 3); ++c)
+                     for (int ky = 0; ky < P; ++ky)
+                         std::memcpy(a + (size_t) c * P * P + (size_t) ky * P, &img.chw[c * plane + (size_t) (py * P + ky) * img.w + (size_t) px * P], (size_t) P * sizeof(float));
+             });
+-            m.linear(m.patch_w, A.data(), (size_t) K0, rn, x.data() + (size_t) r0 * D, (size_t) D, 0, m.patch_b.data(), false, scratch);
++            m.linear(temporal ? m.video_w : m.patch_w, A.data(), (size_t) K0, rn, x.data() + (size_t) r0 * D, (size_t) D, 0, m.patch_b.data(), false, scratch);
+         }
+     }
+     {

@@ -1,0 +1,109 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -34418,7 +34437,6 @@ bool Engine::ensure_cuda_agg_buffers(int max_win_rows, int tail_floats, bool sin
+         const bool need_ring_events = cuda_agg_ring_stage_ >= 2
+ #if !defined(STRATA_USE_HIP)
+                                       || moe_turbo::prefill::aggregate::async_ring_enabled()
+-                                      || moe_turbo::prefill::streaming::streaming_enabled()
+ #endif
+             ;
+         if (need_ring_events) {
+@@ -41637,40 +41655,8 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                                                       cuda_agg_ring_stage_, max_exp_bytes, kTail);
+     }
+ #if !defined(STRATA_USE_HIP)
+-    bool streaming_stage_cap_applied = false;
+-    if (moe_turbo::prefill::streaming::streaming_enabled()) {
+-        namespace strm = moe_turbo::prefill::streaming;
+-        const bool explicit_cap = strm::process_runtime().config().stage_cap_mib > 0;
+-        if (stage_cap_bytes == 0 || explicit_cap) {
+-            size_t max_exp_bytes = 0;
+-            const int lim = std::min(hi_, n_layer_);
+-            for (int il = lo_; il < lim; ++il) {
+-                const Layer& L = layers_[(size_t) il];
+-                if (L.moe && L.mmq) {
+-                    max_exp_bytes = std::max(max_exp_bytes, L.gu_step + L.d_bytes);
+-                }
+-            }
+-            strm::StageCapRequest creq{};
+-            creq.cuda_backend = true;
+-            creq.cuda_agg_plan_ok = cuda_agg_plan_ok;
+-            creq.all_cached = all_cached();
+-            creq.full_mirror_active = !mirror_of_.empty();
+-            creq.has_upload_stream = (up_ != nullptr);
+-            creq.win_outer_or_single = (cuda_agg_wins.size() == 1 || want_win_outer);
+-            creq.engine_ring_stage = cuda_agg_ring_stage_;
+-            creq.engine_ring_cap_mib = cuda_agg_ring_stage_cap_mib_;
+-            creq.natural_wide_bytes =
+-                two_layers_stage || !stage_wide1_ ? stage_wide_ : std::min(stage_wide_, stage_wide1_);
+-            creq.narrow_bytes = stage_narrow_;
+-            creq.max_expert_bytes = max_exp_bytes;
+-            creq.tail_bytes = kTail;
+-            const strm::StageCapResult cres = strm::process_runtime().resolve_stage_cap(creq);
+-            if (cres.applied) {
+-                stage_cap_bytes = cres.target_stage_bytes;
+-                streaming_stage_cap_applied = true;
+-            }
+-        }
+-    }
++    // Hybrid transfer inherits the native allocation. Changing it before the
++    // window/layer gates would also change the grouping of a fallback read.
+     if (stage_cap_bytes == 0 && moe_turbo::prefill::aggregate::async_ring_enabled()) {
+         namespace agg = moe_turbo::prefill::aggregate;
+         size_t max_exp_bytes = 0;
+@@ -42953,12 +42939,37 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                         wreq.n_layers = n_layer_;
+                         wreq.stage_addr = reinterpret_cast<std::uintptr_t>(stage_);
+                         wreq.stage_bytes = stage_bytes_;
+-                        stream_win_dec = strm::process_runtime().evaluate_window(wreq);
++                        auto& rt = strm::process_runtime();
++                        const auto cfg = rt.config();
++                        const char* bypass = strm::partition_bypass(cfg, win_ring_on, cuda_agg_ring_stage_,
++                                                                    cuda_agg_ring_stage_cap_mib_, stage_bytes_,
++                                                                    ring_slot_stride);
++                        // Decide before creating the worker. Do not switch slot owners mid-window.
++                        for (int il = lo_; !bypass && il < std::min(hi_, n_layer_); ++il) {
++                            const Layer& L = layers_[(size_t) il];
++                            if (!L.moe) continue;
++                            if (!ring_pipe.layer_eligible(il) || L.gu_step < L.gu2() ||
++                                strm::bounce_planar_chunk_cap(chunk_bytes_, L.gu_step, L.d_bytes) == 0 ||
++                                strm::compute_per_slot(ring_slot_stride, L.gu_step, L.d_bytes, kTail) !=
++                                    ring_pipe.per_slot_for(il)) bypass = "layer";
++                        }
++                        if (!bypass) stream_win_dec = rt.evaluate_window(wreq);
++                        else if (cfg.trace) {
++                            std::fprintf(stderr, "moe-turbo: prefill_streaming bypass=%s window=%d slots=%d "
++                                         "stage_bytes=%zu stride=%zu\n", bypass, wi, cuda_agg_ring_stage_,
++                                         stage_bytes_, ring_slot_stride);
++                        }
+                     }
+ #include "inference/prefill/streaming/adapters/cuda_backend.inc"
+                     // Declared AFTER hybrid_stream_backend so ~HybridRingStreamer joins the worker first.
+                     std::unique_ptr<strm::HybridRingStreamer> hybrid_streamer;
+                     if (stream_win_dec.eligible) {
++                        // Engine::stage normally retires the decode uploads which alias stage_.
++                        for (Ahead& g : ahead_) {
++                            if (g.il >= 0 && g.read)
++                                ck(cudaStreamWaitEvent(cs(up_), (cudaEvent_t) g.read, 0), "streaming decode handoff");
++                            g.il = -1;
++                        }
+                         hybrid_streamer = strm::process_runtime().create_streamer(
+                             hybrid_stream_backend, stream_win_dec.ring_slots, stream_win_dec.slot_stride, n_layer_);
+                     }
+@@ -42988,14 +42999,12 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+                         cached = ldec.eligible ? ldec.per_slot : 0;
+                         return cached;
+                     };
+-                    const bool stream_uncapped_ahead =
+-                        (cuda_agg_ring_stage_cap_mib_ > 0) || streaming_stage_cap_applied;
+                     const strm::HybridRingStreamer::PlannerFn stream_layer_planner = [&](int target_il) {
+                         strm::LayerPlanView view{};
+                         const int per = eval_stream_layer_per_slot(target_il, /*record_telemetry=*/false);
+                         if (per <= 0) return view;
+                         Layer& TL = layers_[(size_t) target_il];
+-                        plan_ahead(TL, target_il, /*uncapped=*/stream_uncapped_ahead);
++                        ring_pipe.ensure_planned(target_il); // same prior/cap, pin ordering and overflow split
+                         if (!host_dropped_.empty()) {
+                             for (int32_t ex : TL.ahead) clear_host_dropped(target_il, (size_t) ex);
+                         }

@@ -1,0 +1,902 @@
+diff --git a/engine/src/poly/dense_tc.cu b/engine/src/poly/dense_tc.cu
+index 3b0ba36..3c33709 100644
+--- a/engine/src/poly/dense_tc.cu
++++ b/engine/src/poly/dense_tc.cu
+@@ -274,6 +274,27 @@ DenseTc::DenseTc(bool keep_scratch) noexcept {
+ }
+ 
+ DenseTc::~DenseTc() {
++    release_kept();
++}
++
++moe_turbo::residency::reclaim::DenseTcPromptInput DenseTc::kept_layout() const noexcept {
++    moe_turbo::residency::reclaim::DenseTcPromptInput in{};
++    in.keep_scratch = kept_;
++    in.x_bf16_bytes = x_bytes_;
++    in.w_bf16_bytes = w_bytes_;
++    in.q8_act_bytes = q8_act_bytes_;
++    in.q8_wscale_bytes = q8_wscale_bytes_;
++    return in;
++}
++
++void DenseTc::bind_prompt_scratch(void* base, const moe_turbo::residency::reclaim::DenseTcPromptPlan& p) noexcept {
++    x_view_.bind(x_bf16_, x_bytes_, base, p.x_off, p.x_bytes);
++    w_view_.bind(w_bf16_, w_bytes_, base, p.w_off, p.w_bytes);
++    act_view_.bind(q8_act_, q8_act_bytes_, base, p.q8_act_off, p.q8_act_bytes);
++    scale_view_.bind(q8_wscale_, q8_wscale_bytes_, base, p.q8_wscale_off, p.q8_wscale_bytes);
++}
++
++void DenseTc::release_kept() noexcept {
+     kept_ = false;
+     kept_q8_act_bytes_ = 0;
+     release();
+@@ -351,12 +372,13 @@ bool DenseTc::supported(int ggml_type, int n_in, int n_out, int n) const noexcep
+ namespace {
+ 
+ template <typename T>
+-bool ensure_scratch_buf(T*& ptr, size_t& cap, size_t bytes, bool kept, void* stream) noexcept {
++bool ensure_scratch_buf(T*& ptr, size_t& cap, size_t bytes, bool kept, void* stream,
++                        const moe_turbo::residency::reclaim::BorrowedBuffer& view) noexcept {
+     if (bytes <= cap && ptr) return true;
+     auto has_headroom = [](size_t avail, size_t need) noexcept -> bool {
+         return avail >= kVramHeadroomBytes && (avail - kVramHeadroomBytes) >= need;
+     };
+-    if (kept && ptr) {
++    if (ptr && (kept || view.contains(ptr))) {
+         size_t free_b = 0, total_b = 0;
+         if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess ||
+             !has_headroom(strata::poly::sizing_free_bytes(free_b), bytes)) {
+@@ -368,8 +390,10 @@ bool ensure_scratch_buf(T*& ptr, size_t& cap, size_t bytes, bool kept, void* str
+             (void) cudaGetLastError();
+             return false;
+         }
+-        if (stream) cudaStreamSynchronize(cs(stream));
+-        cudaFree(ptr);
++        if (!view.contains(ptr)) {
++            if (stream) cudaStreamSynchronize(cs(stream));
++            cudaFree(ptr);
++        }
+         ptr = static_cast<T*>(p);
+         cap = bytes;
+         return true;
+@@ -410,19 +434,19 @@ bool ensure_scratch_buf(T*& ptr, size_t& cap, size_t bytes, bool kept, void* str
+ }  // namespace
+ 
+ bool DenseTc::ensure_x(size_t bytes, void* stream) noexcept {
+-    return ensure_scratch_buf(x_bf16_, x_bytes_, bytes, kept_, stream);
++    return ensure_scratch_buf(x_bf16_, x_bytes_, bytes, kept_, stream, x_view_);
+ }
+ 
+ bool DenseTc::ensure_w(size_t bytes, void* stream) noexcept {
+-    return ensure_scratch_buf(w_bf16_, w_bytes_, bytes, kept_, stream);
++    return ensure_scratch_buf(w_bf16_, w_bytes_, bytes, kept_, stream, w_view_);
+ }
+ 
+ bool DenseTc::ensure_q8_act(size_t bytes, void* stream) noexcept {
+-    return ensure_scratch_buf(q8_act_, q8_act_bytes_, bytes, kept_, stream);
++    return ensure_scratch_buf(q8_act_, q8_act_bytes_, bytes, kept_, stream, act_view_);
+ }
+ 
+ bool DenseTc::ensure_q8_wscale(size_t bytes, void* stream) noexcept {
+-    return ensure_scratch_buf(q8_wscale_, q8_wscale_bytes_, bytes, kept_, stream);
++    return ensure_scratch_buf(q8_wscale_, q8_wscale_bytes_, bytes, kept_, stream, scale_view_);
+ }
+ 
+ bool DenseTc::can_alloc_q8_req(size_t w_bytes, size_t sc_bytes) const noexcept {
+@@ -572,22 +596,22 @@ void DenseTc::release() noexcept {
+         }
+         return;   // reserve()'s
+     }
+-    if (x_bf16_) {
++    if (x_bf16_ && !x_view_.contains(x_bf16_)) {
+         cudaFree(x_bf16_);
+         x_bf16_ = nullptr;
+         x_bytes_ = 0;
+     }
+-    if (w_bf16_) {
++    if (w_bf16_ && !w_view_.contains(w_bf16_)) {
+         cudaFree(w_bf16_);
+         w_bf16_ = nullptr;
+         w_bytes_ = 0;
+     }
+-    if (q8_act_) {
++    if (q8_act_ && !act_view_.contains(q8_act_)) {
+         cudaFree(q8_act_);
+         q8_act_ = nullptr;
+         q8_act_bytes_ = 0;
+     }
+-    if (q8_wscale_) {
++    if (q8_wscale_ && !scale_view_.contains(q8_wscale_)) {
+         cudaFree(q8_wscale_);
+         q8_wscale_ = nullptr;
+         q8_wscale_bytes_ = 0;
+diff --git a/engine/src/poly/dense_tc.hpp b/engine/src/poly/dense_tc.hpp
+index 18eec40..978e19a 100644
+--- a/engine/src/poly/dense_tc.hpp
++++ b/engine/src/poly/dense_tc.hpp
+@@ -7,6 +7,9 @@
+ // pays zero VRAM overhead.
+ #pragma once
+ 
++#include "inference/experts/residency/reclaim/domain/borrowed_buffer.hpp"
++#include "inference/experts/residency/reclaim/domain/types.hpp"
++
+ #include <cstddef>
+ #include <cstdint>
+ 
+@@ -91,11 +94,17 @@ public:
+     /// Nothing unless the constructor's keep_scratch; all or nothing.
+     void reserve(int max_rows) noexcept;
+ 
++    moe_turbo::residency::reclaim::DenseTcPromptInput kept_layout() const noexcept;
++    void release_kept() noexcept;
++    void bind_prompt_scratch(void* base, const moe_turbo::residency::reclaim::DenseTcPromptPlan& plan) noexcept;
++
+     /// True when any prefill scratch buffer is allocated that release() would free (not reserve()'s).
+     bool has_scratch() const noexcept {
+         return (q8_req_w_ != nullptr || q8_req_sc_ != nullptr) ||
+-               (q8_act_ != nullptr && q8_act_bytes_ > kept_q8_act_bytes_) ||
+-               (!kept_ && (x_bf16_ != nullptr || w_bf16_ != nullptr || q8_act_ != nullptr || q8_wscale_ != nullptr));
++               (q8_act_ && !act_view_.contains(q8_act_) && q8_act_bytes_ > kept_q8_act_bytes_) ||
++               (!kept_ && ((x_bf16_ && !x_view_.contains(x_bf16_)) ||
++                            (w_bf16_ && !w_view_.contains(w_bf16_)) ||
++                            (q8_wscale_ && !scale_view_.contains(q8_wscale_))));
+     }
+ 
+     /// Current allocated bytes of the Q8 activation plane and temporary requantized weight scratch (for tests).
+@@ -118,6 +127,7 @@ private:
+     bool mul_prepared(void* blas, int ggml_type, const void* w, float scale,
+                       int n_in, int n_out, float* y, int n, void* stream);
+ 
++    moe_turbo::residency::reclaim::BorrowedBuffer x_view_, w_view_, act_view_, scale_view_;
+     bool sm80_ = false;
+     bool keep_ = false;     // reserve() may keep the scratch (constructor)
+     bool kept_ = false;     // it has: release() leaves it
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index b403fe5..d4c0312 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1910,6 +1910,7 @@ Engine::~Engine() {
+         moe_turbo::dispatch::report_cpu_costs();
+ #endif
+     if (residency_bootstrap_) residency_bootstrap_->report(stderr);
++    if (residency_reclaim_) residency_reclaim_->emit_summary();
+     if (moe_turbo::prefill::residual::mode_mask() != 0) {
+         const auto& gr = moe_turbo::prefill::residual::g_telemetry;
+         std::fprintf(stderr, "moe-turbo: prefill_residual mask=%d norm=%llu quant=%llu up=%llu mean=%llu "
+@@ -2222,6 +2223,7 @@ Engine::~Engine() {
+     vmm_free(arena_);
+     vmm_free(stage_map_);
+     vmm_free(carry_map_);
++    if (snapshot_map_.base) vmm_free(snapshot_map_);
+     vmm_free(prompt_map_);
+     vmm_free(work_map_);
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+@@ -3250,7 +3252,8 @@ size_t Engine::total_kv_mapped_bytes() const {
+ 
+ size_t Engine::pool_bytes_total() const {
+     return (slab_experts_enabled() ? slab_total_alloc() : arena_.mapped) + vpool_bytes() +
+-           total_kv_mapped_bytes() + stage_map_.mapped + carry_map_.mapped + prompt_map_.mapped + work_map_.mapped
++           total_kv_mapped_bytes() + stage_map_.mapped + carry_map_.mapped + prompt_map_.mapped + work_map_.mapped +
++           snapshot_map_.mapped
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+            + cuda_agg_map_.mapped
+ #endif
+@@ -13760,6 +13763,10 @@ void Engine::fill_expert_cache() {
+ }
+ 
+ void Engine::ensure_stage() {
++    if (stage_decode_lent_ && !stage_) {
++        restore_stage_from_decode();
++        if (!stage_) throw std::runtime_error("the expert staging buffer is still lent");
++    }
+     if (!mmq_ || stage_) return;
+ #if defined(STRATA_GPU_METAL)
+     if (in_ensure_stage_) return;
+@@ -15213,8 +15220,22 @@ size_t Engine::layout_prompt_buffers(int cap_rows, bool assign) {
+     return total;
+ }
+ 
+-size_t Engine::reclaimable_cache_headroom() {
+-    const size_t slack = std::max(kArenaPiece, 2 * kv_step_bytes());
++size_t Engine::reclaimable_cache_headroom(bool after_read) {
++    const size_t step = kv_step_bytes();
++    size_t slack = std::max(kArenaPiece, 2 * step);
++    if (after_read && residency_reclaim_ && residency_reclaim_->config().audits(moe_turbo::residency::reclaim::kPoolSlack)) {
++        moe_turbo::residency::reclaim::PoolSlackInput in{};
++        in.pool_on = pool_on_;
++        in.pool_claimed = pool_claimed_;
++        in.pos = pos_;
++        in.kv_rows = kv_rows_;
++        in.kv_ahead = kv_ahead();
++        in.max_context = opt_.max_context;
++        in.kv_step_bytes = step;
++        in.arena_piece_bytes = kArenaPiece;
++        const auto plan = residency_reclaim_->evaluate_pool_slack(in);
++        if (plan.apply) slack = plan.effective_slack_bytes;
++    }
+     const VramBudgetConfig cfg = vram_budget_config();
+     const VramBudgetSnapshot snap = query_vram_snapshot(0, /*force=*/true);
+     if (pool_on_) {
+@@ -15235,6 +15256,8 @@ size_t Engine::reclaimable_cache_headroom() {
+ 
+ void Engine::take_prompt(int need_rows) {
+     finish_async_loan_return(true);
++    // Restore before any aggregate, ring, next-copy or ordinary staging plan uses stage_bytes_.
++    if (stage_decode_lent_ && !stage_) ensure_stage();
+ #if defined(STRATA_GPU_METAL)
+     const int target_rows = metal_scratch_target_rows(need_rows);
+     const bool need_regrow =
+@@ -15312,15 +15335,35 @@ void Engine::take_prompt(int need_rows) {
+     }
+     const size_t prev_prompt = prompt_map_.mapped;
+     const size_t prev_work = work_map_.mapped;
+-    if (need_prompt) {
+-        vmm_map(prompt_map_, want_bytes, SIZE_MAX, "a prompt's buffers");
++    if (residency_reclaim_ && residency_reclaim_->active()) {
++        // Publish the new layout only after both maps have succeeded. Keep
++        // a previously mapped prefix and its old layout intact on a failed grow.
++        if (want_bytes > prompt_map_.reserved || want_rows > rows_)
++            throw std::logic_error("prompt layout exceeds its reservation");
++        try {
++            if (need_prompt) vmm_map(prompt_map_, want_bytes, SIZE_MAX, "a prompt's buffers");
++            if (work_lent_) vmm_map(work_map_, work_bytes_, SIZE_MAX, "the prompt products' work memory");
++        } catch (...) {
++            sync_st("rolling back prompt mapping"); // vmm_map may have queued asynchronous zeroes
++            if (work_map_.mapped > prev_work) vmm_unmap(work_map_, prev_work);
++            if (prompt_map_.mapped > prev_prompt) vmm_unmap(prompt_map_, prev_prompt);
++            throw;
++        }
+         prompt_lent_ = false;
+-        on_prompt_mapped();
+-    }
+-    if (prompt_lends_ && prompt_cap_rows_ != want_rows) layout_prompt_buffers(want_rows, true);
+-    if (work_lent_) {
+-        vmm_map(work_map_, work_bytes_, SIZE_MAX, "the prompt products' work memory");
+         work_lent_ = false;
++        if (prompt_cap_rows_ != want_rows) layout_prompt_buffers(want_rows, true);
++        if (need_prompt) on_prompt_mapped();
++    } else {
++        if (need_prompt) {
++            vmm_map(prompt_map_, want_bytes, SIZE_MAX, "a prompt's buffers");
++            prompt_lent_ = false;
++            on_prompt_mapped();
++        }
++        if (prompt_lends_ && prompt_cap_rows_ != want_rows) layout_prompt_buffers(want_rows, true);
++        if (work_lent_) {
++            vmm_map(work_map_, work_bytes_, SIZE_MAX, "the prompt products' work memory");
++            work_lent_ = false;
++        }
+     }
+     if (!pool_on_ || !pool_claimed_) {
+         const size_t added =
+@@ -15353,7 +15396,7 @@ void Engine::lend_prompt() {
+         want_grow = std::max(want_grow, unmapped_prompt + unmapped_work);
+     }
+     if (want_grow > 0) {
+-        const size_t grow = std::min(want_grow, reclaimable_cache_headroom());
++        const size_t grow = std::min(want_grow, reclaimable_cache_headroom(true));
+         if (grow > 0) {
+             const size_t before_grow = expert_cache_bytes();
+             grow_cache(grow, true);
+@@ -15370,6 +15413,7 @@ void Engine::lend_prompt() {
+ 
+ void Engine::widen_stage(bool two_layers, size_t max_wide_bytes) {
+     finish_async_loan_return(true);
++    if (stage_decode_lent_ && !stage_) ensure_stage();
+     // STRATA_POLY_STAGE_NEXT: two layers' width only for a read whose layers copy the next one's experts (read())
+     size_t wide = two_layers || !stage_wide1_ ? stage_wide_ : std::min(stage_wide_, stage_wide1_);
+     if (max_wide_bytes > 0) {
+@@ -15519,6 +15563,32 @@ void Engine::narrow_stage() {
+     }
+ }
+ 
++// Both callers have passed should_lend_stage_on_end_read(), drained transfers,
++// rechecked missing experts and synchronized the upload and compute streams.
++size_t Engine::lend_decode_stage_pages() {
++    const size_t before = stage_map_.mapped;
++    const size_t floor = stage_decode_floor_ + 256 + kTail;
++    bool zero = false;
++    if (residency_reclaim_) {
++        moe_turbo::residency::reclaim::StageZeroInput in{};
++        in.pool_claimed = pool_claimed_;
++        in.stage_mapped = before;
++        in.baseline_floor_mapped = up_to(floor, pg_);
++        zero = residency_reclaim_->evaluate_stage_zero(in).apply;
++    }
++    vmm_unmap(stage_map_, zero ? 0 : floor);
++    const size_t released = before > stage_map_.mapped ? before - stage_map_.mapped : 0;
++    if (released) {
++        stage_bytes_ = zero ? 0 : stage_decode_floor_;
++        stage_decode_lent_ = true;
++        if (zero) {
++            stage_ = nullptr;
++            residency_reclaim_->on_stage_zero_lend(up_to(floor, pg_));
++        }
++    }
++    return released;
++}
++
+ void Engine::lend_stage_for_decode() {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_VMM_RELEASE_WITH_ADDRESSES)
+     const size_t unit = pool_on_ ? pg_ : grain_;
+@@ -15559,18 +15629,14 @@ void Engine::lend_stage_for_decode() {
+     staged_il_ = -1;
+     ring_il_ = -1;
+     for (Ahead& g : ahead_) g.il = -1;
+-    const size_t before_mapped = stage_map_.mapped;
+     VramBudgetSnapshot pre_snap{};
+     if (!pool_on_ || !pool_claimed_) pre_snap = query_vram_snapshot(0, /*force=*/true);
+-    vmm_unmap(stage_map_, stage_decode_floor_ + 256 + kTail);
+-    const size_t freed = before_mapped > stage_map_.mapped ? before_mapped - stage_map_.mapped : 0;
++    const size_t freed = lend_decode_stage_pages();
+     if (freed == 0) return;
+     if (!pool_on_ || !pool_claimed_) {
+         dxgi_reclaim_.note_reclaim(pre_snap.dxgi_valid, pre_snap.dxgi_usage_bytes, freed);
+     }
+-    stage_bytes_ = stage_decode_floor_;
+-    stage_decode_lent_ = true;
+-    const size_t grow = std::min(freed, reclaimable_cache_headroom());
++    const size_t grow = std::min(freed, reclaimable_cache_headroom(true));
+     if (grow > 0) {
+         const size_t before_grow = expert_cache_bytes();
+         grow_cache(grow, true);
+@@ -15633,8 +15699,8 @@ void Engine::restore_stage_from_decode() {
+         vmm_map(stage_map_, stage_narrow_ + 256 + kTail, SIZE_MAX, "the expert staging buffer");
+     } catch (const std::runtime_error&) {
+         // Keep stage_bytes_ strictly consistent with actual mapped bytes on OOM and give back shrunk cache if possible.
+-        vmm_unmap(stage_map_, stage_decode_floor_ + 256 + kTail);
+-        stage_bytes_ = stage_decode_floor_;
++        vmm_unmap(stage_map_, prev_stage);
++        stage_bytes_ = prev_stage ? stage_decode_floor_ : 0;
+         stage_decode_lent_ = true;
+         if (shrunk > 0 && exp_ && !freeze_experts_) {
+             const size_t give_back = std::min(shrunk, reclaimable_cache_headroom());
+@@ -15648,10 +15714,15 @@ void Engine::restore_stage_from_decode() {
+                 held_is_budget();
+             }
+         }
++        if (!prev_stage) throw; // a zero-sized fallback would let staging loops make no progress
+         return;
+     }
+     if ((!pool_on_ || !pool_claimed_) && stage_map_.mapped > prev_stage)
+         dxgi_reclaim_.note_alloc(stage_map_.mapped - prev_stage);
++    if (!prev_stage && residency_reclaim_) {
++        stage_ = reinterpret_cast<uint8_t*>(stage_map_.base);
++        residency_reclaim_->on_stage_zero_restore();
++    }
+     stage_bytes_ = stage_narrow_;
+     stage_decode_lent_ = false;
+ #endif
+@@ -15999,17 +16070,13 @@ void Engine::end_read(bool allow_refill) {
+                     staged_il_ = -1;
+                     ring_il_ = -1;
+                     for (Ahead& g : ahead_) g.il = -1;
+-                    const size_t before_mapped = stage_map_.mapped;
+                     VramBudgetSnapshot pre_snap{};
+                     if (!pool_on_ || !pool_claimed_) pre_snap = query_vram_snapshot(0, /*force=*/true);
+-                    vmm_unmap(stage_map_, stage_decode_floor_ + 256 + kTail);
+-                    decode_freed = before_mapped > stage_map_.mapped ? before_mapped - stage_map_.mapped : 0;
++                    decode_freed = lend_decode_stage_pages();
+                     if (decode_freed > 0) {
+                         if (!pool_on_ || !pool_claimed_) {
+                             dxgi_reclaim_.note_reclaim(pre_snap.dxgi_valid, pre_snap.dxgi_usage_bytes, decode_freed);
+                         }
+-                        stage_bytes_ = stage_decode_floor_;
+-                        stage_decode_lent_ = true;
+                         unmapped_any = true;
+                     }
+                 }
+@@ -16018,7 +16085,7 @@ void Engine::end_read(bool allow_refill) {
+ #endif
+         const size_t total_reclaim = reclaim + decode_freed;
+         if ((exp_ || slab_experts_enabled()) && total_reclaim > 0) {
+-            const size_t grow = std::min(total_reclaim, reclaimable_cache_headroom());
++            const size_t grow = std::min(total_reclaim, reclaimable_cache_headroom(true));
+             if (grow > 0) {
+                 const size_t before_grow = expert_cache_bytes();
+                 grow_cache(grow, true);
+@@ -19048,6 +19115,20 @@ void Engine::load(const Options& o) {
+     block_guess_ = ((bg && std::atoi(bg) == 1 && !draft_ && opt_.draft && block_mask() >= 0 && !split_) || own_blocks()) &&
+                    opt_.window > 1;
+     if (block_guess_ && !own_blocks()) std::fprintf(stderr, "strata-poly: STRATA_BLOCK_GUESS: the model guesses its own blocks\n");
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(STRATA_VMM_NO_PROMPT_LEND)
++    const auto reclaim_cfg = moe_turbo::residency::reclaim::active_config();
++    if (reclaim_cfg.enabled()) {
++        const auto* arch = gg_->get("general.architecture");
++        if (arch && arch->s == "qwen4exp" && vmm_ && pool_on_ && pg_ && !split_ && !draft_ &&
++            !opt_.dump && !opt_.basinkv && opt_.kv_format == KvFmt::kFp16 && opt_.kv_resident <= 0 &&
++            !freeze_experts_asked_ && opt_.gpu_experts && opt_.batch == 0 && opt_.window > 0 &&
++            opt_.window < kStageRows && std::min(opt_.prompt_batch, opt_.max_context) >= kStageRows) {
++            residency_reclaim_ = std::make_unique<moe_turbo::residency::reclaim::ResidencyReclaimRuntime>(reclaim_cfg);
++        } else if (reclaim_cfg.trace) {
++            std::fprintf(stderr, "moe-turbo: residency_reclaim bypass=unsupported_configuration\n");
++        }
++    }
++#endif
+     alloc();
+     if (partial_window_on_ && snap_alloc_bytes_ > 0) {
+         // what the wider window's snapshots take from the expert cache, against the one --window 2 holds
+@@ -19150,6 +19231,14 @@ void Engine::load(const Options& o) {
+         cuda_detail::log_cuda_hw_topo(device_, ctx);
+     }
+ #endif
++    if (residency_reclaim_) {
++        const size_t floor = stage_decode_floor_ ? up_to(stage_decode_floor_ + 256 + kTail, pg_) : 0;
++        residency_reclaim_->record_stage_floor_estimate(floor, stage_lend_decode_ && pool_claimed_ &&
++            !all_cached() && !card_far_ && !ahead_slots_ && stage_map_.mapped > floor);
++        residency_reclaim_->record_kept_context(0, (size_t) wlogits_rows_ * n_vocab_ * sizeof(float),
++            size_t(std::max(reserve_mib_, 0)) << 20, post_cache_vram_bytes(), slot_max_);
++        residency_reclaim_->emit_ledger();
++    }
+ #if !defined(STRATA_GPU_METAL)
+     fill_expert_card();
+ #endif
+@@ -19929,9 +20018,25 @@ void Engine::shared_scratch() {
+     logits_ = fbuf((size_t) n_vocab_);
+     if (buf_rows_ >= kStageRows && bf16_max_ > 0) wf_ = fbuf(bf16_max_);   // a BF16 matrix as floats, for lin()
+     else wf_ = nullptr;
++    // fbuf() counts and assigns the same 256-byte aligned offsets. The few-row
++    // layout is permanent, the batch layout is selected only after a successful map.
++    if (quant_scratch_.apply) {
++        const bool batch = buf_rows_ >= kStageRows;
++        xq_ = fbuf((batch ? quant_scratch_.xq_batch_bytes : quant_scratch_.xq_few_bytes) / sizeof(float));
++        q8_ = fbuf((batch ? quant_scratch_.q8_batch_bytes : quant_scratch_.q8_few_bytes) / sizeof(float));
++    }
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++    if (dense_scratch_.apply) {
++        auto* p = buf_rows_ >= kStageRows ? fbuf(dense_scratch_.total_bytes / sizeof(float)) : nullptr;
++        if (scratch_) dense_tc_->bind_prompt_scratch(p, dense_scratch_);
++    }
++#endif
+ }
+ 
+ void Engine::use_scratch(bool batch) {
++    if (residency_reclaim_ && residency_reclaim_->active() && batch &&
++        (prompt_lent_ || !scratch_batch_ || !prompt_map_.mapped))
++        throw std::logic_error("cannot select an unmapped prompt workspace");
+     scratch_ = batch ? scratch_batch_ : scratch_few_;
+     buf_rows_ = batch ? (prompt_lends_ && prompt_cap_rows_ > 0 ? prompt_cap_rows_ : rows_) : kStageRows - 1;
+     scratch_at_ = 0;
+@@ -19940,6 +20045,7 @@ void Engine::use_scratch(bool batch) {
+ #if defined(STRATA_GPU_METAL)
+     refresh_metal_logits_host();
+ #endif
++    if (residency_reclaim_ && batch != prompt_scratch_) residency_reclaim_->on_use_scratch(batch);
+     prompt_scratch_ = batch;
+ }
+ 
+@@ -20047,10 +20153,32 @@ void Engine::alloc() {
+     snap_alloc_bytes_ = 0;
+     if (total_snap_slots > 0 && (rec_dev_n_ > 0 || win_slots > 0)) {
+         const size_t bytes = total_snap_slots * snap_stride_ * snap_eb;
+-        float* shared_snap = (float*) dmalloc(bytes, "the recurrent state");
+-        snap_alloc_bytes_ = bytes;
+-        if (win_slots > 0) snap_ = shared_snap;
+-        if (step_slots > 0) step_snap_ = shared_snap;
++        bool defer = false;
++        if (residency_reclaim_ && win_slots == 1 && step_slots == 0) {
++            moe_turbo::residency::reclaim::SnapElideInput in{};
++            in.ro_verify_supported = ro_reduces_snaps;
++            in.window = opt_.window;
++            in.rec_dev_floats = rec_dev_n_;
++            in.snap_stride_floats = snap_stride_;
++            in.snap_elem_bytes = snap_eb;
++            defer = residency_reclaim_->evaluate_snap_elide(in).apply;
++        }
++        if (defer) {
++            // Reserve an address and retain snap_places_. Only non-RO windows need backing.
++            try {
++                vmm_reserve(snapshot_map_, bytes);
++            } catch (const std::runtime_error&) {
++                snapshot_map_ = {};
++                defer = false;
++                residency_reclaim_->on_snap_fallback("address_reservation_failed");
++            }
++        }
++        if (!defer) {
++            float* shared_snap = (float*) dmalloc(bytes, "the recurrent state");
++            snap_alloc_bytes_ = bytes;
++            if (win_slots > 0) snap_ = shared_snap;
++            if (step_slots > 0) step_snap_ = shared_snap;
++        }
+     }
+     if (snap_dtype_ == SnapDtype::kFP16 && snap_alloc_bytes_ > 0) {
+ #if defined(STRATA_GPU_METAL)
+@@ -20154,6 +20282,15 @@ void Engine::alloc() {
+     // from routed experts on partial-VRAM GPUs (!all_cached()).
+     if (opt_.batch == 0) alloc_ro_verify();
+ #endif
++    if (snapshot_map_.base && !ro_verify_active(opt_.window)) {
++        // RO support was advertised but no stash was allocated. Restore the
++        // baseline reservation before the expert cache is sized.
++        vmm_free(snapshot_map_);
++        const size_t bytes = snap_stride_ * snap_elem_bytes();
++        snap_ = static_cast<float*>(dmalloc(bytes, "the recurrent state"));
++        snap_alloc_bytes_ = bytes;
++        residency_reclaim_->on_snap_fallback("ro_unavailable");
++    }
+     alloc_step_ro_verify();
+ 
+     // A prompt batch runs a layer's routed experts through MMQ when the card has a tile for each of their types
+@@ -20190,6 +20327,29 @@ void Engine::alloc() {
+     }
+ #endif
+ 
++    if (residency_reclaim_) {
++        const int q_max = std::max({n_embd_, n_ff_, n_ff_exp_, n_ff_shexp_, widest(), d_proj_.n_in, 256});
++        moe_turbo::residency::reclaim::XqQ8SplitInput in{};
++        in.two_scratch = scratch_layouts() && mmq_ != nullptr;
++        in.prompt_lends = in.two_scratch;
++        in.rows = in.cap_rows = rows_;
++        in.stage_rows = kStageRows;
++        in.n_ff_exp = n_ff_exp_;
++        in.card_rows = card_rows();
++        in.xq_row_bytes = kernels::native_q8_1_bytes(n_embd_);
++        in.q8_qmax_row_bytes = kernels::native_q8_1_bytes((q_max + 255) / 256 * 256);
++        in.q8_exp_row_bytes = n_ff_exp_ > 0 ? kernels::native_q8_1_bytes(n_ff_exp_) : 0u;
++        quant_scratch_ = residency_reclaim_->evaluate_xq_q8_split(in);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++        if (dense_tc_ && DenseTc::min_rows() >= kStageRows && !DenseTc::q8_requant_enabled()) {
++            auto dense = dense_tc_->kept_layout();
++            dense.cap_rows = rows_;
++            dense.prompt_lends = in.two_scratch;
++            dense_scratch_ = residency_reclaim_->evaluate_dense_tc_prompt(dense);
++            if (dense_scratch_.apply) dense_tc_->release_kept();
++        }
++#endif
++    }
+     buf_rows_ = rows_;
+     shared_scratch();   // the first pass only counts
+     assign_scratch();
+@@ -20252,15 +20412,17 @@ void Engine::alloc() {
+     }
+ 
+     const int q_max = std::max({n_embd_, n_ff_, n_ff_exp_, n_ff_shexp_, widest(), d_proj_.n_in, 256});
+-    xq_ = dmalloc(n * kernels::native_q8_1_bytes(n_embd_), "scratch");
+-    const size_t q8_bytes = n_ff_exp_ > 0
+-                                ? std::max(n * kernels::native_q8_1_bytes((q_max + 255) / 256 * 256),
+-                                           (size_t) card_rows() * kernels::native_q8_1_bytes(n_ff_exp_))
+-                                : n * kernels::native_q8_1_bytes((q_max + 255) / 256 * 256);
+-    q8_ = dmalloc(q8_bytes, "scratch");
++    if (!quant_scratch_.apply) {
++        xq_ = dmalloc(n * kernels::native_q8_1_bytes(n_embd_), "scratch");
++        const size_t q8_bytes = n_ff_exp_ > 0
++                                    ? std::max(n * kernels::native_q8_1_bytes((q_max + 255) / 256 * 256),
++                                               (size_t) card_rows() * kernels::native_q8_1_bytes(n_ff_exp_))
++                                    : n * kernels::native_q8_1_bytes((q_max + 255) / 256 * 256);
++        q8_ = dmalloc(q8_bytes, "scratch");
+ #if defined(STRATA_GPU_METAL)
+-    q8_bytes_ = q8_bytes;
++        q8_bytes_ = q8_bytes;
+ #endif
++    }
+ 
+     h_r_ = (float*) hmalloc(n * streams() * n_embd_ * sizeof(float), "pinned memory");
+ #if defined(STRATA_GPU_METAL)
+@@ -30713,6 +30875,7 @@ void Engine::next_gather(int b, int il) {
+ // the copy runs while j's attention or recurrent part is computed.  With a pinned copy of the experts stage() is the
+ // card's own copy; without one they come from the buffer next_gather() filled.
+ void Engine::next_copy(int il, int j) {
++    if (stage_decode_lent_ && !stage_) ensure_stage();
+     (void) il;
+     if (!up_ || !ev_ahead_ || !ev_free_) return;
+     Layer& LJ = layers_[(size_t) j];
+@@ -44333,6 +44496,7 @@ void Engine::window(const int32_t* tokens, int t, const PolyTreeSpec* tree, cons
+                                      split_ro_verify_stage_ok(split_, next_ != nullptr, pass_ != nullptr,
+                                                               split_opt_in, stage_ro_ready, split_ro_ok));
+     const bool eff_want_fuse = want_fuse && !use_tree;
++    if (snapshot_map_.base && !snap_ && !use_ro && t > 1) ensure_snapshot("window_non_ro");
+     if (use_tree16) {
+         cur_tree16_ = *tree16;
+         prepare_tree16_verify(*tree16);
+@@ -44551,22 +44715,45 @@ void Engine::keep(int n, const PolyCommitPath* path) {
+     win_ = 0;
+ }
+ 
++void Engine::ensure_snapshot(const char* reason) {
++    if (recording_ || st_is_capturing()) throw std::logic_error("cannot map a snapshot during graph capture");
++    finish_async_loan_return(true);
++    const bool mapped = moe_turbo::residency::reclaim::materialize_snapshot(
++        snapshot_map_.reserved, pool_on_ && pool_claimed_, exp_ && !freeze_experts_,
++        [&] { return vpool_bytes(); },
++        [&](size_t bytes) { shrink_cache(bytes); held_is_budget(); },
++        [&] {
++            vmm_map(snapshot_map_, snapshot_map_.reserved, SIZE_MAX, "the recurrent snapshot");
++            return snapshot_map_.mapped;
++        },
++        [&] {
++            sync_st("rolling back snapshot mapping");
++            vmm_unmap(snapshot_map_, 0);
++        });
++    if (!mapped) throw std::runtime_error("no pool pages for the recurrent snapshot");
++    snap_ = reinterpret_cast<float*>(snapshot_map_.base);
++    snap_alloc_bytes_ = snap_stride_ * snap_elem_bytes();
++    residency_reclaim_->on_snap_fallback(reason);
++}
++
+ int Engine::max_burst_window() const {
+     if (next_ || split_ || opt_.dump || !h_wlogits_ || wlogits_rows_ < 1 || !can_burst_window())
+         return opt_.window;
+     const int custom_cap = std::min({custom_burst_cap(), rows_, kStageRows - 1});
+     if (custom_cap >= 2 && !draft_ && ro_verify_active(custom_cap))
+         return std::max(opt_.window, custom_cap);
+-    const bool snap_available = snap_ != nullptr && snap_places_ >= 1;
++    // A deferred FP32 slot has the same logical capacity as a materialized one.
++    const bool snap_available = (snap_ || snapshot_map_.base) && snap_places_ >= 1;
++    const size_t capacity = snapshot_map_.base ? snap_stride_ * snap_elem_bytes() : snap_alloc_bytes_;
+     const bool snap_fits_f32 =
+         rec_dev_n_ == 0 ||
+-        (snap_available && rec_dev_n_ <= SIZE_MAX / sizeof(float) && snap_alloc_bytes_ >= rec_dev_n_ * sizeof(float));
++        (snap_available && rec_dev_n_ <= SIZE_MAX / sizeof(float) && capacity >= rec_dev_n_ * sizeof(float));
+     int ro_max_rows = 0;
+     if (!snap_fits_f32 && !draft_) {
+         const int hi = std::min(kStageRows - 1, rows_);
+         for (int lim = 2; lim <= hi && ro_verify_active(lim); ++lim) ro_max_rows = lim;
+     }
+-    return burst_window_cap(opt_.window, rows_, all_cached(), rec_dev_n_, snap_available, snap_alloc_bytes_, draft_,
++    return burst_window_cap(opt_.window, rows_, all_cached(), rec_dev_n_, snap_available, capacity, draft_,
+                             ro_max_rows, kStageRows);
+ }
+ 
+@@ -44594,7 +44781,10 @@ void Engine::burst_window(const int32_t* tokens, int t, bool picks,
+ #else
+     const bool use_ro_burst = !draft_ && t >= 2 && t < kStageRows && ro_verify_active(t);
+ #endif
+-    if (!use_ro_burst && rec_dev_n_ > 0 && (!snap_ || snap_alloc_bytes_ < rec_dev_n_ * snap_elem_bytes())) {
++    // burst_keep requires 1 <= n <= t, so t == 1 has no rollback branch.
++    const bool needs_backup = !use_ro_burst && rec_dev_n_ > 0 && (t > 1 || !snapshot_map_.base);
++    if (needs_backup && snapshot_map_.base && !snap_) ensure_snapshot("burst_non_ro");
++    if (needs_backup && (!snap_ || snap_alloc_bytes_ < rec_dev_n_ * snap_elem_bytes())) {
+         throw std::logic_error("burst_window: snap_ buffer too small for recurrent state backup");
+     }
+     burst_n_ = 0;
+@@ -44602,7 +44792,7 @@ void Engine::burst_window(const int32_t* tokens, int t, bool picks,
+     if (use_ro_burst) {
+         burst_extra_.clear();
+     } else {
+-        if (rec_dev_n_ > 0) {
++        if (needs_backup) {
+             save_snap(snap_, state_, rec_dev_n_);
+         }
+         const size_t eb = extra_bytes();
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 7d85fa4..a617093 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -23,6 +23,7 @@
+ #include "inference/experts/runahead/runtime.hpp"
+ #include "inference/experts/residency/epoch/runtime.hpp"
+ #include "inference/experts/residency/bootstrap/runtime.hpp"
++#include "inference/experts/residency/reclaim/runtime.hpp"
+ #include "moe_turbo_pipeline.hpp"
+ #include "cuda_agg_defer_save.hpp"
+ #include "cuda_moe_agg.hpp"
+@@ -2898,7 +2899,8 @@ protected:
+     size_t work_over_ = 0;
+     bool work_lent_ = false;
+     size_t layout_prompt_buffers(int cap_rows, bool assign);
+-    size_t reclaimable_cache_headroom();
++    size_t reclaimable_cache_headroom(bool after_read = false);
++    size_t lend_decode_stage_pages();
+     void take_prompt(int need_rows = 0);
+     void lend_prompt();
+     /// The scratch in two layouts (scratch_layouts()): one for a call of fewer than kStageRows tokens, which stays,
+@@ -3173,6 +3175,11 @@ protected:
+     std::unique_ptr<moe_turbo::lens::RouterLensRuntime> router_lens_;
+     std::unique_ptr<moe_turbo::residency::epoch::ResidencyEpochRuntime> residency_epoch_;
+     std::unique_ptr<moe_turbo::residency::bootstrap::BootstrapRuntime> residency_bootstrap_;
++    std::unique_ptr<moe_turbo::residency::reclaim::ResidencyReclaimRuntime> residency_reclaim_;
++    Mapped snapshot_map_;
++    void ensure_snapshot(const char* reason);
++    moe_turbo::residency::reclaim::XqQ8SplitPlan quant_scratch_{};
++    moe_turbo::residency::reclaim::DenseTcPromptPlan dense_scratch_{};
+     struct BellRunaheadSnap {
+         int layer = -1;
+         int n = 0;
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 54b602f..dad56d6 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -4224,7 +4224,39 @@ void Qwen4::alloc_caches() {
+     score_floats_ = std::max({dense_sf, qsa_part_sf, qsa_score_min});
+ #endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
+-    score_ = (float*) dmalloc(score_floats_ * sizeof(float), "the attention's scores");
++#if !defined(STRATA_GPU_SYCL) && !defined(__HIPCC__)
++    if (residency_reclaim_) {
++        moe_turbo::residency::reclaim::ScoreSplitInput in{};
++        in.vmm = vmm_;
++        in.gpu_experts = opt_.gpu_experts;
++        in.basinkv_on = basinkv_on();
++        in.window = opt_.window;
++        in.rows = rows_;
++        in.stage_rows = kStageRows;
++        in.max_context = opt_.max_context;
++        in.n_head = n_head_;
++        in.n_kv = n_kv_;
++        in.head_dim = head_dim_;
++        in.qsa_sel_cap = qsa_sel_cap_;
++        in.max_dense_keys = idx_top_k_;
++        in.chunk = chunk_;
++        in.score_floats = score_floats_;
++        for (const auto& slot : slots_) {
++            if (slot.il < 0 || slot.il >= n_layer_ || !runs(slot.il)) continue;
++            const auto& layer = blocks_[(size_t) slot.il];
++            if (layer.gdn) continue;
++            if (layer.idx_block <= 0) {
++                in.max_dense_keys = opt_.max_context;
++                break;
++            }
++            if (!in.min_idx_block || in.min_idx_block > layer.idx_block) in.min_idx_block = layer.idx_block;
++            in.max_dense_keys = std::max(in.max_dense_keys, qsa_dense_limit(layer.idx_block));
++        }
++        score_plan_ = residency_reclaim_->evaluate_score_split(in);
++    }
++    if (!score_plan_.apply)
++#endif
++        score_ = (float*) dmalloc(score_floats_ * sizeof(float), "the attention's scores");
+ #endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL)
+     if (qsa_sel_cap_ > 0 && device_ >= 0) {
+@@ -4232,7 +4264,16 @@ void Qwen4::alloc_caches() {
+         for (const auto& b : blocks_) {
+             if (b.idx_block > 0 && (min_idx_blk == 0 || b.idx_block < min_idx_blk)) min_idx_blk = b.idx_block;
+         }
+-        if (min_idx_blk > 0) q4_qsa_select_prealloc(device_, opt_.max_context, min_idx_blk, rows_);
++        if (residency_reclaim_) {
++            moe_turbo::residency::reclaim::QsaSelectPromptInput in{};
++            in.prompt_lends = true;
++            in.select_v2_on = q4_qsa_select_v2_enabled();
++            in.max_context = opt_.max_context;
++            in.min_idx_block = min_idx_blk;
++            in.max_rows = rows_;
++            qsa_plan_ = residency_reclaim_->evaluate_qsa_select_prompt(in);
++        }
++        if (min_idx_blk > 0 && !qsa_plan_.apply) q4_qsa_select_prealloc(device_, opt_.max_context, min_idx_blk, rows_);
+     }
+ #endif
+ 
+@@ -4739,6 +4780,20 @@ void Qwen4::assign_scratch() {
+     }
+ #elif defined(STRATA_USE_HIP)
+     score_ = score_floats_ > 0 ? fbuf(score_floats_) : nullptr;
++#elif !defined(STRATA_GPU_SYCL) && !defined(__HIPCC__)
++    if (score_plan_.apply) {
++        const auto size = buf_rows_ >= kStageRows ? score_plan_.batch_floats : score_plan_.few_floats;
++        score_ = fbuf(size);
++        if (scratch_) {
++            score_floats_ = size;
++            if (!mmq_) residency_reclaim_->on_score_fallback("single_layout");
++        }
++    }
++    if (qsa_plan_.apply) {
++        const auto size = buf_rows_ >= kStageRows ? qsa_plan_.scratch_bytes : qsa_plan_.few_bytes;
++        qsa_workspace_ = {reinterpret_cast<uint64_t*>(fbuf(size / sizeof(float))), size};
++        if (scratch_ && !mmq_) residency_reclaim_->on_qsa_select_fallback("single_layout");
++    }
+ #endif
+ #if !defined(STRATA_GPU_METAL)
+     const bool basinkv_q8_hot = basinkv_on() && basinkv_parse_hot_quant(opt_.basinkv_hot_quant) == BasinHotQuant::kQ8_0;
+@@ -19151,6 +19206,7 @@ void Qwen4::alloc_ro_verify() {
+         ple_ro_in_ = (float*) dmalloc(ple_bytes, "PLE read-only verify stash");
+     }
+ 
++    if (residency_reclaim_) residency_reclaim_->record_kept_context(total_bytes + ple_bytes, 0, 0, 0, 0);
+     const size_t old_snaps = (size_t) std::max(0, opt_.window - 2) * rec_n_ * sizeof(float);
+     std::fprintf(stderr,
+                  "strata-poly: qwen4: GDN read-only verify active (%d layers, max_rows=%d, %.1f MiB stash; "
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+index ddfbd7f..e3c4c0d 100644
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -8469,7 +8469,11 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
+ 
+ void q4_qsa_topk(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
+                  int top_blocks, int idx_block, int64_t pos, int rows, void* stream, const long long* at,
+-                 uint32_t* sel_mask, int mask_words) {
++                 uint32_t* sel_mask, int mask_words
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++                 , Q4QsaScratch workspace
++#endif
++                 ) {
+     if (rows <= 0) return;
+     const bool want_mask = (sel_mask != nullptr && mask_words > 0);
+     if (!want_mask && sel_ids == nullptr) {
+@@ -8478,7 +8482,7 @@ void q4_qsa_topk(const float* score, int score_stride, int32_t* sel_ids, int sel
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+     if (!want_mask && q4_qsa_select_v2_enabled() &&
+         q4_qsa_topk_v2(score, score_stride, sel_ids, sel_cap, sel_count, top_blocks, idx_block, pos, rows, stream,
+-                       at)) {
++                       at, workspace)) {
+         return;
+     }
+ #endif
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index 6da3c9f..8c8a55c 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -1082,6 +1082,16 @@ private:
+     float *idx_qraw_ = nullptr, *idx_q_ = nullptr, *idx_kraw_ = nullptr;
+     int32_t *qsa_sel_ids_ = nullptr, *qsa_sel_count_ = nullptr;
+     float *score_ = nullptr, *awork_ = nullptr, *q8w_ = nullptr, *sg_ = nullptr;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++    moe_turbo::residency::reclaim::ScoreSplitPlan score_plan_{};
++    moe_turbo::residency::reclaim::QsaSelectPromptPlan qsa_plan_{};
++    Q4QsaScratch qsa_workspace_{};
++    void q4_qsa_topk(const float* score, int stride, int32_t* ids, int cap, int32_t* count,
++                     int top, int block, int64_t pos, int n, void* stream, const long long* at) const {
++        strata::poly::q4_qsa_topk(score, stride, ids, cap, count, top, block, pos, n, stream,
++                                 at, nullptr, 0, qsa_workspace_);
++    }
++#endif
+     float* cache_b_ = nullptr;   ///< --cache-bias: each layer's pick bias for the card (slots_moved())
+     float* prefill_cache_b_ = nullptr;   ///< --prefill-cache-bias: each layer's pick bias for short prefill (slots_moved())
+     size_t score_floats_ = 0, work_halves_ = 0;
+diff --git a/engine/src/poly/qwen4_kernels.hpp b/engine/src/poly/qwen4_kernels.hpp
+index 94c2e15..811425d 100644
+--- a/engine/src/poly/qwen4_kernels.hpp
++++ b/engine/src/poly/qwen4_kernels.hpp
+@@ -488,6 +488,11 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
+ #endif
+                   );
+ 
++struct Q4QsaScratch {
++    uint64_t* data = nullptr;
++    size_t bytes = 0;
++};
++
+ /// Exact radix top-k selection of top_blocks complete blocks (ascending block index tie-breaking, emitted in
+ /// ascending order) + incomplete tail positions (p+1)%idx_block -> sel_ids [rows, sel_cap] and sel_count [rows].
+ /// When (p+1)/idx_block <= top_blocks, emits 0..p directly.
+@@ -498,6 +503,9 @@ void q4_qsa_topk(const float* score, int score_stride, int32_t* sel_ids, int sel
+                  const long long* at = nullptr
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+                  , uint32_t* sel_mask = nullptr, int mask_words = 0
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++                 , Q4QsaScratch workspace = {}
++#endif
+ #endif
+ );
+ 
+@@ -1502,7 +1510,7 @@ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, in
+ /// and sm_89 1024-thread per-warp histogram register/wide decode top-k. Returns true if launched, false to fall back.
+ bool q4_qsa_topk_v2(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
+                     int top_blocks, int idx_block, int64_t pos, int rows, void* stream,
+-                    const long long* at = nullptr);
++                    const long long* at = nullptr, Q4QsaScratch workspace = {});
+ /// Pre-allocate per-device partitioned prompt top-k scratch at model load (#573) to avoid hot-path cudaMalloc/cudaFree.
+ void q4_qsa_select_prealloc(int dev, int max_context, int idx_block, int max_rows);
+ #elif defined(STRATA_USE_HIP) || defined(__HIPCC__)
+diff --git a/engine/src/poly/qwen4_qsa_select.cu b/engine/src/poly/qwen4_qsa_select.cu
+index 3c63f4c..9f85fd6 100644
+--- a/engine/src/poly/qwen4_qsa_select.cu
++++ b/engine/src/poly/qwen4_qsa_select.cu
+@@ -1613,7 +1613,8 @@ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, in
+ }
+ 
+ bool q4_qsa_topk_v2(const float* score, int score_stride, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
+-                    int top_blocks, int idx_block, int64_t pos, int rows, void* stream, const long long* at) {
++                    int top_blocks, int idx_block, int64_t pos, int rows, void* stream, const long long* at,
++                    Q4QsaScratch workspace) {
+     const int mode = select_v2_mode();
+     if (mode <= 0 || rows <= 0 || top_blocks <= 0 || idx_block <= 0) return false;
+ 
+@@ -1629,8 +1630,15 @@ bool q4_qsa_topk_v2(const float* score, int score_stride, int32_t* sel_ids, int
+         int sub = rows;
+         if (parts > 1) {
+             const size_t per_q = (size_t) parts * KMAX * sizeof(uint64_t);
+-            size_t got = 0;
+-            cand = ensure_part_scratch(dev, (size_t) rows * per_q, got);
++            size_t got = workspace.bytes;
++            if (workspace.data) {
++                // This engine owns the view for this launch only. Never publish it to g_part_scratch.
++                if (got < std::min<size_t>((size_t) rows * per_q, size_t(16) << 20))
++                    throw std::logic_error("QSA partition scratch is smaller than the launch");
++                cand = workspace.data;
++            } else {
++                cand = ensure_part_scratch(dev, (size_t) rows * per_q, got);
++            }
+             if (!cand || got < per_q) return false;
+             sub = (int) std::min<size_t>((size_t) rows, got / per_q);
+             sub = std::max(1, std::min(sub, 0x7fffffff / parts));

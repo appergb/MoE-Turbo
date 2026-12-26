@@ -1,0 +1,778 @@
+{
+  "scope": "native_contracts_and_separate_requests",
+  "native_exe_sha256": "d8970f6c54615643248dc7c3ac554b748fe1222e68ea1769574cd36d46bc193e",
+  "probe_exe_sha256": "44d45cd534953317dc4c8ff91ef117a111bc35d3dab71c3a7c181fc8ff9c2791",
+  "logits_exe_sha256": "16bb8856915a59b1522f3671f85dea8514df1fe6a42816697f9973688894715d",
+  "cpu_bench_exe_sha256": "2d56e8b96c0ee91990e9fd54a0575543c622888a4d28b4a4a5e35bbac19519f3",
+  "vision_exe_sha256": "7ca351f25e312e108c6e08a06faef30afe039c8a792f4db9fae20b1091649ace",
+  "host": {
+    "log_sha256": "830ab190fa934a119fe80c56cdf6ec494da3edde153e9b7d7ea89cb771babf74",
+    "passed": [
+      "kv_anticipation_integration",
+      "kv_anticipation_contract",
+      "kv_anticipation_stress",
+      "kv_archive_contract",
+      "kv_layer_contract",
+      "kv_iocp_contract",
+      "worker_tail_contract",
+      "cold_team_contract",
+      "allocation_contract",
+      "draft_vocabulary_contract",
+      "gpu_timing_contract",
+      "speculation_contract",
+      "branch_contract",
+      "branch_alignment_contract",
+      "cold_balance_contract",
+      "branch_divergence_contract",
+      "residency_reclaim_contract",
+      "cold_drain_contract",
+      "cold_pairs_contract",
+      "active_rows_contract",
+      "early_dispatch_contract",
+      "streaming_contract",
+      "branch_commit_contract",
+      "verify_q8_contract",
+      "gdn_policy_contract",
+      "gdn_striped_contract",
+      "residual_contract",
+      "residency_bootstrap_contract",
+      "residency_epoch_contract",
+      "residual_window_contract",
+      "router_lens_contract",
+      "aggregate_transfer_contract",
+      "cold_runahead_contract",
+      "prefill_gather_contract",
+      "kv_ahead_contract",
+      "expert_contract",
+      "short_rows_offline_contract",
+      "tiles_offline_contract",
+      "kv_mirror_contract",
+      "prefill_contract",
+      "kv_lifecycle_contract",
+      "speculation_parity",
+      "expert_parity",
+      "cold_team_parity",
+      "cold_runahead_parity",
+      "stripe_prefetch_parity",
+      "cold_drain_parity",
+      "cold_pairs_parity",
+      "balance_native",
+      "balance_team",
+      "router_lens_native",
+      "transfer_contract",
+      "real_weight_cpu_bench_test",
+      "q4k_parity",
+      "q4k_e2e",
+      "q4k_dispatch_test",
+      "q6k_parity",
+      "q6k_e2e",
+      "q6k_dispatch_test"
+    ],
+    "failed": [],
+    "checks": [
+      "cold_pairs_parity: PASS (7 bitwise cases)",
+      "fused_gu_parity: 398 cases, 8192 stress calls (16 threads x 512 iters, 0.065s), 0 failed",
+      "fused_gu_parity: PASS",
+      "Cold-team native parity: 37 bitwise-exact cpu_experts cases + sleep/wake + 300 interleave rounds passed",
+      "q4k_parity: isa=avxvnni",
+      "q4k_parity: 262432 comparisons, 0 failures: PASS",
+      "q6k_parity: isa=avxvnni",
+      "q6k_parity: 333256 comparisons, 0 failures: PASS"
+    ]
+  },
+  "gpu": {
+    "log_sha256": "3fb70295a0badfba85fefe2b38f421b97e589e4af86c2d582fe6f907311340cc",
+    "passed": [
+      "early_dispatch_cuda_check",
+      "streaming_device_check",
+      "cold_hint_probe",
+      "verify_q8_device_check",
+      "router_lens_cuda_check",
+      "gather_check",
+      "reclaim_device_check",
+      "active_rows_cuda_check",
+      "gdn_prefill_check",
+      "gdn_striped_check",
+      "residual_check",
+      "dynamic_screen_replay",
+      "expert_handoff",
+      "expert_return",
+      "tiles_check_cuda",
+      "short_rows_check_cuda",
+      "short_rows_check_0",
+      "tiles_check_0",
+      "projection_check_0",
+      "short_rows_check_1",
+      "tiles_check_1",
+      "projection_check_1",
+      "q8_columns_1",
+      "q8_columns_3",
+      "q8_columns_5",
+      "q8_columns_8"
+    ],
+    "failed": [],
+    "checks": [
+      "early_dispatch_cuda_check: GPU=NVIDIA GeForce RTX 4070 Laptop GPU sm_89 SMs=36",
+      "early_dispatch_cuda_check: ALL PASS",
+      "[PASS] 0-ULP device parity (pin=0%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP device parity (pin=20%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP device parity (pin=100%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP Qwen4-scale parity (6 layers x 192 cold experts, 20% pinned, 192 MiB ring)",
+      "[PASS] streaming_device_check complete",
+      "verify_q8_device_check: device=0 sm=89 reps=8",
+      "verify_q8_device_check: 75 delayed-ack and inactive-sequence pairs passed",
+      "verify_q8_device_check: aggregate cold_us=3016.22 prefetched_us=2715.68 gain=9.96%",
+      "verify_q8_device_check: PASS",
+      "reclaim_device_check: gpu=NVIDIA GeForce RTX 4070 Laptop GPU sm=8.9 grain=2048 KiB free=7708.0/8187.5 MiB",
+      "reclaim_device_check: measured_free_base=7544.0 MiB measured_free_reclaim=7696.0 MiB pre_cache_gain=152.00 MiB stage_zero_gain=18.00 MiB total_workspace_gain=170.00 MiB",
+      "reclaim_device_check: parity=EXACT_0_ULP graph_base_us=133.80 graph_reclaim_us=131.38 arena_stage0_delta=18.00 MiB",
+      "reclaim_device_check: PASS",
+      "active_rows_cuda_check: device=0 sm=8.9 SMs=36",
+      "[1/7] default-OFF zero-hit parity",
+      "[2/7] format x rows x mode x residency 0-ULP parity + ActiveRowsPlan oracle",
+      "[3/7] misaligned blobs (+0B/+2B/+1B) + CUDA Graph capture & replay + TRACE=1 counters",
+      "[4/7] invalid experts (id < 0 and table[id] == nullptr)",
+      "[5/7] tail-row DOWN safety (n_embd=96 & 98, SingleStep & MultiStep, Q4_K/Q5_K/Q6_K)",
+      "[6/7] sparse 2-stream concurrency (independent grp_buf, zero race)",
+      "active_rows_cuda_check: ALL CORRECTNESS CHECKS PASS (0-ULP)"
+    ]
+  },
+  "rollback": {
+    "log_sha256": "3d1557c506422bb301775f78f8194b248298b833a5b79ed519498223d59d47ca",
+    "result": "12 passed in 2.97s"
+  },
+  "microbench": {
+    "log_sha256": "dad581ac40059b50e8bc7abdb11cffb52561764e9f30fa1d2fcb5a989191ad23",
+    "lines": [
+      "active_rows_cuda_check: device=0 sm=8.9 SMs=36",
+      "",
+      "=== 40-layer CUDA Graph Replay A/B Microbenchmark (pool_n=48, layers=40, reps=25) ===",
+      "",
+      "Format ud_q4k_q6k (blob=1.95 MiB, resident_pool=93.4 MiB):",
+      "  Regime cold14d_73pct   | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    1 |   39.65 us |   36.63 us |   38.04 us |   34.40 us |   35.65 us |   34.41 us |  -13.2% /   -9.6%",
+      "                         |    3 |  111.41 us |  106.21 us |  108.59 us |  111.15 us |  112.35 us |  111.13 us |   -0.3% /   +2.3%",
+      "                         |    4 |  143.48 us |  137.18 us |  138.98 us |  141.41 us |  145.04 us |  142.16 us |   -1.4% /   +1.7%",
+      "                         |    8 |  233.88 us |  212.33 us |  217.75 us |  229.96 us |  237.85 us |  235.72 us |   -1.7% /   +5.6%",
+      "  Regime low_hit_50pct   | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    3 |   86.04 us |   71.73 us |   73.49 us |   77.34 us |   75.70 us |   77.64 us |  -12.0% /   +3.0%",
+      "                         |    8 |  194.53 us |  153.29 us |  156.80 us |  169.34 us |  169.19 us |  174.44 us |  -13.0% /   +7.9%",
+      "  Regime all_hot_100pct  | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    3 |  151.27 us |  151.22 us |  153.16 us |  155.77 us |  157.95 us |  155.93 us |   +3.0% /   +1.7%",
+      "                         |    8 |  273.23 us |  273.22 us |  275.37 us |  285.57 us |  307.05 us |  290.28 us |   +4.5% /   +3.7%",
+      "",
+      "Format ud_q5k_q5k (blob=2.06 MiB, resident_pool=99.0 MiB):",
+      "  Regime cold14d_73pct   | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    1 |   40.55 us |   37.42 us |   32.50 us |   30.95 us |   31.95 us |   31.05 us |  -23.7% /   -4.8%",
+      "                         |    3 |  124.23 us |  119.04 us |  117.22 us |  118.31 us |  121.95 us |  118.35 us |   -4.8% /   +0.9%",
+      "                         |    4 |  151.04 us |  143.03 us |  139.78 us |  140.83 us |  146.71 us |  141.11 us |   -6.8% /   +0.8%",
+      "                         |    8 |  255.26 us |  234.83 us |  228.04 us |  238.74 us |  269.31 us |  247.52 us |   -6.5% /   +4.7%",
+      "  Regime low_hit_50pct   | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    3 |   95.90 us |   82.53 us |   80.51 us |   81.02 us |   85.68 us |   80.97 us |  -15.6% /   +0.6%",
+      "                         |    8 |  207.28 us |  160.82 us |  156.29 us |  158.82 us |  181.86 us |  162.20 us |  -23.4% /   +1.6%",
+      "  Regime all_hot_100pct  | rows | prod_noPh |   base_ph |  short_ph |   ar_comp |   ar_stat |   ar_wide | vs prod / vs short",
+      "                         |    3 |  161.43 us |  161.45 us |  159.21 us |  160.67 us |  164.10 us |  160.87 us |   -0.5% /   +0.9%",
+      "                         |    8 |  284.34 us |  284.39 us |  271.90 us |  293.27 us |  341.89 us |  308.63 us |   +3.1% /   +7.9%"
+    ],
+    "scope": "40_layer_cuda_graph_not_model_speed"
+  },
+  "state_experiments": {
+    "ram15b-bound-full": {
+      "file": "state-ram15b-original-ram15b-bound-full.json",
+      "comparison_sha256": "549fc7b49913aa2bf6c2be9faa402ac123d67297d13526cb2890e15e734ceb42",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=full mask=0x7f estimate=selected/potential snap=63.09/63.09MiB score=55.69/55.69MiB dense_tc=17.50/17.50MiB xq_q8=10.91/10.91MiB qsa_sel=7.76/7.76MiB stage0=0.00/18.00MiB pool_slack=0.00/0.00MiB workspace=154.95/172.95MiB total=154.95/172.95MiB est_experts=+70/+78 kept_margin(reserve=546MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=351 bytes=8373141504 slices=1062 fallback=649 device_ok=1 device_execs=2798 device_hint_bytes=55409692672 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056} fallbacks={no-next-layer:25,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=640 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640}",
+        "moe-turbo: cold_wave completed=2819",
+        "moe-turbo: residency_reclaim summary mode=full estimated=308.95MiB workspace=172.95MiB to_batch=1 to_few=1 stage0_lends=1 stage0_restores=0 pool_slack_hits=1 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=360 (single=80 grouped=280) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-bound-select": {
+      "file": "state-ram15b-original-ram15b-bound-select.json",
+      "comparison_sha256": "15cfbb89a1f60463b08454892feb1d8eeddc9c9b1e1211882a5d45e931adc41a",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=workspace mask=0x10 estimate=selected/potential snap=0.00/0.00MiB score=0.00/0.00MiB dense_tc=0.00/0.00MiB xq_q8=0.00/0.00MiB qsa_sel=7.76/7.76MiB stage0=0.00/0.00MiB pool_slack=0.00/0.00MiB workspace=7.76/7.76MiB total=7.76/7.76MiB est_experts=+3/+3 kept_margin(reserve=392MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2682 device_hint_bytes=55401394176 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}",
+        "moe-turbo: cold_wave completed=2714",
+        "moe-turbo: residency_reclaim summary mode=workspace estimated=7.76MiB workspace=7.76MiB to_batch=1 to_few=1 stage0_lends=0 stage0_restores=0 pool_slack_hits=0 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-bound-workspace": {
+      "file": "state-ram15b-original-ram15b-bound-workspace.json",
+      "comparison_sha256": "bd74b986869696120f274decc86e3783b8a6ba554f3197603ce723dfcb19b5a2",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=workspace mask=0x3f estimate=selected/potential snap=63.09/63.09MiB score=55.69/55.69MiB dense_tc=17.50/17.50MiB xq_q8=10.91/10.91MiB qsa_sel=7.76/7.76MiB stage0=0.00/18.00MiB pool_slack=0.00/0.00MiB workspace=154.95/172.95MiB total=154.95/172.95MiB est_experts=+70/+78 kept_margin(reserve=546MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=351 bytes=8373141504 slices=1062 fallback=649 device_ok=1 device_execs=2647 device_hint_bytes=54663700480 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056} fallbacks={no-next-layer:25,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=640 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640}",
+        "moe-turbo: cold_wave completed=2689",
+        "moe-turbo: residency_reclaim summary mode=workspace estimated=172.95MiB workspace=172.95MiB to_batch=1 to_few=1 stage0_lends=1 stage0_restores=0 pool_slack_hits=0 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=360 (single=80 grouped=280) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-reclaim-audit": {
+      "file": "state-ram15b-original-ram15b-reclaim-audit.json",
+      "comparison_sha256": "0599d8be097e17d064cf465e534545e1e766fc8c68df49cd67b8ef529080dc13",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=audit mask=0x7f estimate=selected/potential snap=0.00/63.09MiB score=0.00/55.69MiB dense_tc=0.00/17.50MiB xq_q8=0.00/10.91MiB qsa_sel=0.00/7.76MiB stage0=0.00/18.00MiB pool_slack=0.00/0.00MiB workspace=0.00/172.95MiB total=0.00/172.95MiB est_experts=+0/+78 kept_margin(reserve=384MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=351 bytes=8373141504 slices=1062 fallback=649 device_ok=1 device_execs=2763 device_hint_bytes=57405304832 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:25,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=320 pre_bell_fb=680 shgate_cta=320 shgate_defer=0 grp_fused=240 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}",
+        "moe-turbo: cold_wave completed=2793",
+        "moe-turbo: residency_reclaim summary mode=audit estimated=0.00MiB workspace=0.00MiB to_batch=1 to_few=1 stage0_lends=0 stage0_restores=0 pool_slack_hits=0 pool_slack_bypasses=70 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=360 (single=80 grouped=280) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-reclaim-full": {
+      "file": "state-ram15b-original-ram15b-reclaim-full.json",
+      "comparison_sha256": "f9bfa7c5016986bcd3f3080d9700b638a5bbb60a5ba9ba6d0b240e048fb68877",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=full mask=0x7f estimate=selected/potential snap=63.09/63.09MiB score=55.69/55.69MiB dense_tc=17.50/17.50MiB xq_q8=10.91/10.91MiB qsa_sel=7.76/7.76MiB stage0=0.00/18.00MiB pool_slack=0.00/0.00MiB workspace=154.95/172.95MiB total=154.95/172.95MiB est_experts=+70/+78 kept_margin(reserve=384MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=312 bytes=7442792448 slices=944 fallback=648 device_ok=1 device_execs=3362 device_hint_bytes=47617093632 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,15:39/930349056} fallbacks={no-next-layer:24,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=280 pre_bell_fb=680 shgate_cta=280 shgate_defer=0 grp_fused=200 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}",
+        "moe-turbo: cold_wave completed=3205",
+        "moe-turbo: residency_reclaim summary mode=full estimated=308.95MiB workspace=172.95MiB to_batch=1 to_few=1 stage0_lends=1 stage0_restores=0 pool_slack_hits=1 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=320 (single=80 grouped=240) down=320 (s1=320 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-reclaim-select": {
+      "file": "state-ram15b-original-ram15b-reclaim-select.json",
+      "comparison_sha256": "65775b0aa4dff89cdadbe934e205a1467ff465b26ba82bb7689e0adcb535cce5",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=workspace mask=0x10 estimate=selected/potential snap=0.00/0.00MiB score=0.00/0.00MiB dense_tc=0.00/0.00MiB xq_q8=0.00/0.00MiB qsa_sel=7.76/7.76MiB stage0=0.00/0.00MiB pool_slack=0.00/0.00MiB workspace=7.76/7.76MiB total=7.76/7.76MiB est_experts=+3/+3 kept_margin(reserve=384MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=312 bytes=7442792448 slices=944 fallback=648 device_ok=1 device_execs=2889 device_hint_bytes=43445805056 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056} fallbacks={no-next-layer:24,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=320 pre_bell_fb=640 shgate_cta=320 shgate_defer=0 grp_fused=240 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40} fallbacks={not_whole_or_direct:640}",
+        "moe-turbo: cold_wave completed=2747",
+        "moe-turbo: residency_reclaim summary mode=workspace estimated=7.76MiB workspace=7.76MiB to_batch=1 to_few=1 stage0_lends=0 stage0_restores=0 pool_slack_hits=0 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=320 (single=80 grouped=240) down=320 (s1=320 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "ram15b-reclaim-workspace": {
+      "file": "state-ram15b-original-ram15b-reclaim-workspace.json",
+      "comparison_sha256": "a522d2b8b39417935af7be3c5a70957910e56d09ea3ed6f318f03cc7bec9a58e",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: residency_reclaim ledger mode=workspace mask=0x3f estimate=selected/potential snap=63.09/63.09MiB score=55.69/55.69MiB dense_tc=17.50/17.50MiB xq_q8=10.91/10.91MiB qsa_sel=7.76/7.76MiB stage0=0.00/18.00MiB pool_slack=0.00/0.00MiB workspace=154.95/172.95MiB total=154.95/172.95MiB est_experts=+70/+78 kept_margin(reserve=384MiB post_cache=80MiB gdn_ro=28.71MiB wlogits=7.58MiB)",
+        "moe-turbo: verify_q8 scheduled=312 bytes=7442792448 slices=944 fallback=648 device_ok=1 device_execs=3420 device_hint_bytes=48285798400 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,15:39/930349056} fallbacks={no-next-layer:24,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=280 pre_bell_fb=680 shgate_cta=280 shgate_defer=0 grp_fused=200 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}",
+        "moe-turbo: cold_wave completed=3203",
+        "moe-turbo: residency_reclaim summary mode=workspace estimated=172.95MiB workspace=172.95MiB to_batch=1 to_few=1 stage0_lends=1 stage0_restores=0 pool_slack_hits=0 pool_slack_bypasses=0 fallbacks(snap=0 score=0 qsa_sel=0)",
+        "moe-turbo: short_rows gu=320 (single=80 grouped=240) down=320 (s1=320 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "v15b-linear": {
+      "file": "state-v15-linear-v15b-linear.json",
+      "comparison_sha256": "99e3a30b5c8af2b046366f506e3c78c11f18c1e1c94c479a34003cfee0f2d113",
+      "verdict": "pass",
+      "counter_lines": []
+    },
+    "v15b-inspect-hot": {
+      "file": "state-v15b-inspect-lin-v15b-inspect-hot.json",
+      "comparison_sha256": "a0bedbfe577b4b3bd1f4d60af2b4b2041d00af766c50bdc13a446defe3e56ad8",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: active_rows mode=compact trace=1 hits=840 (s1=840 multi=0) fb=0 gu_ctas=120320/363520 dn_ctas=120960/727040 dev_execs=1200 hot_grps=7900 hot_ent=13246 cold_slots=17474 invalid=0 all_cold=15 all_hot=0 gu_tiles=126400 dn_tiles=252800 rows={1:40,2:200,3:240,4:200,5:120,7:40} fallbacks={}"
+      ]
+    },
+    "v15b-inspect-pairs": {
+      "file": "state-v15b-inspect-lin-v15b-inspect-pairs.json",
+      "comparison_sha256": "81b8c98ebb76d86a434668852e6583a632bbd76f10436487c006a02ddc33151b",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=on gu=1 down=1 attempts=228022 gu_calls=40246 gu_rows=1281024 down_calls=187776 down_rows=3004416 would_gu_calls=0 would_gu_rows=0 would_down_calls=0 would_down_rows=0 fallbacks={disabled=0 type=0 shape=0 isa=0 mode=0}"
+      ]
+    },
+    "v15b-active-rows-static": {
+      "file": "state-v15b-linear-v15b-active-rows-static.json",
+      "comparison_sha256": "79077317d07ba2bea28797e53aae5351ac25b951093dc9475c4ed330623b8584",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: active_rows mode=static trace=1 hits=400 (s1=400 multi=0) fb=0 gu_ctas=56320/266240 dn_ctas=57600/532480 dev_execs=3040 hot_grps=17777 hot_ent=31571 cold_slots=56749 invalid=0 all_cold=56 all_hot=1 gu_tiles=284432 dn_tiles=568864 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,15:40} fallbacks={}"
+      ]
+    },
+    "v15b-active-rows-wide": {
+      "file": "state-v15b-linear-v15b-active-rows-wide.json",
+      "comparison_sha256": "7e93f899902e261810f52a3b59dc921cc693a1ddd63d2a22338d7982d868e822",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: active_rows mode=compact_wide trace=1 hits=400 (s1=400 multi=0) fb=0 gu_ctas=79360/266240 dn_ctas=86400/532480 dev_execs=3040 hot_grps=17777 hot_ent=31571 cold_slots=56749 invalid=0 all_cold=56 all_hot=1 gu_tiles=284432 dn_tiles=568864 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,15:40} fallbacks={}"
+      ]
+    },
+    "v15b-active-rows": {
+      "file": "state-v15b-linear-v15b-active-rows.json",
+      "comparison_sha256": "c665c7675e97d6a853067ba5c7a3790ba482f0cade9a345798f6aa8d1868e934",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: active_rows mode=compact trace=1 hits=400 (s1=400 multi=0) fb=0 gu_ctas=56320/266240 dn_ctas=57600/532480 dev_execs=3040 hot_grps=17777 hot_ent=31571 cold_slots=56749 invalid=0 all_cold=56 all_hot=1 gu_tiles=284432 dn_tiles=568864 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,15:40} fallbacks={}"
+      ]
+    },
+    "v15b-pairs-down": {
+      "file": "state-v15b-linear-v15b-pairs-down.json",
+      "comparison_sha256": "b8b9b67fd3cdc3db7f95524976b8e3d78350c04d833956d876809842ca7c5f5e",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=on gu=0 down=1 attempts=677600 gu_calls=0 gu_rows=0 down_calls=557056 down_rows=8912896 would_gu_calls=0 would_gu_rows=0 would_down_calls=0 would_down_rows=0 fallbacks={disabled=0 type=120544 shape=0 isa=0 mode=0}"
+      ]
+    },
+    "v15b-pairs-gu": {
+      "file": "state-v15b-linear-v15b-pairs-gu.json",
+      "comparison_sha256": "c32e4bb77796369f60b1b8c1114d2e571c1fa3d13712e61070b84b817900cd41",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=on gu=1 down=0 attempts=120544 gu_calls=120544 gu_rows=3841536 down_calls=0 down_rows=0 would_gu_calls=0 would_gu_rows=0 would_down_calls=0 would_down_rows=0 fallbacks={disabled=0 type=557056 shape=0 isa=0 mode=0}"
+      ]
+    },
+    "v15b-pairs-observe": {
+      "file": "state-v15b-linear-v15b-pairs-observe.json",
+      "comparison_sha256": "1194f66e38b24b6ea2690378b146e583ae4abc18b2391c7fad03265854021a9b",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=observe gu=1 down=1 attempts=677600 gu_calls=0 gu_rows=0 down_calls=0 down_rows=0 would_gu_calls=120544 would_gu_rows=3841536 would_down_calls=557056 would_down_rows=8912896 fallbacks={disabled=0 type=0 shape=0 isa=0 mode=0}"
+      ]
+    },
+    "v15b-pairs": {
+      "file": "state-v15b-linear-v15b-pairs.json",
+      "comparison_sha256": "0abe22b6dee85462fd43b5df92668c4a8cd6f53c87b2ed4329be24850c5fe488",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=on gu=1 down=1 attempts=677600 gu_calls=120544 gu_rows=3841536 down_calls=557056 down_rows=8912896 would_gu_calls=0 would_gu_rows=0 would_down_calls=0 would_down_rows=0 fallbacks={disabled=0 type=0 shape=0 isa=0 mode=0}"
+      ]
+    },
+    "v15b-step128": {
+      "file": "state-v15b-linear-v15b-step128.json",
+      "comparison_sha256": "4a8b5678a4f03b5474a3d981779c3e1d63340fbe86ff30d5f895ac59eb7e80c5",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68504129536 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15b-step32": {
+      "file": "state-v15b-linear-v15b-step32.json",
+      "comparison_sha256": "b388e567f8575cb696942535f5d5394e38df91f19c9d305e51600ef4adf24068",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68076413952 grid=8 spacing=32 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15b-step64": {
+      "file": "state-v15b-linear-v15b-step64.json",
+      "comparison_sha256": "925a5148afd8d5cfa3cc4fa9a68dc2603457b743b774593db69823cde56dc754",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68328921088 grid=8 spacing=64 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15b-whole-fallback": {
+      "file": "state-v15b-linear-v15b-whole-fallback.json",
+      "comparison_sha256": "0fb441fe181175803e6b142a2064b58eef2bf0b5f3e91c9e178b522c655c6874",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: prefill_streaming bypass=whole_layer window=0 slots=3 stage_bytes=589299712 stride=0",
+        "moe-turbo: prefill_streaming wins=0 layers=0 chunks=0(pin=0 mix=0 bnc=0 xlayer=0) exp=0(pin=0 bnc=0) htod_mb=0.0(pin=0.0 bnc=0.0 h2d=0) kicks=0/0 wait_ms(main=0.00 w_pin=0.00 w_copy=0.00 w_sub=0.00) cap_saved_mb=0.0 ovf=0 drain=0 fb=0"
+      ]
+    },
+    "v15b-pinned-prefetch": {
+      "file": "state-v15b-pin-v15b-pinned-prefetch.json",
+      "comparison_sha256": "d2954aba4214eb09256a5fc35d2c8899e32c4d1a0f4311d40313f7c8d6e8d6af",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: prefill_streaming wins=1 layers=40 chunks=304(pin=40 mix=40 bnc=224 xlayer=117) exp=9216(pin=2057 bnc=7159) htod_mb=18361.0(pin=4095.0 bnc=14266.0 h2d=688) kicks=304/304 wait_ms(main=27533.66 w_pin=2.52 w_copy=31339.68 w_sub=31.08) cap_saved_mb=0.0 ovf=0 drain=0 fb=0"
+      ]
+    },
+    "v15b-step1-pairs": {
+      "file": "state-v15b-step1-ctrl-v15b-step1-pairs.json",
+      "comparison_sha256": "48d48c490549f3c4f9ba7d19eef84f67d9e6c68392a257d7c29e95af5e6099fd",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_pairs mode=on gu=1 down=1 attempts=0 gu_calls=0 gu_rows=0 down_calls=0 down_rows=0 would_gu_calls=0 would_gu_rows=0 would_down_calls=0 would_down_rows=0 fallbacks={disabled=0 type=0 shape=0 isa=0 mode=0}"
+      ]
+    }
+  },
+  "residency": {
+    "ram15b-bound-full": {
+      "pool_mib": 4010,
+      "initial_experts": 2009,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 626 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4010 MiB claimed for the run (the card had 4636 MiB free; margin left outside it 546 MiB, under the OS's budget for this process; the most the model can use: 22293 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 2963 ms (fill 2607 ms, pin 15 ms)",
+        "strata-poly: loaded in 10.4 s; 2009 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 57.6% (44948/78080), CPU experts 4.90 ms/gen-token, router wait 0.00 ms/gen-token, 2331 experts swapped (32.83/step)"
+      ]
+    },
+    "ram15b-bound-select": {
+      "pool_mib": 4010,
+      "initial_experts": 2009,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 472 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4010 MiB claimed for the run (the card had 4482 MiB free; margin left outside it 392 MiB, under the OS's budget for this process; the most the model can use: 22200 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 1246 ms (fill 891 ms, pin 18 ms)",
+        "strata-poly: loaded in 4.7 s; 2009 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 54.8% (43164/78720), CPU experts 5.17 ms/gen-token, router wait 0.00 ms/gen-token, 2260 experts swapped (33.24/step)"
+      ]
+    },
+    "ram15b-bound-workspace": {
+      "pool_mib": 4010,
+      "initial_experts": 2009,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 626 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4010 MiB claimed for the run (the card had 4636 MiB free; margin left outside it 546 MiB, under the OS's budget for this process; the most the model can use: 22293 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 3013 ms (fill 2666 ms, pin 15 ms)",
+        "strata-poly: loaded in 10.7 s; 2009 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 56.3% (44856/79680), CPU experts 4.98 ms/gen-token, router wait 0.00 ms/gen-token, 2314 experts swapped (34.54/step)"
+      ]
+    },
+    "ram15b-original": {
+      "pool_mib": 4010,
+      "initial_experts": 2009,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 464 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4010 MiB claimed for the run (the card had 4474 MiB free; margin left outside it 384 MiB, under the OS's budget for this process; the most the model can use: 22192 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 1260 ms (fill 900 ms, pin 19 ms)",
+        "strata-poly: loaded in 4.7 s; 2009 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 54.5% (44831/82240), CPU experts 5.30 ms/gen-token, router wait 0.00 ms/gen-token, 2202 experts swapped (31.46/step)"
+      ]
+    },
+    "ram15b-reclaim-audit": {
+      "pool_mib": 4010,
+      "initial_experts": 2009,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 464 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4010 MiB claimed for the run (the card had 4474 MiB free; margin left outside it 384 MiB, under the OS's budget for this process; the most the model can use: 22192 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 2613 ms (fill 2265 ms, pin 15 ms)",
+        "strata-poly: loaded in 11.8 s; 2009 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 54.5% (44831/82240), CPU experts 5.32 ms/gen-token, router wait 0.00 ms/gen-token, 2202 experts swapped (31.46/step)"
+      ]
+    },
+    "ram15b-reclaim-full": {
+      "pool_mib": 4172,
+      "initial_experts": 2090,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 464 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4172 MiB claimed for the run (the card had 4636 MiB free; margin left outside it 384 MiB, under the OS's budget for this process; the most the model can use: 22293 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 2783 ms (fill 2436 ms, pin 15 ms)",
+        "strata-poly: loaded in 11.0 s; 2090 of 10240 routed experts in VRAM (4.1 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 70.9% (63100/88960), CPU experts 4.13 ms/gen-token, router wait 0.00 ms/gen-token, 2255 experts swapped (25.62/step)"
+      ]
+    },
+    "ram15b-reclaim-select": {
+      "pool_mib": 4018,
+      "initial_experts": 2013,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 464 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4018 MiB claimed for the run (the card had 4482 MiB free; margin left outside it 384 MiB, under the OS's budget for this process; the most the model can use: 22200 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 2639 ms (fill 2288 ms, pin 15 ms)",
+        "strata-poly: loaded in 10.9 s; 2013 of 10240 routed experts in VRAM (3.9 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 68.4% (55150/80640), CPU experts 3.82 ms/gen-token, router wait 0.00 ms/gen-token, 1963 experts swapped (26.17/step)"
+      ]
+    },
+    "ram15b-reclaim-workspace": {
+      "pool_mib": 4172,
+      "initial_experts": 2090,
+      "counter_lines": [
+        "strata-poly: post-cache VRAM audit: +80 MiB (graphs=48 MiB, draft=32 MiB) -> effective reserve 464 MiB [pre-allocated: screen=151 MiB]",
+        "strata-poly: VRAM pool: 4172 MiB claimed for the run (the card had 4636 MiB free; margin left outside it 384 MiB, under the OS's budget for this process; the most the model can use: 22293 MiB)",
+        "strata-poly: bulk pinned mirror: 2057 experts (2057 cold + 0 lent) in 4.00 GiB across 3 slab(s) in 2787 ms (fill 2438 ms, pin 15 ms)",
+        "strata-poly: loaded in 10.9 s; 2090 of 10240 routed experts in VRAM (4.1 GiB), 16 CPU threads",
+        "decode-only: experts from VRAM 70.3% (61456/87360), CPU experts 4.15 ms/gen-token, router wait 0.00 ms/gen-token, 2166 experts swapped (24.07/step)"
+      ]
+    }
+  },
+  "speed_experiments": {
+    "b15-control": {
+      "file": "b15-control.jsonl.gz",
+      "report_sha256": "f00a026e4cc19547f279e3cfebe75deadb521090f9736ed51841618221001daa",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=973866385408 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-cold-pairs": {
+      "file": "b15-cold-pairs.jsonl.gz",
+      "report_sha256": "1393ebc29d2ced574a4290d89fd6cf8b9ef4fff1f25b43292b90bee1eaaa9ac0",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=971928199168 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-spacing64": {
+      "file": "b15-spacing64.jsonl.gz",
+      "report_sha256": "52ba2feaf91d29724795a037b25f73f1a92ca17fabbdc1d1fd0b74ab73884f3e",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=958082381824 grid=8 spacing=64 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-active-rows": {
+      "file": "b15-active-rows.jsonl.gz",
+      "report_sha256": "7fc7b65bb1225d97c14b12fd1977473e525588200ec57430d952f2c4ae8e2495",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=997715894272 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: active_rows mode=compact trace=0 hits=440 (s1=440 multi=0) fb=0 gu_ctas=62080/327680 dn_ctas=63360/655360 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,12:40,15:40} fallbacks={}"
+      ]
+    },
+    "b15-spacing32": {
+      "file": "b15-spacing32.jsonl.gz",
+      "report_sha256": "6baa009ba0ffdcb86770f92edc132c6fb1de6adc735b18c7a51e29e48be8215e",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=937158641664 grid=8 spacing=32 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-pairs-gu": {
+      "file": "b15-pairs-gu.jsonl.gz",
+      "report_sha256": "07124d60af6df9bcf9d0c87722f9b752f8c8a4c02e74ca9aa81c4f3ee1887306",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=977664770048 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-pairs-down": {
+      "file": "b15-pairs-down.jsonl.gz",
+      "report_sha256": "3fc16dda1549d83b04855dd7a0f31e857ad5c4f05e4de403fd33135beac88583",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=986566025216 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "b15-active-rows-static": {
+      "file": "b15-active-rows-static.jsonl.gz",
+      "report_sha256": "3f01d0903d4c075cb05da248028f2941c5a36f23d7b17a30107f095e7da0c365",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=1004030013440 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: active_rows mode=static trace=0 hits=440 (s1=440 multi=0) fb=0 gu_ctas=62080/327680 dn_ctas=63360/655360 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,12:40,15:40} fallbacks={}"
+      ]
+    },
+    "b15-active-rows-wide": {
+      "file": "b15-active-rows-wide.jsonl.gz",
+      "report_sha256": "5ad4a1721dae8bcb0a0cf61dda50f8a4d07411222905097f91ec30be6a339550",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=994893631488 grid=8 spacing=128 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: active_rows mode=compact_wide trace=0 hits=440 (s1=440 multi=0) fb=0 gu_ctas=88000/327680 dn_ctas=95040/655360 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40,12:40,15:40} fallbacks={}"
+      ]
+    }
+  },
+  "branch_captures": {
+    "lin": {
+      "file": "v15b-inspect-lin.jsonl.gz",
+      "uncompressed_sha256": "063c6f6beedac195fe4e15e0df884fa3507310b44d9e8da17f7a28beb45cdcd2",
+      "committed": 32,
+      "branched_committed": 0,
+      "positions": [
+        16384,
+        16416
+      ],
+      "compare": {
+        "verdict": "PASS",
+        "found": false,
+        "kind": "none",
+        "category": "none",
+        "run": -1,
+        "logical_pos": -1,
+        "prefix_hash": "",
+        "layer": -1,
+        "is_gdn": false,
+        "linear_win_n": 0,
+        "tree_win_n": 0,
+        "linear_row": -1,
+        "tree_row": -1,
+        "tree_branched": false,
+        "main_path_pair": false,
+        "upstream_ffn_in_equal": true,
+        "route_id_mismatches": 0,
+        "linear_ids": [],
+        "tree_ids": [],
+        "delta_l2": 0.0,
+        "delta_sum": 0.0,
+        "delta_abs_max": 0.0,
+        "linear_argmax": -1,
+        "tree_argmax": -1,
+        "linear_top1_logit_bits": "",
+        "tree_top1_logit_bits": "",
+        "comparable_positions": 32,
+        "exact_positions": 32,
+        "tree_branched_positions": 0,
+        "prefix_mismatched_positions": 0,
+        "missing_linear_positions": 0,
+        "missing_tree_positions": 0,
+        "unsynced_positions": 0,
+        "duplicate_conflicts": 0,
+        "unpaired_speculative_nodes": 0,
+        "detail": ""
+      }
+    },
+    "tree": {
+      "file": "v15b-inspect-tree.jsonl.gz",
+      "uncompressed_sha256": "79660a242edfcf68efac92d3ee2fbad62e10b767174f68be8a89d354c17c77b2",
+      "committed": 50,
+      "branched_committed": 50,
+      "positions": [
+        16384,
+        16416
+      ],
+      "compare": {
+        "verdict": "DIVERGENCE",
+        "found": true,
+        "kind": "layer_out_numeric",
+        "category": "numeric",
+        "run": 2,
+        "logical_pos": 16384,
+        "prefix_hash": "3465690449f6deec",
+        "layer": 3,
+        "is_gdn": false,
+        "linear_win_n": 4,
+        "tree_win_n": 4,
+        "linear_row": 0,
+        "tree_row": 0,
+        "tree_branched": true,
+        "main_path_pair": true,
+        "upstream_ffn_in_equal": true,
+        "route_id_mismatches": 0,
+        "linear_ids": [],
+        "tree_ids": [],
+        "delta_l2": 0.0,
+        "delta_sum": 9.99999905104687e-09,
+        "delta_abs_max": 0.0,
+        "linear_argmax": -1,
+        "tree_argmax": -1,
+        "linear_top1_logit_bits": "",
+        "tree_top1_logit_bits": "",
+        "comparable_positions": 17,
+        "exact_positions": 0,
+        "tree_branched_positions": 17,
+        "prefix_mismatched_positions": 15,
+        "missing_linear_positions": 0,
+        "missing_tree_positions": 0,
+        "unsynced_positions": 0,
+        "duplicate_conflicts": 0,
+        "unpaired_speculative_nodes": 0,
+        "detail": ""
+      }
+    },
+    "pairs": {
+      "file": "v15b-inspect-pairs.jsonl.gz",
+      "uncompressed_sha256": "063c6f6beedac195fe4e15e0df884fa3507310b44d9e8da17f7a28beb45cdcd2",
+      "committed": 32,
+      "branched_committed": 0,
+      "positions": [
+        16384,
+        16416
+      ],
+      "compare": {
+        "verdict": "PASS",
+        "found": false,
+        "kind": "none",
+        "category": "none",
+        "run": -1,
+        "logical_pos": -1,
+        "prefix_hash": "",
+        "layer": -1,
+        "is_gdn": false,
+        "linear_win_n": 0,
+        "tree_win_n": 0,
+        "linear_row": -1,
+        "tree_row": -1,
+        "tree_branched": false,
+        "main_path_pair": false,
+        "upstream_ffn_in_equal": true,
+        "route_id_mismatches": 0,
+        "linear_ids": [],
+        "tree_ids": [],
+        "delta_l2": 0.0,
+        "delta_sum": 0.0,
+        "delta_abs_max": 0.0,
+        "linear_argmax": -1,
+        "tree_argmax": -1,
+        "linear_top1_logit_bits": "",
+        "tree_top1_logit_bits": "",
+        "comparable_positions": 32,
+        "exact_positions": 32,
+        "tree_branched_positions": 0,
+        "prefix_mismatched_positions": 0,
+        "missing_linear_positions": 0,
+        "missing_tree_positions": 0,
+        "unsynced_positions": 0,
+        "duplicate_conflicts": 0,
+        "unpaired_speculative_nodes": 0,
+        "detail": ""
+      }
+    },
+    "hot": {
+      "file": "v15b-inspect-hot.jsonl.gz",
+      "uncompressed_sha256": "063c6f6beedac195fe4e15e0df884fa3507310b44d9e8da17f7a28beb45cdcd2",
+      "committed": 32,
+      "branched_committed": 0,
+      "positions": [
+        16384,
+        16416
+      ],
+      "compare": {
+        "verdict": "PASS",
+        "found": false,
+        "kind": "none",
+        "category": "none",
+        "run": -1,
+        "logical_pos": -1,
+        "prefix_hash": "",
+        "layer": -1,
+        "is_gdn": false,
+        "linear_win_n": 0,
+        "tree_win_n": 0,
+        "linear_row": -1,
+        "tree_row": -1,
+        "tree_branched": false,
+        "main_path_pair": false,
+        "upstream_ffn_in_equal": true,
+        "route_id_mismatches": 0,
+        "linear_ids": [],
+        "tree_ids": [],
+        "delta_l2": 0.0,
+        "delta_sum": 0.0,
+        "delta_abs_max": 0.0,
+        "linear_argmax": -1,
+        "tree_argmax": -1,
+        "linear_top1_logit_bits": "",
+        "tree_top1_logit_bits": "",
+        "comparable_positions": 32,
+        "exact_positions": 32,
+        "tree_branched_positions": 0,
+        "prefix_mismatched_positions": 0,
+        "missing_linear_positions": 0,
+        "missing_tree_positions": 0,
+        "unsynced_positions": 0,
+        "duplicate_conflicts": 0,
+        "unpaired_speculative_nodes": 0,
+        "detail": ""
+      }
+    }
+  }
+}

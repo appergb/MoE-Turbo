@@ -1,0 +1,26 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -17,6 +17,7 @@
+ #include "moe_turbo_history.hpp"
+ #include "moe_turbo_q4_tiles_policy.hpp"
+ #include "moe_turbo_q8_projection_policy.hpp"
++#include "gdn/policy.hpp"
+ #include "device_pick.hpp"
+ #include "draft_graph_policy.hpp"
+ #include "gr_norm_q8_policy.hpp"
+@@ -1838,6 +1839,14 @@
+ 
+ Engine::~Engine() {
+     step_way_forget(this);
++    if (moe_turbo::prefill::gdn::prefill_enabled()) {
++        const auto& gdn = moe_turbo::prefill::gdn::g_telemetry;
++        std::fprintf(stderr, "moe-turbo: gdn_prefill fused=%llu fallback=%llu last_rows=%llu last_heads=%u\n",
++                     static_cast<unsigned long long>(gdn.fused_launches.load()),
++                     static_cast<unsigned long long>(gdn.fallback_calls.load()),
++                     static_cast<unsigned long long>(gdn.last_rows.load()),
++                     static_cast<unsigned>(gdn.last_v_heads.load()));
++    }
+     if (moe_turbo::tiles::enabled() || moe_turbo::projection::enabled()) {
+         const auto selected = moe_turbo::tiles::snapshot_stats();
+         std::fprintf(stderr,

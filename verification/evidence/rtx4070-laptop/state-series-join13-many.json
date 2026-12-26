@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "command": "state-series",
+  "reference": {
+    "input": 16384,
+    "input_sha256": "046da880646eea642346ae55b601af6e0e8a9b38a6c0ffb6c008d4765a3526ba",
+    "limit": 16,
+    "model": "qwen4-35b-a3b-heretic-v3",
+    "weights_sha256": "2a4ad35f9f6339b41c2d37e474d9a1f9a8ae0956de0eed71ed4f93557253958c",
+    "draft_sha256": "a7b0df5f2de7bfa80da81cbc1508469845190b821ffab3e8110cc40165f9cd9b",
+    "tokens": 16,
+    "output_sha256": "bb63faef118383e521a3241d1f7ed2b2aa06304eceddf94ee59d34be3942e5ee",
+    "seed": 42,
+    "temperature": 0,
+    "binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4"
+  },
+  "reference_state": {
+    "gdn": "7fc3ed15e1e20887344a89462d3da80d39260cf5c0f03190bd7feb8a5f8af5ba",
+    "conv": "8373e08d8b0457cc8e3a7bc3230d306402f7258d072ff70b1ede55980820edc2",
+    "qsa_index_tail": "e2c0b3c66d3187f993a1fea34a58904e9621ee460ee7d922b9e81d7eab04e84e",
+    "kv": "70f88382363c1b405ace50b1839be86afff99e0a50f4dbcfe80d1eb6894fdabc",
+    "state_raw": "787d6dbadb5ffb97d2b7325c6798fb735ca44fe1d52483bbc9a8e1ec4709bdcb"
+  },
+  "binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+  "plan_changes": {},
+  "required": [
+    "gdn",
+    "conv",
+    "kv",
+    "qsa_index_tail",
+    "ple",
+    "state_raw"
+  ],
+  "trials": [
+    {
+      "trial": 1,
+      "verdict": "fail",
+      "state": {
+        "gdn": "8394e3fc6dcf9f562df6951bca3e61ee84b2bc317d34a70c4a0a9cc732f77ef6",
+        "conv": "c71ec56eca009bfafba0d09836c806d1bdcee1990f55d2933cf6ba9e47debfd7",
+        "qsa_index_tail": "2a77c2f38391ba696f3f1172dc6262af6b9fae5f0b365046140dd21c77f04ccb",
+        "kv": "59d0e003010a32bda5cc6d30daf1a969c8a47dbf618309f564dc25188126ca8e",
+        "state_raw": "a31ba52d0fec011316b7c6b11ad875aac4b8afc2504f9bf60d6746bfe65ca179"
+      },
+      "output_sha256": "bb63faef118383e521a3241d1f7ed2b2aa06304eceddf94ee59d34be3942e5ee",
+      "issue": null,
+      "first_mismatch": {
+        "category": "gdn",
+        "kind": "value",
+        "layer_key": "L16P0",
+        "reference": {
+          "sha256": "7af153ab69cc0855035f6d1c021ef1a5cf08875125d1e4d9514287737215f141",
+          "floats": 524288
+        },
+        "candidate": {
+          "sha256": "648842078736f3220ac0f1c58b8dd50b5616b18e66e5e256dd75174b43734ce9",
+          "floats": 524288
+        },
+        "byte_offset": 0,
+        "offset_unit": "bytes into the layer's serialized state slice"
+      },
+      "differences": {
+        "gdn": {
+          "kind": "value",
+          "layer_key": "L16P0",
+          "reference": {
+            "sha256": "7af153ab69cc0855035f6d1c021ef1a5cf08875125d1e4d9514287737215f141",
+            "floats": 524288
+          },
+          "candidate": {
+            "sha256": "648842078736f3220ac0f1c58b8dd50b5616b18e66e5e256dd75174b43734ce9",
+            "floats": 524288
+          },
+          "byte_offset": 0,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "conv": {
+          "kind": "value",
+          "layer_key": "L16P0",
+          "reference": {
+            "sha256": "36632a0e8c91f950c61b1d980bc72995e9c0e445c8da3dd2776b5a097dfdbe51",
+            "floats": 24576
+          },
+          "candidate": {
+            "sha256": "6cb42a8897a048f2c6ccd3191236f3b57ff981479c4a325e9ea2d2cdc23543f7",
+            "floats": 24576
+          },
+          "byte_offset": 8,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "qsa_index_tail": {
+          "kind": "value",
+          "layer_key": "L11P0",
+          "reference": {
+            "sha256": "0d193ed54529a89fc033015329329c86c8b003ce62837453dd893b7450f2ddd9",
+            "bytes": 1536
+          },
+          "candidate": {
+            "sha256": "691a34f445d4453dc4928e4a19b31df9680ee7c520ff832bfca06624703b773e",
+            "bytes": 1536
+          },
+          "byte_offset": 1028,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "kv": {
+          "kind": "value",
+          "byte_offset": 419536896,
+          "reference_sha256": "70f88382363c1b405ace50b1839be86afff99e0a50f4dbcfe80d1eb6894fdabc",
+          "candidate_sha256": "59d0e003010a32bda5cc6d30daf1a969c8a47dbf618309f564dc25188126ca8e",
+          "row_piece_index": 64,
+          "byte_in_piece": 106496,
+          "storage_location": {
+            "layer": 15,
+            "position": 16398,
+            "plane": "key",
+            "byte_in_row": 0
+          }
+        },
+        "state_raw": {
+          "kind": "value",
+          "byte_offset": 26640392,
+          "reference_sha256": "787d6dbadb5ffb97d2b7325c6798fb735ca44fe1d52483bbc9a8e1ec4709bdcb",
+          "candidate_sha256": "a31ba52d0fec011316b7c6b11ad875aac4b8afc2504f9bf60d6746bfe65ca179"
+        }
+      }
+    },
+    {
+      "trial": 2,
+      "verdict": "fail",
+      "state": {
+        "gdn": "3491c3ebe532611748943800c0b2dc63465f3224b0b087cc42c76df3a9601690",
+        "conv": "b9d36000938d144439f7c1d590c8b95b95691989ad0fe2b4b8788a6d75a3ce9f",
+        "qsa_index_tail": "640d4dbf1e4044e7e4869e0ddd2db223a850d7a09ca2834f0f5419b59154dd0d",
+        "kv": "f6e4d63f86af99f0649e75ded0284de0ae10ffc963b1fe6eae551980ec21e4d5",
+        "state_raw": "ad06302ec0cc18d12e742ba235a1a1526e0baff3c3ddf2e712cc8a114e20c312"
+      },
+      "output_sha256": "bb63faef118383e521a3241d1f7ed2b2aa06304eceddf94ee59d34be3942e5ee",
+      "issue": null,
+      "first_mismatch": {
+        "category": "gdn",
+        "kind": "value",
+        "layer_key": "L16P0",
+        "reference": {
+          "sha256": "7af153ab69cc0855035f6d1c021ef1a5cf08875125d1e4d9514287737215f141",
+          "floats": 524288
+        },
+        "candidate": {
+          "sha256": "648842078736f3220ac0f1c58b8dd50b5616b18e66e5e256dd75174b43734ce9",
+          "floats": 524288
+        },
+        "byte_offset": 0,
+        "offset_unit": "bytes into the layer's serialized state slice"
+      },
+      "differences": {
+        "gdn": {
+          "kind": "value",
+          "layer_key": "L16P0",
+          "reference": {
+            "sha256": "7af153ab69cc0855035f6d1c021ef1a5cf08875125d1e4d9514287737215f141",
+            "floats": 524288
+          },
+          "candidate": {
+            "sha256": "648842078736f3220ac0f1c58b8dd50b5616b18e66e5e256dd75174b43734ce9",
+            "floats": 524288
+          },
+          "byte_offset": 0,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "conv": {
+          "kind": "value",
+          "layer_key": "L16P0",
+          "reference": {
+            "sha256": "36632a0e8c91f950c61b1d980bc72995e9c0e445c8da3dd2776b5a097dfdbe51",
+            "floats": 24576
+          },
+          "candidate": {
+            "sha256": "6cb42a8897a048f2c6ccd3191236f3b57ff981479c4a325e9ea2d2cdc23543f7",
+            "floats": 24576
+          },
+          "byte_offset": 8,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "qsa_index_tail": {
+          "kind": "value",
+          "layer_key": "L11P0",
+          "reference": {
+            "sha256": "0d193ed54529a89fc033015329329c86c8b003ce62837453dd893b7450f2ddd9",
+            "bytes": 1536
+          },
+          "candidate": {
+            "sha256": "691a34f445d4453dc4928e4a19b31df9680ee7c520ff832bfca06624703b773e",
+            "bytes": 1536
+          },
+          "byte_offset": 1028,
+          "offset_unit": "bytes into the layer's serialized state slice"
+        },
+        "kv": {
+          "kind": "value",
+          "byte_offset": 419536896,
+          "reference_sha256": "70f88382363c1b405ace50b1839be86afff99e0a50f4dbcfe80d1eb6894fdabc",
+          "candidate_sha256": "f6e4d63f86af99f0649e75ded0284de0ae10ffc963b1fe6eae551980ec21e4d5",
+          "row_piece_index": 64,
+          "byte_in_piece": 106496,
+          "storage_location": {
+            "layer": 15,
+            "position": 16398,
+            "plane": "key",
+            "byte_in_row": 0
+          }
+        },
+        "state_raw": {
+          "kind": "value",
+          "byte_offset": 26640392,
+          "reference_sha256": "787d6dbadb5ffb97d2b7325c6798fb735ca44fe1d52483bbc9a8e1ec4709bdcb",
+          "candidate_sha256": "ad06302ec0cc18d12e742ba235a1a1526e0baff3c3ddf2e712cc8a114e20c312"
+        }
+      }
+    }
+  ],
+  "matches": 0,
+  "verdict": "fail",
+  "exit_code": 1
+}

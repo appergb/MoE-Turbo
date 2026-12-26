@@ -1,0 +1,867 @@
+diff --git a/engine/src/poly/dflash2_poly.cu b/engine/src/poly/dflash2_poly.cu
+index b24ec1b..4ef5b64 100644
+--- a/engine/src/poly/dflash2_poly.cu
++++ b/engine/src/poly/dflash2_poly.cu
+@@ -7,6 +7,7 @@
+ #include "dflash2_poly.hpp"
+ #include "draft_head_q4.hpp"
+ #include "draft_head_screen.hpp"
++#include "inference/speculation/vocabulary/runtime.hpp"
+ #include "poly_pdl.hpp"
+ #include "wide_mmvq.hpp"
+ #if defined(STRATA_POLY_HIP_F16_WMMA)
+@@ -576,6 +577,35 @@ __global__ void copy_i32_kernel(int32_t* dst, const int32_t* src, int n) {
+     if (i < n) dst[i] = src[i];
+ }
+ 
++__host__ __device__ inline DraftScreenRange to_draft_screen_range(
++    const moe_turbo::speculation::vocabulary::ScreenBandPlan& p) noexcept {
++    DraftScreenRange r{};
++    r.primary_rows = p.primary_rows;
++    r.tail_tile_begin = p.tail_tile_begin;
++    r.tail_tile_end = p.tail_tile_end;
++    r.flags = p.flags;
++    return r;
++}
++
++__global__ void copy_screen_range_kernel(DraftScreenRange* dst, const DraftScreenRange* src) {
++    poly_pdl_trigger();
++    if (threadIdx.x == 0) *dst = *src;
++}
++
++__global__ void df2_vocab_mega_step_kernel(
++    const int32_t* d_anchor, const int32_t* d_pos, const uint8_t* d_classes, int32_t vocab_size,
++    moe_turbo::speculation::vocabulary::HysteresisState* m_states, DraftScreenRange* d_range,
++    moe_turbo::speculation::vocabulary::BandGeometry geom,
++    moe_turbo::speculation::vocabulary::DeviceHysteresisConfig cfg) {
++    poly_pdl_trigger();
++    if (threadIdx.x != 0) return;
++    moe_turbo::speculation::vocabulary::HysteresisState st = m_states[0];
++    const auto plan = moe_turbo::speculation::vocabulary::evaluate_mega_step_device(
++        st, *d_anchor, *d_pos, d_classes, vocab_size, geom, cfg, /*is_stochastic=*/false);
++    *d_range = to_draft_screen_range(plan);
++    m_states[1] = st;
++}
++
+ __global__ void iota_pos_kernel(int32_t* __restrict__ pos, int32_t pos0, int rows) {
+     const int i = blockIdx.x * blockDim.x + threadIdx.x;
+     if (i < rows) pos[i] = pos0 + i;
+@@ -4066,6 +4096,9 @@ struct DFlash2Drafter::Impl {
+         uint8_t* xil_head = nullptr;
+         void* q4_act = nullptr;
+         void* screen_scratch = nullptr;
++        DraftScreenRange* d_screen_range = nullptr;
++        DraftScreenRange* h_screen_range = nullptr;
++        DraftScreenRange* m_screen_range = nullptr;
+         float* logits = nullptr;
+         uint32_t* topscratch = nullptr;
+         float* topval = nullptr;
+@@ -4131,6 +4164,18 @@ struct DFlash2Drafter::Impl {
+     void* screen_scratch = nullptr;  // owned if head_screen enabled (per-tile top candidates scratch)
+     uint64_t head_vram = 0;          // bytes owned by current bind_head() (subtracted on rebind)
+ 
++    // Opt-in DFlash2 dynamic 2-bit shortlist vocabulary hysteresis (default OFF; zero overhead when off)
++    std::string model_dir;
++    moe_turbo::speculation::vocabulary::VocabularyRuntime vocab_rt{};
++    DraftScreenRange* d_screen_range = nullptr;
++    DraftScreenRange* h_screen_range = nullptr;
++    DraftScreenRange* m_screen_range = nullptr;
++    uint8_t* d_vocab_classes = nullptr;
++    moe_turbo::speculation::vocabulary::HysteresisState* h_mega_vocab_state = nullptr;
++    moe_turbo::speculation::vocabulary::HysteresisState* m_mega_vocab_state = nullptr;
++    uint64_t vocab_vram = 0;
++    bool last_mega_launch = false;
++
+     // Streams, events, graphs
+     cudaStream_t cs = nullptr;
+     cudaStream_t cs2 = nullptr;
+@@ -4337,6 +4382,8 @@ struct DFlash2Drafter::Impl {
+         fr(bw->xil_head);
+         fr(bw->q4_act);
+         fr(bw->screen_scratch);
++        fr(bw->d_screen_range);
++        if (bw->h_screen_range) cudaFreeHost(bw->h_screen_range);
+         fr(bw->logits);
+         fr(bw->topscratch);
+         fr(bw->topval);
+@@ -4458,6 +4505,17 @@ struct DFlash2Drafter::Impl {
+         if (ok && screen_table != nullptr) {
+             const size_t scr_b = draft_head_screen_topk_scratch_bytes(n_dvocab, BatchSlotsWork::kMaxHead);
+             ok = (cudaMalloc(&bw->screen_scratch, scr_b) == cudaSuccess);
++            if (ok && vocab_rt.active()) {
++                void *hsr = nullptr, *dsr = nullptr;
++                ok = dev(&bw->d_screen_range, 1) && alloc_mapped(sizeof(DraftScreenRange), &hsr, &dsr);
++                if (ok) {
++                    bw->h_screen_range = static_cast<DraftScreenRange*>(hsr);
++                    bw->m_screen_range = static_cast<DraftScreenRange*>(dsr);
++                    *bw->h_screen_range = to_draft_screen_range(vocab_rt.wide_plan());
++                } else if (hsr) {
++                    cudaFreeHost(hsr);
++                }
++            }
+         } else if (ok) {
+             ok = dev(&bw->logits, (size_t) BatchSlotsWork::kMaxHead * (size_t) n_dvocab);
+             if (ok && q4_head != nullptr) {
+@@ -4504,6 +4562,29 @@ struct DFlash2Drafter::Impl {
+         delete cb;
+     }
+ 
++    void release_vocab_resources() {
++        auto fr = [](void* p) {
++            if (p) cudaFree(p);
++        };
++        fr(d_screen_range);
++        d_screen_range = nullptr;
++        if (h_screen_range) {
++            cudaFreeHost(h_screen_range);
++            h_screen_range = nullptr;
++            m_screen_range = nullptr;
++        }
++        fr(d_vocab_classes);
++        d_vocab_classes = nullptr;
++        if (h_mega_vocab_state) {
++            cudaFreeHost(h_mega_vocab_state);
++            h_mega_vocab_state = nullptr;
++            m_mega_vocab_state = nullptr;
++        }
++        if (vram >= vocab_vram) vram -= vocab_vram;
++        vocab_vram = 0;
++        last_mega_launch = false;
++    }
++
+     void release_all() {
+         if (device < 0) return;
+         const OnDevice on_dev(device);
+@@ -4543,6 +4624,9 @@ struct DFlash2Drafter::Impl {
+         fr(screen_scratch);
+         screen_scratch = nullptr;
+         head_vram = 0;
++        release_vocab_resources();
++        vocab_rt.deactivate("");
++        model_dir.clear();
+         fr(d_meta);
+         d_meta = nullptr;
+         if (h_meta) {
+@@ -5224,8 +5308,9 @@ struct DFlash2Drafter::Impl {
+             if (head_timing && ev_head_a) cudaEventRecord(ev_head_a, st);
+             if (screen_table != nullptr) {
+                 kernels::native_quantize_q8_1(mask_rows, xq_head, N, ndraft, st);
+-                draft_head_screen_topk(screen_table, head_w, head_type, xq_head, mask_rows, N, n_dvocab, ndraft, kTopK,
+-                                       head_scale, dvocab, screen_scratch, topval, toptok, st);
++                const DraftScreenRange* rdev = (vocab_rt.active() && d_screen_range != nullptr) ? d_screen_range : nullptr;
++                draft_head_screen_topk_range(screen_table, head_w, head_type, xq_head, mask_rows, N, n_dvocab, ndraft,
++                                             kTopK, head_scale, dvocab, rdev, screen_scratch, topval, toptok, st);
+             } else if (q4_head != nullptr && fused_topk && N <= 2048 && ndraft <= 8) {
+                 const int max_b = std::min<int>(kMaxTopBlocks, std::max<int>(1, (int) ((n_dvocab + 255) / 256)));
+                 int n_blocks = max_b;
+@@ -5337,6 +5422,10 @@ struct DFlash2Drafter::Impl {
+     bool record_round(const float* taps, int n_new, cudaStream_t st, std::string& err) {
+         copy_i32_kernel<<<1, 32, 0, st>>>(d_meta, m_meta, 32);
+         check_kernel("copy_meta");
++        if (vocab_rt.active() && d_screen_range != nullptr && m_screen_range != nullptr) {
++            copy_screen_range_kernel<<<1, 1, 0, st>>>(d_screen_range, m_screen_range);
++            check_kernel("copy_screen_range");
++        }
+         if (n_new > 0) {
+             // Compute both context [0..7] and block [8..15] RoPE tables in one launch before forking
+             poly_launch_pdl(rope_table_inv_kernel, dim3((unsigned) (2 * kMaxRows)), dim3(64), 0, st, d_meta,
+@@ -5365,6 +5454,17 @@ struct DFlash2Drafter::Impl {
+     }
+ 
+     bool record_round_mega(cudaStream_t st, std::string& err) {
++        if (vocab_rt.active() && d_screen_range != nullptr) {
++            if (d_vocab_classes != nullptr && m_mega_vocab_state != nullptr) {
++                df2_vocab_mega_step_kernel<<<1, 1, 0, st>>>(d_meta + 16, d_meta + 17, d_vocab_classes,
++                                                            vocab_rt.vocab_size(), m_mega_vocab_state, d_screen_range,
++                                                            vocab_rt.geometry(), vocab_rt.device_config());
++                check_kernel("vocab_mega_step");
++            } else if (m_screen_range != nullptr) {
++                copy_screen_range_kernel<<<1, 1, 0, st>>>(d_screen_range, m_screen_range);
++                check_kernel("copy_screen_range_mega");
++            }
++        }
+         poly_launch_pdl(rope_table_inv_kernel, dim3((unsigned) cfg.block_size), dim3(64), 0, st, d_meta + 8,
+                         cfg.block_size, rope_inv, rt_blk);
+         check_kernel("rope_table_blk");
+@@ -5377,6 +5477,10 @@ struct DFlash2Drafter::Impl {
+     bool record_round_chain(cudaStream_t st, std::string& err) {
+         copy_i32_kernel<<<1, 32, 0, st>>>(d_meta, m_meta, 32);
+         check_kernel("copy_meta_chain");
++        if (vocab_rt.active() && d_screen_range != nullptr && m_screen_range != nullptr) {
++            copy_screen_range_kernel<<<1, 1, 0, st>>>(d_screen_range, m_screen_range);
++            check_kernel("copy_screen_range_chain");
++        }
+         poly_launch_pdl(rope_table_inv_kernel, dim3((unsigned) cfg.block_size), dim3(64), 0, st, d_meta + 8,
+                         cfg.block_size, rope_inv, rt_blk);
+         check_kernel("rope_table_chain");
+@@ -5545,6 +5649,15 @@ DFlash2Drafter::~DFlash2Drafter() {
+                      (long long) rounds, ms_draft / (double) rounds, ms_gpu / (double) rounds,
+                      ms_head / (double) rounds, impl_->screen_table ? 1 : 0, impl_->q4_head ? 1 : 0,
+                      impl_->graphs_on ? 1 : 0, (long long) impl_->n_dvocab);
++        if (impl_->vocab_rt.active()) {
++            const auto snap = impl_->vocab_rt.snapshot();
++            std::fprintf(stderr,
++                         "dflash2_poly: dynamic_vocab summary: narrow_rounds=%llu, wide_rounds=%llu, escalations=%llu, "
++                         "narrow_rows=%d/%d (tail_tiles=[%d,%d))\n",
++                         (unsigned long long) snap.total_narrow_rounds, (unsigned long long) snap.total_wide_rounds,
++                         (unsigned long long) snap.total_escalations, snap.geometry.narrow_primary_rows,
++                         snap.geometry.total_rows, snap.geometry.tail_tile_begin, snap.geometry.tail_tile_end);
++        }
+     }
+     delete impl_;
+ }
+@@ -5583,6 +5696,7 @@ bool DFlash2Drafter::load(const std::string& path, int device, std::string& err,
+         st_path = path;
+         cfg_path = (fs::path(path).parent_path() / "config.json").string();
+     }
++    impl_->model_dir = fs::path(cfg_path).parent_path().string();
+ 
+     // 1. Parse config.json
+     std::string cfg_text;
+@@ -6368,6 +6482,8 @@ bool DFlash2Drafter::bind_head(const void* head_w_dev, uint32_t head_type, int64
+     }
+     if (impl_->vram >= impl_->head_vram) impl_->vram -= impl_->head_vram;
+     impl_->head_vram = 0;
++    impl_->release_vocab_resources();
++    impl_->vocab_rt.deactivate("");
+     impl_->bound_head = false;
+ 
+     auto free_new_head = [&]() {
+@@ -6578,6 +6694,64 @@ bool DFlash2Drafter::bind_head(const void* head_w_dev, uint32_t head_type, int64
+     impl_->head_type = head_type;
+     impl_->n_dvocab = active_rows;
+     impl_->head_scale = head_scale;
++    if (impl_->vocab_rt.config().active()) {
++        const int32_t model_vocab = (impl_->cfg.vocab_size > 0) ? (int32_t) impl_->cfg.vocab_size : (int32_t) head_rows;
++        if (impl_->vocab_rt.configure(used_screen, model_vocab, (int32_t) head_rows, draft_vocab, impl_->model_dir)) {
++            void *hsr = nullptr, *dsr = nullptr;
++            bool vok = (cudaMalloc((void**) &impl_->d_screen_range, sizeof(DraftScreenRange)) == cudaSuccess) &&
++                       alloc_mapped(sizeof(DraftScreenRange), &hsr, &dsr);
++            if (vok) {
++                impl_->h_screen_range = static_cast<DraftScreenRange*>(hsr);
++                impl_->m_screen_range = static_cast<DraftScreenRange*>(dsr);
++                *impl_->h_screen_range = to_draft_screen_range(impl_->vocab_rt.wide_plan());
++                impl_->vocab_vram += sizeof(DraftScreenRange);
++                const uint8_t* raw_cls = impl_->vocab_rt.device_class_source();
++                const size_t cls_bytes = (size_t) impl_->vocab_rt.vocab_size();
++                void *hms = nullptr, *dms = nullptr;
++                if (raw_cls != nullptr && cls_bytes > 0 &&
++                    cudaMalloc((void**) &impl_->d_vocab_classes, cls_bytes) == cudaSuccess &&
++                    cudaMemcpyAsync(impl_->d_vocab_classes, raw_cls, cls_bytes, cudaMemcpyHostToDevice, impl_->cs) ==
++                        cudaSuccess &&
++                    cudaStreamSynchronize(impl_->cs) == cudaSuccess &&
++                    alloc_mapped(2u * sizeof(moe_turbo::speculation::vocabulary::HysteresisState), &hms, &dms)) {
++                    impl_->h_mega_vocab_state =
++                        static_cast<moe_turbo::speculation::vocabulary::HysteresisState*>(hms);
++                    impl_->m_mega_vocab_state =
++                        static_cast<moe_turbo::speculation::vocabulary::HysteresisState*>(dms);
++                    impl_->h_mega_vocab_state[0] = moe_turbo::speculation::vocabulary::HysteresisState{};
++                    impl_->h_mega_vocab_state[1] = moe_turbo::speculation::vocabulary::HysteresisState{};
++                    impl_->vocab_vram += cls_bytes;
++                } else {
++                    (void) cudaGetLastError();
++                    if (hms) cudaFreeHost(hms);
++                    if (impl_->d_vocab_classes) {
++                        cudaFree(impl_->d_vocab_classes);
++                        impl_->d_vocab_classes = nullptr;
++                    }
++                }
++                impl_->vram += impl_->vocab_vram;
++                const auto& g = impl_->vocab_rt.geometry();
++                std::fprintf(stderr,
++                             "dflash2_poly: dynamic 2-bit shortlist active (narrow=%d/%d, tail_tiles=[%d,%d), "
++                             "cooldown=%d, savings=%.1f%%, src=%s, mega_gpu=%d)\n",
++                             g.narrow_primary_rows, g.total_rows, g.tail_tile_begin, g.tail_tile_end,
++                             impl_->vocab_rt.config().cooldown_steps, g.narrow_bandwidth_savings() * 100.0,
++                             impl_->vocab_rt.source_description().c_str(), impl_->d_vocab_classes ? 1 : 0);
++            } else {
++                (void) cudaGetLastError();
++                if (hsr) cudaFreeHost(hsr);
++                impl_->release_vocab_resources();
++                impl_->vocab_rt.deactivate("CUDA allocation failed for dynamic vocabulary buffers");
++                std::fprintf(stderr, "dflash2_poly: dynamic 2-bit shortlist fallback to full vocab (%s)\n",
++                             impl_->vocab_rt.fallback_reason().c_str());
++            }
++        } else {
++            std::fprintf(stderr, "dflash2_poly: dynamic 2-bit shortlist inactive (%s)\n",
++                         impl_->vocab_rt.fallback_reason().c_str());
++        }
++    } else if (!impl_->vocab_rt.config().valid) {
++        std::fprintf(stderr, "dflash2_poly: invalid MOE_TURBO_DRAFT_VOCAB ignored (failed closed to full vocab)\n");
++    }
+     impl_->bound_head = true;
+     return true;
+ }
+@@ -6966,6 +7140,13 @@ bool DFlash2Drafter::draft_launch(const float* taps_dev, int n_new, int64_t pos0
+         impl_->host_embed_fn(anchor, impl_->h_anchor_emb);
+     }
+ 
++    impl_->last_mega_launch = false;
++    if (impl_->vocab_rt.active() && impl_->h_screen_range != nullptr) {
++        const auto plan =
++            impl_->vocab_rt.observe_anchor_and_plan(impl_->active_slot, anchor, (int32_t) s, impl_->last_draw_active);
++        *impl_->h_screen_range = to_draft_screen_range(plan);
++    }
++
+     const bool use_graph = impl_->graphs_on && (n_new == 0 || taps_dev != nullptr);
+     if (use_graph) {
+         if (n_new > 0 && impl_->graph_taps != taps_dev) {
+@@ -7010,6 +7191,15 @@ bool DFlash2Drafter::draft_finish(int32_t* drafts, float* probs, std::string& er
+         impl_->early_inflight = false;
+         impl_->draft_waited_early = false;
+     }
++    if (impl_->last_mega_launch) {
++        impl_->last_mega_launch = false;
++        if (impl_->vocab_rt.active() && impl_->h_mega_vocab_state != nullptr && impl_->d_vocab_classes != nullptr) {
++            impl_->vocab_rt.sync_slot_state(impl_->active_slot, impl_->h_mega_vocab_state[1]);
++        }
++    }
++    if (impl_->vocab_rt.active()) {
++        impl_->vocab_rt.observe_completed_drafts(impl_->active_slot, impl_->h_out, impl_->ndraft);
++    }
+     const float* hp = reinterpret_cast<const float*>(impl_->h_out) + 16;
+     const int k_max = impl_->cfg.block_size - 1;
+     for (int i = 0; i < k_max; ++i) {
+@@ -7060,6 +7250,15 @@ bool DFlash2Drafter::draft_launch_mega(void* verify_ev, std::string& err) {
+     impl_->launch_t0 = Clock::now();
+     impl_->draft_waited_early = false;
+     impl_->last_draw_active = false;
++    impl_->last_mega_launch = true;
++    if (impl_->vocab_rt.active()) {
++        if (impl_->h_mega_vocab_state != nullptr && impl_->d_vocab_classes != nullptr) {
++            impl_->h_mega_vocab_state[0] = impl_->vocab_rt.slot_state(impl_->active_slot);
++        }
++        if (impl_->h_screen_range != nullptr) {
++            *impl_->h_screen_range = to_draft_screen_range(impl_->vocab_rt.wide_plan());
++        }
++    }
+     if (impl_->graphs_on && !impl_->exec_mega) {
+         const Clock::time_point tc = Clock::now();
+         if (!impl_->capture_mega_graph(err)) return false;
+@@ -7101,6 +7300,7 @@ void DFlash2Drafter::draft_discard_inflight() {
+     (void) cudaStreamSynchronize(impl_->cs);
+     impl_->launched = false;
+     impl_->last_draw_active = false;
++    impl_->last_mega_launch = false;
+     if (impl_->draft_waited_early) {
+         impl_->early_inflight = false;
+         impl_->draft_waited_early = false;
+@@ -7156,6 +7356,10 @@ bool DFlash2Drafter::draft_chain(int64_t pos_blk2, int32_t anchor_blk2, int32_t*
+     if (impl_->embed_kind == Impl::EmbedKind::kHostFn) {
+         impl_->host_embed_fn(anchor_blk2, impl_->h_anchor_emb);
+     }
++    if (impl_->vocab_rt.active() && impl_->h_screen_range != nullptr) {
++        const auto plan = impl_->vocab_rt.plan_chain_extension(impl_->active_slot, anchor_blk2);
++        *impl_->h_screen_range = to_draft_screen_range(plan);
++    }
+ 
+     if (impl_->graphs_on) {
+         if (!impl_->exec_chain) {
+@@ -7176,6 +7380,9 @@ bool DFlash2Drafter::draft_chain(int64_t pos_blk2, int32_t anchor_blk2, int32_t*
+         err = std::string("dflash2_poly: chain draft sync: ") + cudaGetErrorString(se);
+         return false;
+     }
++    if (impl_->vocab_rt.active()) {
++        impl_->vocab_rt.observe_completed_drafts(impl_->active_slot, impl_->h_out, impl_->ndraft);
++    }
+     const float* hp = reinterpret_cast<const float*>(impl_->h_out) + 16;
+     const int k_max = B - 1;
+     for (int i = 0; i < k_max; ++i) {
+@@ -7251,6 +7458,7 @@ const char* DFlash2Drafter::weight_quant_name() const {
+ }
+ bool DFlash2Drafter::codebook_q4() const { return impl_->cb_q4; }
+ bool DFlash2Drafter::head_screen() const { return impl_->screen_table != nullptr; }
++bool DFlash2Drafter::dynamic_vocab_active() const { return impl_ && impl_->vocab_rt.active(); }
+ int DFlash2Drafter::device() const { return impl_->device; }
+ uint64_t DFlash2Drafter::vram_bytes() const { return impl_->vram; }
+ float* DFlash2Drafter::landing() const { return impl_->landing; }
+@@ -7443,6 +7651,7 @@ void DFlash2Drafter::reset_slot(int slot) {
+         sr.epoch = 1;
+     }
+     if (slot == 0) impl_->epoch = sr.epoch;
++    impl_->vocab_rt.reset_slot(slot);
+ }
+ 
+ bool DFlash2Drafter::copy_slot_ring(int from_slot, int to_slot, std::string& err) {
+@@ -7483,6 +7692,7 @@ bool DFlash2Drafter::copy_slot_ring(int from_slot, int to_slot, std::string& err
+         err = std::string("dflash2_poly: copy_slot_ring sync: ") + cudaGetErrorString(cudaGetLastError());
+         return false;
+     }
++    impl_->vocab_rt.copy_slot(from_slot, to_slot);
+     return true;
+ }
+ 
+@@ -7577,6 +7787,7 @@ bool DFlash2Drafter::load_slot_ring_host(int slot, const void* host_src, int32_t
+         err = std::string("dflash2_poly: load_slot_ring_host sync: ") + cudaGetErrorString(cudaGetLastError());
+         return false;
+     }
++    impl_->vocab_rt.reset_slot(slot);
+     return true;
+ }
+ 
+@@ -7765,6 +7976,19 @@ bool DFlash2Drafter::draft_slots(const BatchSlotItem* items, int n_items, int ma
+     for (int i = 0; i < n_items; ++i) {
+         for (int j = 0; j < nd; ++j) ((volatile int32_t*) bw->h_out)[i * Impl::BatchSlotsWork::kOutStride + j] = -1;
+     }
++    if (impl_->vocab_rt.active() && bw->h_screen_range != nullptr) {
++        int b_slots[Impl::BatchSlotsWork::kMaxS];
++        int32_t b_anchors[Impl::BatchSlotsWork::kMaxS];
++        int32_t b_pos[Impl::BatchSlotsWork::kMaxS];
++        for (int i = 0; i < n_items; ++i) {
++            b_slots[i] = items[i].slot;
++            b_anchors[i] = items[i].anchor;
++            b_pos[i] = (int32_t) (items[i].pos0 + items[i].n_new);
++        }
++        const auto plan =
++            impl_->vocab_rt.observe_batch_and_plan(b_slots, b_anchors, b_pos, n_items, /*is_stochastic=*/false);
++        *bw->h_screen_range = to_draft_screen_range(plan);
++    }
+ 
+     // 3. Batched context pass (reads fc_w and per-layer k_proj/v_proj ONCE across all active slots).
+     if (total_ctx > 0) {
+@@ -7829,6 +8053,9 @@ bool DFlash2Drafter::draft_slots(const BatchSlotItem* items, int n_items, int ma
+             const int B_all = n_items * B_eff;
+             const int M_head = n_items * nd;
+             copy_i32_kernel<<<1, 256, 0, st>>>(bw->d_meta, bw->m_meta, Impl::BatchSlotsWork::kMetaWords);
++            if (impl_->vocab_rt.active() && bw->d_screen_range != nullptr && bw->m_screen_range != nullptr) {
++                copy_screen_range_kernel<<<1, 1, 0, st>>>(bw->d_screen_range, bw->m_screen_range);
++            }
+             poly_launch_pdl(rope_table_inv_kernel, dim3((unsigned) B_all), dim3(64), 0, st, bw->d_meta + 64, B_all,
+                             impl_->rope_inv, bw->rt_blk);
+             if (impl_->embed_kind == Impl::EmbedKind::kDeviceBuf) {
+@@ -7990,9 +8217,11 @@ bool DFlash2Drafter::draft_slots(const BatchSlotItem* items, int n_items, int ma
+             };
+             if (impl_->screen_table != nullptr) {
+                 quantize_q8_1_batched(bw->fn_draft, bw->xq_head, M_head);
+-                draft_head_screen_topk(impl_->screen_table, impl_->head_w, impl_->head_type, bw->xq_head, bw->fn_draft,
+-                                       N, impl_->n_dvocab, M_head, kTopK, impl_->head_scale, impl_->dvocab,
+-                                       bw->screen_scratch, bw->topval, bw->toptok, st);
++                const DraftScreenRange* rdev =
++                    (impl_->vocab_rt.active() && bw->d_screen_range != nullptr) ? bw->d_screen_range : nullptr;
++                draft_head_screen_topk_range(impl_->screen_table, impl_->head_w, impl_->head_type, bw->xq_head,
++                                             bw->fn_draft, N, impl_->n_dvocab, M_head, kTopK, impl_->head_scale,
++                                             impl_->dvocab, rdev, bw->screen_scratch, bw->topval, bw->toptok, st);
+             } else {
+                 if (impl_->q4_head != nullptr) {
+                     q4_draft_head_gemv(impl_->q4_head, bw->fn_draft, bw->q4_act, bw->logits, N, impl_->n_dvocab, M_head,
+@@ -8163,6 +8392,9 @@ bool DFlash2Drafter::draft_slots(const BatchSlotItem* items, int n_items, int ma
+                 items[i].out_probs[j] = made ? hp[i * Impl::BatchSlotsWork::kOutStride + j] : 0.0f;
+             }
+         }
++        if (impl_->vocab_rt.active()) {
++            impl_->vocab_rt.observe_completed_drafts(items[i].slot, items[i].out_drafts, nd);
++        }
+     }
+     ms_batch_slots += ms_since(t0);
+     ++batch_slot_rounds;
+diff --git a/engine/src/poly/dflash2_poly.hpp b/engine/src/poly/dflash2_poly.hpp
+index d13afba..98d4e62 100644
+--- a/engine/src/poly/dflash2_poly.hpp
++++ b/engine/src/poly/dflash2_poly.hpp
+@@ -522,8 +522,10 @@ public:
+     bool codebook_q4() const;
+ #if !defined(STRATA_GPU_METAL)
+     bool head_screen() const;
++    bool dynamic_vocab_active() const;
+ #else
+     bool head_screen() const { return false; }
++    bool dynamic_vocab_active() const { return false; }
+ #endif
+     int device() const;
+     uint64_t vram_bytes() const;
+diff --git a/engine/src/poly/draft_head_screen.cu b/engine/src/poly/draft_head_screen.cu
+index 5475e9a..40b929d 100644
+--- a/engine/src/poly/draft_head_screen.cu
++++ b/engine/src/poly/draft_head_screen.cu
+@@ -55,6 +55,49 @@ static_assert(sizeof(Q81Block) == 36);
+ __host__ __device__ inline int64_t screen_tiles(int64_t n_rows) { return (n_rows + 31) / 32; }
+ __host__ __device__ constexpr int screen_nw4(int n_in) { return n_in / 64; }
+ 
++struct ResolvedScreenRange {
++    int primary_rows;
++    int primary_tiles;
++    int tail_tile_begin;
++    int eff_tiles;
++};
++
++__device__ __forceinline__ ResolvedScreenRange resolve_screen_range(const DraftScreenRange* range_dev, int n_rows,
++                                                                    int64_t total_tiles) {
++    ResolvedScreenRange r{};
++    const int tot = (int) total_tiles;
++    if (!range_dev) {
++        r.primary_rows = n_rows;
++        r.primary_tiles = tot;
++        r.tail_tile_begin = tot;
++        r.eff_tiles = tot;
++        return r;
++    }
++    const DraftScreenRange raw = *range_dev;
++    int prows = raw.primary_rows;
++    if (prows < 1) prows = 1;
++    if (prows > n_rows) prows = n_rows;
++    const int ptiles = (prows + 31) >> 5;
++    int tb = raw.tail_tile_begin;
++    int te = raw.tail_tile_end;
++    if (tb < ptiles) tb = ptiles;
++    if (te > tot) te = tot;
++    const int ttiles = (te > tb) ? (te - tb) : 0;
++    r.primary_rows = prows;
++    r.primary_tiles = ptiles;
++    r.tail_tile_begin = tb;
++    r.eff_tiles = ptiles + ttiles;
++    return r;
++}
++
++__device__ __forceinline__ int virtual_to_phys_tile(int vt, const ResolvedScreenRange& r) {
++    return (vt < r.primary_tiles) ? vt : (r.tail_tile_begin + (vt - r.primary_tiles));
++}
++
++__device__ __forceinline__ int tile_row_limit(int vt, const ResolvedScreenRange& r, int n_rows) {
++    return (vt < r.primary_tiles) ? r.primary_rows : n_rows;
++}
++
+ inline uint16_t* screen_scales_ptr(void* screen, int64_t n_rows, int n_in) {
+     return reinterpret_cast<uint16_t*>(static_cast<char*>(screen) +
+                                        (size_t) screen_tiles(n_rows) * (size_t) screen_nw4(n_in) * 32u * 16u);
+@@ -536,7 +579,7 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+ #endif
+                                                                 const uint32_t* __restrict__ sc, const Q81Block* x,
+                                                                 int nc, int n_rows, int64_t n_tiles, float head_scale,
+-                                                                float2* cand) {
++                                                                const DraftScreenRange* range_dev, float2* cand) {
+     constexpr int kCols = 8 * G;
+     constexpr int kNw4 = screen_nw4(N_IN), NW = kNw4 / 4, NB = N_IN / 32;
+     static_assert(N_IN % 256 == 0 && NB <= 96, "rows of whole uint4 quarters, NB <= 96");
+@@ -555,12 +598,12 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+     const float ninf = __int_as_float(0xff800000);
+ 
+-    int tile = (int) blockIdx.x;
++    int vt = (int) blockIdx.x;
+ #if !POLY_SCREEN_WMMA_GFX11
+     uint4 w[NW];
+     uint32_t s[NW];
+-    if (tile < n_tiles) {
+-        const size_t base = ((size_t) tile * kNw4 + warp * NW) * 32 + lane;
++    if (!range_dev && vt < n_tiles) {
++        const size_t base = ((size_t) vt * kNw4 + warp * NW) * 32 + lane;
+ #pragma unroll
+         for (int j = 0; j < NW; ++j) {  // constant weights: preload before pdl_wait()
+             w[j] = sc_ldcs(wq + base + (size_t) j * 32);
+@@ -569,6 +612,18 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+     }
+ #endif
+     pdl_wait();
++    const ResolvedScreenRange rr = resolve_screen_range(range_dev, n_rows, n_tiles);
++#if !POLY_SCREEN_WMMA_GFX11
++    if (range_dev && vt < rr.eff_tiles) {
++        const int init_tile = virtual_to_phys_tile(vt, rr);
++        const size_t base = ((size_t) init_tile * kNw4 + warp * NW) * 32 + lane;
++#pragma unroll
++        for (int j = 0; j < NW; ++j) {
++            w[j] = sc_ldcs(wq + base + (size_t) j * 32);
++            s[j] = sc_ldcs(sc + base + (size_t) j * 32);
++        }
++    }
++#endif
+     for (int i = tid; i < nc * NB; i += 128) {
+         const int c = i / NB, b = i % NB;
+         const int* q = reinterpret_cast<const int*>(x[(size_t) c * NB + b].qs);
+@@ -597,12 +652,15 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+ 
+ #if !defined(__HIPCC__) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+     const int r = lane >> 2, t = lane & 3;
+-    for (; tile < n_tiles; tile += (int) gridDim.x) {
++    for (; vt < rr.eff_tiles; vt += (int) gridDim.x) {
++        const int tile = virtual_to_phys_tile(vt, rr);
+         uint4 wn[NW];
+         uint32_t sn[NW];
+-        const bool more = tile + (int) gridDim.x < n_tiles;
++        const int next_vt = vt + (int) gridDim.x;
++        const bool more = next_vt < rr.eff_tiles;
+         if (more) {
+-            const size_t base = ((size_t) (tile + (int) gridDim.x) * kNw4 + warp * NW) * 32 + lane;
++            const int next_tile = virtual_to_phys_tile(next_vt, rr);
++            const size_t base = ((size_t) next_tile * kNw4 + warp * NW) * 32 + lane;
+ #pragma unroll
+             for (int j = 0; j < NW; ++j) {
+                 wn[j] = sc_ldcs(wq + base + (size_t) j * 32);
+@@ -677,10 +735,11 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+                         red[warp][cg * 8 + 2 * t + cc][16 * mi + 8 * i + r] = acc[cg][mi][i][cc];
+         __syncthreads();
+         const int row = tile * 32 + lane;
++        const int row_lim = tile_row_limit(vt, rr, n_rows);
+         for (int c = warp; c < nc; c += 4) {
+             float v = (red[0][c][lane] + red[1][c][lane] + red[2][c][lane] + red[3][c][lane]) * head_scale;
+-            if (row >= n_rows || !isfinite(v)) v = ninf;
+-            float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) tile) * kScreenTopPer;
++            if (row >= row_lim || !isfinite(v)) v = ninf;
++            float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) vt) * kScreenTopPer;
+             int rank = 0;
+ #pragma unroll
+             for (int j = 0; j < 32; ++j) {
+@@ -704,7 +763,8 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+     __shared__ float s_sg[4][32];
+     constexpr int kG16 = (kCols + 15) / 16;
+     const int l16 = lane & 15, hi = lane >> 4;
+-    for (; tile < n_tiles; tile += (int) gridDim.x) {
++    for (; vt < rr.eff_tiles; vt += (int) gridDim.x) {
++        const int tile = virtual_to_phys_tile(vt, rr);
+         float acc[kG16][2][8];
+ #pragma unroll
+         for (int cg = 0; cg < kG16; ++cg)
+@@ -806,6 +866,7 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+             s_cur = s_nxt;
+         }
+         const int row = tile * 32 + lane;
++        const int row_lim = tile_row_limit(vt, rr, n_rows);
+ #pragma unroll
+         for (int cg = 0; cg < kG16; ++cg) {
+             const int c_base = cg * 16;
+@@ -824,10 +885,10 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+             for (int lc = warp; lc < c_lim; lc += 4) {
+                 const int c = c_base + lc;
+                 float v = (red[0][lc][lane] + red[1][lc][lane] + red[2][lc][lane] + red[3][lc][lane]) * head_scale;
+-                if (row >= n_rows || !isfinite(v)) v = ninf;
++                if (row >= row_lim || !isfinite(v)) v = ninf;
+                 s_sg[warp][lane] = v;
+                 __syncwarp();
+-                float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) tile) * kScreenTopPer;
++                float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) vt) * kScreenTopPer;
+                 int rank = 0;
+ #pragma unroll
+                 for (int j = 0; j < 32; ++j) {
+@@ -843,12 +904,15 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+     }
+ #else
+     // Bit-exact DP4A fallback for sm_75 (Turing), experimental sm_60/70, and AMD HIP Wave32.
+-    for (; tile < n_tiles; tile += (int) gridDim.x) {
++    for (; vt < rr.eff_tiles; vt += (int) gridDim.x) {
++        const int tile = virtual_to_phys_tile(vt, rr);
+         uint4 wn[NW];
+         uint32_t sn[NW];
+-        const bool more = tile + (int) gridDim.x < n_tiles;
++        const int next_vt = vt + (int) gridDim.x;
++        const bool more = next_vt < rr.eff_tiles;
+         if (more) {
+-            const size_t base = ((size_t) (tile + (int) gridDim.x) * kNw4 + warp * NW) * 32 + lane;
++            const int next_tile = virtual_to_phys_tile(next_vt, rr);
++            const size_t base = ((size_t) next_tile * kNw4 + warp * NW) * 32 + lane;
+ #pragma unroll
+             for (int j = 0; j < NW; ++j) {
+                 wn[j] = sc_ldcs(wq + base + (size_t) j * 32);
+@@ -886,10 +950,11 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+         for (int c = 0; c < nc; ++c) red[warp][c][lane] = acc[c];
+         __syncthreads();
+         const int row = tile * 32 + lane;
++        const int row_lim = tile_row_limit(vt, rr, n_rows);
+         for (int c = warp; c < nc; c += 4) {
+             float v = (red[0][c][lane] + red[1][c][lane] + red[2][c][lane] + red[3][c][lane]) * head_scale;
+-            if (row >= n_rows || !isfinite(v)) v = ninf;
+-            float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) tile) * kScreenTopPer;
++            if (row >= row_lim || !isfinite(v)) v = ninf;
++            float2* out = cand + ((size_t) c * (size_t) n_tiles + (size_t) vt) * kScreenTopPer;
+             int rank = 0;
+ #pragma unroll
+             for (int j = 0; j < 32; ++j) {
+@@ -917,8 +982,9 @@ __global__ void __launch_bounds__(128) screen_score_cols_kernel(const uint4* __r
+ 
+ template <int N_IN, uint32_t TYPE>
+ __global__ void __launch_bounds__(512) screen_topk_rescore_kernel(
+-    const uint8_t* __restrict__ head, const float* x_f32, int64_t n_tiles, const float2* cand_all, int k,
+-    float head_scale, const int32_t* __restrict__ vocab_dev, float* out_val_all, int32_t* out_tok_all) {
++    const uint8_t* __restrict__ head, const float* x_f32, int n_rows, int64_t n_tiles,
++    const DraftScreenRange* range_dev, const float2* cand_all, int k, float head_scale,
++    const int32_t* __restrict__ vocab_dev, float* out_val_all, int32_t* out_tok_all) {
+     __shared__ __align__(16) float xs[N_IN];
+     __shared__ TopShared<kScreenTopCand> f;
+     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, col = (int) blockIdx.x;
+@@ -932,7 +998,8 @@ __global__ void __launch_bounds__(512) screen_topk_rescore_kernel(
+     if (tid == 0) f.cnt = 0;
+     for (int i = tid; i < N_IN; i += 512) xs[i] = xc[i];
+ 
+-    const int nc = (int) (n_tiles * kScreenTopPer);
++    const ResolvedScreenRange rr = resolve_screen_range(range_dev, n_rows, n_tiles);
++    const int nc = rr.eff_tiles * kScreenTopPer;
+     float m = ninf;
+     int vcnt = 0;
+     for (int i = tid; i < nc; i += 512) {
+@@ -1331,55 +1398,55 @@ void dispatch_pack_width(const uint8_t* head, uint32_t src_type, int64_t src_row
+ 
+ template <int N_IN>
+ void dispatch_score_cols(const uint4* wq, const uint32_t* sc, const Q81Block* xc, int nc, int n_rows, int64_t tiles,
+-                         float head_scale, float2* cc, cudaStream_t s) {
++                         float head_scale, const DraftScreenRange* range_dev, float2* cc, cudaStream_t s) {
+     if (nc <= 8) {
+         const dim3 grid = persistent_score_grid(screen_score_cols_kernel<N_IN, 1>, tiles);
+         launch_pdl(screen_score_cols_kernel<N_IN, 1>, grid, dim3(128), 0, s, wq, sc, xc, nc, n_rows, tiles, head_scale,
+-                   cc);
++                   range_dev, cc);
+     } else if (nc <= 16) {
+         const dim3 grid = persistent_score_grid(screen_score_cols_kernel<N_IN, 2>, tiles);
+         launch_pdl(screen_score_cols_kernel<N_IN, 2>, grid, dim3(128), 0, s, wq, sc, xc, nc, n_rows, tiles, head_scale,
+-                   cc);
++                   range_dev, cc);
+     } else {
+         const dim3 grid = persistent_score_grid(screen_score_cols_kernel<N_IN, 4>, tiles);
+         launch_pdl(screen_score_cols_kernel<N_IN, 4>, grid, dim3(128), 0, s, wq, sc, xc, nc, n_rows, tiles, head_scale,
+-                   cc);
++                   range_dev, cc);
+     }
+ }
+ 
+ template <int N_IN>
+-void dispatch_topk_rescore(const uint8_t* head, uint32_t src_type, const float* x_f32, int64_t tiles,
+-                           const float2* cand, int ncols, int k, float head_scale, const int32_t* vocab_dev,
+-                           float* out_val, int32_t* out_tok, cudaStream_t s) {
++void dispatch_topk_rescore(const uint8_t* head, uint32_t src_type, const float* x_f32, int n_rows, int64_t tiles,
++                           const DraftScreenRange* range_dev, const float2* cand, int ncols, int k, float head_scale,
++                           const int32_t* vocab_dev, float* out_val, int32_t* out_tok, cudaStream_t s) {
+     const dim3 grid((unsigned) ncols);
+     switch (src_type) {
+     case kTypeF32:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeF32>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeF32>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeF16:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeF16>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeF16>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeBF16:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeBF16>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeBF16>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeQ8_0:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ8_0>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ8_0>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeQ4_K:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ4_K>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ4_K>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeQ5_K:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ5_K>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ5_K>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     case kTypeQ6_K:
+-        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ6_K>, grid, dim3(512), 0, s, head, x_f32, tiles, cand, k,
+-                   head_scale, vocab_dev, out_val, out_tok);
++        launch_pdl(screen_topk_rescore_kernel<N_IN, kTypeQ6_K>, grid, dim3(512), 0, s, head, x_f32, n_rows, tiles,
++                   range_dev, cand, k, head_scale, vocab_dev, out_val, out_tok);
+         break;
+     default:
+         throw std::invalid_argument("draft_head_screen_topk: unsupported GGUF type " + std::to_string(src_type));
+@@ -1458,9 +1525,10 @@ void draft_head_screen_pack(const void* head_src, uint32_t src_type, int n_in, i
+     check_screen_err("pack");
+ }
+ 
+-void draft_head_screen_topk(const void* screen, const void* head_src, uint32_t src_type, const void* x_q8_1,
+-                            const float* x_f32, int n_in, int64_t n_rows, int ncols, int k, float head_scale,
+-                            const int32_t* vocab_dev, void* scratch, float* out_val, int32_t* out_tok, void* stream) {
++void draft_head_screen_topk_range(const void* screen, const void* head_src, uint32_t src_type, const void* x_q8_1,
++                                  const float* x_f32, int n_in, int64_t n_rows, int ncols, int k, float head_scale,
++                                  const int32_t* vocab_dev, const DraftScreenRange* range_dev, void* scratch,
++                                  float* out_val, int32_t* out_tok, void* stream) {
+     if (ncols <= 0) return;
+     if (!draft_head_screen_supported(src_type, n_in)) {
+         throw std::invalid_argument("draft_head_screen_topk: unsupported type/width");
+@@ -1481,25 +1549,32 @@ void draft_head_screen_topk(const void* screen, const void* head_src, uint32_t s
+             reinterpret_cast<const Q81Block*>(static_cast<const char*>(x_q8_1) + (size_t) c0 * x_col_bytes);
+         float2* cc = cand + (size_t) c0 * (size_t) tiles * kScreenTopPer;
+         switch (n_in) {
+-        case 512: dispatch_score_cols<512>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, cc, s); break;
+-        case 1024: dispatch_score_cols<1024>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, cc, s); break;
+-        case 2048: dispatch_score_cols<2048>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, cc, s); break;
+-        case 3072: dispatch_score_cols<3072>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, cc, s); break;
++        case 512: dispatch_score_cols<512>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, range_dev, cc, s); break;
++        case 1024: dispatch_score_cols<1024>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, range_dev, cc, s); break;
++        case 2048: dispatch_score_cols<2048>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, range_dev, cc, s); break;
++        case 3072: dispatch_score_cols<3072>(wq, sc, xc, nc, (int) n_rows, tiles, head_scale, range_dev, cc, s); break;
+         default: throw std::invalid_argument("draft_head_screen_topk: unsupported n_in");
+         }
+     }
+ 
+     const uint8_t* h = static_cast<const uint8_t*>(head_src);
+     switch (n_in) {
+-    case 512: dispatch_topk_rescore<512>(h, src_type, x_f32, tiles, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
+-    case 1024: dispatch_topk_rescore<1024>(h, src_type, x_f32, tiles, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
+-    case 2048: dispatch_topk_rescore<2048>(h, src_type, x_f32, tiles, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
+-    case 3072: dispatch_topk_rescore<3072>(h, src_type, x_f32, tiles, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
++    case 512: dispatch_topk_rescore<512>(h, src_type, x_f32, (int) n_rows, tiles, range_dev, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
++    case 1024: dispatch_topk_rescore<1024>(h, src_type, x_f32, (int) n_rows, tiles, range_dev, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
++    case 2048: dispatch_topk_rescore<2048>(h, src_type, x_f32, (int) n_rows, tiles, range_dev, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
++    case 3072: dispatch_topk_rescore<3072>(h, src_type, x_f32, (int) n_rows, tiles, range_dev, cand, ncols, k, head_scale, vocab_dev, out_val, out_tok, s); break;
+     default: throw std::invalid_argument("draft_head_screen_topk: unsupported n_in");
+     }
+     check_screen_err("topk");
+ }
+ 
++void draft_head_screen_topk(const void* screen, const void* head_src, uint32_t src_type, const void* x_q8_1,
++                            const float* x_f32, int n_in, int64_t n_rows, int ncols, int k, float head_scale,
++                            const int32_t* vocab_dev, void* scratch, float* out_val, int32_t* out_tok, void* stream) {
++    draft_head_screen_topk_range(screen, head_src, src_type, x_q8_1, x_f32, n_in, n_rows, ncols, k, head_scale,
++                                 vocab_dev, nullptr, scratch, out_val, out_tok, stream);
++}
++
+ void draft_head_screen_top1(const void* screen, const void* head_src, uint32_t src_type, const void* x_q8_1,
+                             const float* x_f32, int n_in, int64_t n_rows, float head_scale, const int32_t* vocab_dev,
+                             void* scratch, int32_t* out_id, float* out_logit, float* out_prob, void* stream) {
+diff --git a/engine/src/poly/draft_head_screen.hpp b/engine/src/poly/draft_head_screen.hpp
+index ddeb90f..3b02746 100644
+--- a/engine/src/poly/draft_head_screen.hpp
++++ b/engine/src/poly/draft_head_screen.hpp
+@@ -93,6 +93,18 @@ inline size_t draft_head_screen_top1_scratch_bytes(int64_t n_rows) noexcept {
+     return (size_t) tiles * (size_t) (kScreenTop1Per + 1) * 8u;  // cand + part float2
+ }
+ 
++/// Optional device-side active row/tail-tile scan range for graph-reusable 2-bit shortlist narrowing.
++/// All fields are sanitized on device: `primary_rows` is clamped to [1, n_rows], `tail_tile_begin` is
++/// clamped >= ceil(primary_rows / 32) (guaranteeing disjoint primary & tail scans), and `tail_tile_end`
++/// is clamped <= ceil(n_rows / 32).
++struct DraftScreenRange {
++    int32_t primary_rows = 0;     ///< Rows [0, primary_rows) to scan (e.g. 65536 narrow, n_rows wide).
++    int32_t tail_tile_begin = 0;  ///< Optional disjoint tail tile start (e.g. verified control tokens).
++    int32_t tail_tile_end = 0;    ///< Exclusive tail tile end (tail_tile_end <= tail_tile_begin => none).
++    int32_t flags = 0;            ///< Diagnostic mode tag (0 = wide/full, 1 = narrow).
++};
++static_assert(sizeof(DraftScreenRange) == 16, "DraftScreenRange must remain 16-byte POD");
++
+ #if !defined(STRATA_GPU_METAL)
+ 
+ /// Packs `out_rows` rows from native device head `head_src` (`src_type`, `[src_rows, n_in]`) into the 2-bit screen
+@@ -117,6 +129,13 @@ void draft_head_screen_topk(const void* screen, const void* head_src, uint32_t s
+                             const float* x_f32, int n_in, int64_t n_rows, int ncols, int k, float head_scale,
+                             const int32_t* vocab_dev, void* scratch, float* out_val, int32_t* out_tok, void* stream);
+ 
++/// Graph-reusable multi-column 2-bit shortlist + exact rescoring top-K reading an optional device-side
++/// `DraftScreenRange` (nullptr behaves identically to `draft_head_screen_topk`).
++void draft_head_screen_topk_range(const void* screen, const void* head_src, uint32_t src_type, const void* x_q8_1,
++                                  const float* x_f32, int n_in, int64_t n_rows, int ncols, int k, float head_scale,
++                                  const int32_t* vocab_dev, const DraftScreenRange* range_dev, void* scratch,
++                                  float* out_val, int32_t* out_tok, void* stream);
++
+ /// Single-column 2-bit shortlist + exact rescoring top-1 + softmax probability (ready for MTP & DMTP).
+ /// Writes exact argmax token ID (remapped via `vocab_dev` if non-null) to `*out_id`, optional exact logit to
+ /// `*out_logit`, and optional softmax probability over all `n_rows` rows to `*out_prob`.
+@@ -138,6 +157,9 @@ void draft_head_screen_sample_topk16(const float* top_val, const int32_t* top_to
+ inline void draft_head_screen_pack(const void*, uint32_t, int, int64_t, const int32_t*, int64_t, void*, void*) {}
+ inline void draft_head_screen_topk(const void*, const void*, uint32_t, const void*, const float*, int, int64_t, int,
+                                    int, float, const int32_t*, void*, float*, int32_t*, void*) {}
++inline void draft_head_screen_topk_range(const void*, const void*, uint32_t, const void*, const float*, int, int64_t,
++                                         int, int, float, const int32_t*, const DraftScreenRange*, void*, float*,
++                                         int32_t*, void*) {}
+ inline void draft_head_screen_top1(const void*, const void*, uint32_t, const void*, const float*, int, int64_t, float,
+                                    const int32_t*, void*, int32_t*, float*, float*, void*) {}
+ 

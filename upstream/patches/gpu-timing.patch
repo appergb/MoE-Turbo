@@ -1,0 +1,70 @@
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -822,6 +822,15 @@
+ endif()
+ 
+ strata_poly()
++if(TARGET strata-poly)
++  set(_mt_cupti "$ENV{MOE_CUPTI_HOME}")
++  file(TO_CMAKE_PATH "${_mt_cupti}" _mt_cupti)
++  file(TO_CMAKE_PATH "$ENV{MOE_TRACE_SRC}" _mt_trace_src)
++  add_library(moe_turbo_trace STATIC "${_mt_trace_src}/trace.cpp")
++  target_include_directories(moe_turbo_trace PRIVATE "${_mt_cupti}/include" "${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}")
++  target_link_libraries(moe_turbo_trace PRIVATE "${_mt_cupti}/lib/cupti.lib")
++  target_link_libraries(strata-poly PRIVATE moe_turbo_trace)
++endif()
+ 
+ if(STRATA_ENABLE_CUDA AND STRATA_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/micro/hit_cpu_order_parity.cu")
+   add_executable(hit_cpu_order_parity bench/micro/hit_cpu_order_parity.cu)
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -5,6 +5,7 @@
+ //
+ // The protocol is the one `strata --serve` speaks (src/program/generate.cpp): GEN, GENI for a prompt with pictures,
+ // STOP and QUIT in, and RESUME, PP, T, DONE and ERR out.
++namespace moe_turbo::gpu { void initialize(); void begin_phase(); void finish_phase(int, bool); }
+ #include "conversations.hpp"
+ #include "basinkv.hpp"
+ #include "batch_budget.hpp"
+@@ -1597,6 +1598,7 @@
+         }
+         // Protect the active request's GPU sequence across the entire read (including BCO co-reads) and decode,
+         // and bind image descriptors onto the newly resumed physical sequence (not the previous sequence).
++        moe_turbo::gpu::begin_phase();
+         Conversations<Engine>::ScopedProtectGpuSeq protect_active(kept, kept.cur_gpu_seq());
+         engine.images(pictures.at.data(), (int) pictures.at.size());
+         // a long prompt read on a cut cache goes through the slow cold path: map the whole cache again first
+@@ -1957,6 +1959,7 @@
+         }
+         kept.prompt_was(r.deferred_first_token ? (n - 1) : n);
+         r.prompt_ms = ms_since(t0);
++        moe_turbo::gpu::finish_phase(static_cast<int>(r.read), true);
+         if (cancelled) return r;
+         // the prefix snapshot reads the attention rows: take it while the cache is still whole in VRAM (--kv-block-stage-above).
+         // On KV CoW + deferred-first-token fused BCO, defer capture_prefix() until after DONE/BCOK/BADM flush
+@@ -1979,6 +1982,7 @@
+             return r;
+         }
+ 
++        moe_turbo::gpu::begin_phase();
+         t0 = Clock::now();
+         const strata::poly::Stats st_pre = engine.stats();
+         const bool trace_step = trace_events || slow_step_ms > 0.0;
+@@ -3471,6 +3475,7 @@
+         }
+         flush_decode_window(true);
+         r.decode_ms = ms_since(t0);
++        moe_turbo::gpu::finish_phase(r.produced, false);
+         const strata::poly::Stats st_post = engine.stats();
+         r.decode_stats =
+             strata::poly::compute_decode_stats_delta(st_pre, st_post, r.produced, r.guessed_right, decode_steps);
+@@ -11559,6 +11564,7 @@
+ 
+ int main(int argc, char** argv) {
+     std::set_terminate(on_terminate);
++    moe_turbo::gpu::initialize();
+     install_poly_stop_signals();
+     no_power_throttling();
+ #if defined(__aarch64__) || defined(_M_ARM64)

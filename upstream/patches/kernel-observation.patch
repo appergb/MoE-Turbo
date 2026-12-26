@@ -1,0 +1,29 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -15,6 +15,8 @@
+ #include "basinkv.hpp"
+ #include "demote_reclaim.hpp"
+ #include "moe_turbo_history.hpp"
++#include "moe_turbo_q4_tiles_policy.hpp"
++#include "moe_turbo_q8_projection_policy.hpp"
+ #include "device_pick.hpp"
+ #include "draft_graph_policy.hpp"
+ #include "gr_norm_q8_policy.hpp"
+@@ -1836,6 +1838,16 @@
+ 
+ Engine::~Engine() {
+     step_way_forget(this);
++    if (moe_turbo::tiles::enabled() || moe_turbo::projection::enabled()) {
++        const auto selected = moe_turbo::tiles::snapshot_stats();
++        std::fprintf(stderr,
++                     "moe-turbo: kernel_dispatch q8=%d tile_gu=%llu tile_down=%llu fallback_gu=%llu fallback_down=%llu\n",
++                     static_cast<int>(moe_turbo::projection::launched.load(std::memory_order_relaxed)),
++                     static_cast<unsigned long long>(selected.gu_launches),
++                     static_cast<unsigned long long>(selected.down_launches),
++                     static_cast<unsigned long long>(selected.fallback_gu_launches),
++                     static_cast<unsigned long long>(selected.fallback_down_launches));
++    }
+     if (graph_stats_ && (pass_hits_ > 0 || pass_captures_ > 0)) {
+         std::fprintf(stderr,
+                      "strata-poly: pass-graph stats: cap=%zu hits=%lld captures=%lld (%.2f ms) "

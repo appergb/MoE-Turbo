@@ -1,0 +1,34 @@
+{"case": "chat", "passed": true, "tokens": 3}
+{"case": "chat_stream", "passed": true, "frames": 5, "cached": 36}
+{"case": "responses", "passed": true}
+{"case": "responses_stream_continue", "passed": true, "frames": 13, "cached": 61}
+{"case": "tool", "passed": true}
+{"case": "tool_result", "passed": true}
+{"case": "image", "passed": true, "wall_ms": 2875, "cached": 0, "input_tokens": 88}
+{"case": "image_repeat", "passed": true, "wall_ms": 157, "cached": 87, "input_tokens": 88}
+{"case": "messages", "passed": true, "input_tokens": 37}
+{"case": "messages_stream", "passed": true}
+{"case": "video_red_to_blue", "passed": true, "tokens": 186}
+{"case": "video_blue_to_red", "passed": true, "tokens": 186}
+{"case": "generate_content", "passed": true}
+{"case": "generate_stream", "passed": true}
+{"case": "interactions", "passed": true}
+{"case": "interactions_stream", "passed": true, "frames": 10}
+{"case": "prefix_openai_0", "opening": true, "passed": true, "input_tokens": 17248, "cached": 0, "ttft_ms": 21591.28}
+{"case": "prefix_openai_1", "opening": false, "passed": true, "input_tokens": 17281, "cached": 17252, "ttft_ms": 275.85}
+{"case": "prefix_openai_2", "opening": false, "passed": true, "input_tokens": 17314, "cached": 17285, "ttft_ms": 196.55}
+{"case": "prefix_openai_3", "opening": false, "passed": true, "input_tokens": 17347, "cached": 17318, "ttft_ms": 180.96}
+{"case": "prefix_openai_4", "opening": false, "passed": true, "input_tokens": 17380, "cached": 17351, "ttft_ms": 164.95}
+{"case": "prefix_openai_followups", "passed": true, "turns": 4, "corpus_sha256": "76d5967b383791324f8ef9061c1c1084ee4a0f8e4771fe895f3b7b94d2ce6803", "cached": 69206, "input_tokens": 69322, "hit_rate": 0.9983266495484839, "ttft_median_ms": 188.755}
+{"case": "prefix_anthropic_0", "opening": true, "passed": true, "input_tokens": 17248, "cached": 13, "ttft_ms": 7085.68}
+{"case": "prefix_anthropic_1", "opening": false, "passed": true, "input_tokens": 17281, "cached": 17252, "ttft_ms": 241.76}
+{"case": "prefix_anthropic_2", "opening": false, "passed": true, "input_tokens": 17314, "cached": 17285, "ttft_ms": 188.34}
+{"case": "prefix_anthropic_3", "opening": false, "passed": true, "input_tokens": 17347, "cached": 17318, "ttft_ms": 184.86}
+{"case": "prefix_anthropic_4", "opening": false, "passed": true, "input_tokens": 17380, "cached": 17351, "ttft_ms": 169.85}
+{"case": "prefix_anthropic_followups", "passed": true, "turns": 4, "corpus_sha256": "76d5967b383791324f8ef9061c1c1084ee4a0f8e4771fe895f3b7b94d2ce6803", "cached": 69206, "input_tokens": 69322, "hit_rate": 0.9983266495484839, "ttft_median_ms": 186.60000000000002}
+{"case": "prefix_gemini_0", "opening": true, "passed": true, "input_tokens": 17248, "cached": 13, "ttft_ms": 7027.26}
+{"case": "prefix_gemini_1", "opening": false, "passed": true, "input_tokens": 17281, "cached": 17252, "ttft_ms": 221.19}
+{"case": "prefix_gemini_2", "opening": false, "passed": true, "input_tokens": 17314, "cached": 17285, "ttft_ms": 184.74}
+{"case": "prefix_gemini_3", "opening": false, "passed": true, "input_tokens": 17347, "cached": 17318, "ttft_ms": 157.18}
+{"case": "prefix_gemini_4", "opening": false, "passed": true, "input_tokens": 17380, "cached": 17351, "ttft_ms": 162.33}
+{"case": "prefix_gemini_followups", "passed": true, "turns": 4, "corpus_sha256": "76d5967b383791324f8ef9061c1c1084ee4a0f8e4771fe895f3b7b94d2ce6803", "cached": 69206, "input_tokens": 69322, "hit_rate": 0.9983266495484839, "ttft_median_ms": 173.53500000000003}

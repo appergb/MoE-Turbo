@@ -1,0 +1,240 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+index 3f6953a..a30e20e 100644
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -36,6 +36,7 @@
+ #include <mutex>
+ #include <numeric>
+ #include "moe_turbo_reserve.hpp"
++#include "moe_turbo_team.hpp"
+ #include "moe_turbo_worker_tail.hpp"
+ #include <utility>
+ 
+@@ -858,14 +859,28 @@ void Workers::loop(int i) {
+             if (cur_.load(std::memory_order_acquire)) {
+                 busy.store(1);
+                 Batch* b = cur_.load();
+-                if (b) ran = drain(*b, placement.reserve());
++                if (b) {
++                    if (b->team) {
++                        ran = moe_turbo::scheduling::drain_team_helper(
++                            *b->team, [&] { return placement.reserve(); },
++                            [](const moe_turbo::scheduling::Stage& st, int task) {
++                                const bool prev = in_task;
++                                in_task = true;
++                                st.fn(st.ctx, task);
++                                in_task = prev;
++                            },
++                            [] { strata_cpu_pause(); }, [] { std::this_thread::yield(); });
++                    } else {
++                        ran = drain(*b, placement.reserve());
++                    }
++                }
+                 busy.store(0, std::memory_order_release);
+             }
++            seen = now;
+             if (ran) {
+                 idle = 0;
+                 continue;
+             }
+-            seen = now;
+         }
+         if (spin_us > 0) {
+             if (idle == 0) idle_t0 = std::chrono::steady_clock::now();
+@@ -915,6 +930,34 @@ void Workers::run(int n, const std::function<void(int)>& fn) {
+         while (w.on.load() != 0) strata_cpu_pause();
+ }
+ 
++void Workers::run_team(moe_turbo::scheduling::StageTeam& team) {
++    if (team.n_stages <= 0) return;
++    const auto invoke = [](const moe_turbo::scheduling::Stage& st, int task) {
++        const bool prev = in_task;
++        in_task = true;
++        st.fn(st.ctx, task);
++        in_task = prev;
++    };
++    if (in_task || th_.empty() || (team.n_stages == 1 && team.stages[0].n <= 1)) {
++        for (int s = 0; s < team.n_stages; ++s) {
++            auto& st = team.stages[static_cast<size_t>(s)];
++            for (int i = 0; i < st.n; ++i) invoke(st, i);
++        }
++        return;
++    }
++    const std::lock_guard<std::mutex> one(one_);
++    Batch b;
++    b.team = &team;
++    cur_.store(&b);
++    posted_.fetch_add(1);
++    if (sleepers_.load() > 0) posted_.notify_all();
++    moe_turbo::scheduling::drain_team_caller(
++        team, invoke, [&] { cur_.store(nullptr); },
++        [] { strata_cpu_pause(); }, [] { std::this_thread::yield(); });
++    for (Busy& w : busy_)
++        while (w.on.load() != 0) strata_cpu_pause();
++}
++
+ Aside::Aside() : th_([this] { loop(); }) {}
+ 
+ Aside::~Aside() {
+@@ -1114,6 +1157,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+     uint8_t* xlutup = any_lut_gu ? (own_lut_u ? x_lut_u.data() : xlutp) : nullptr;
+     float* xlscup = any_lut_gu ? (own_lut_u ? x_lsc_u.data() : xlscp) : nullptr;
+     float* xlxsup = any_lut_gu ? (own_lut_u ? x_lxs_u.data() : xlxsp) : nullptr;
++    const bool cold_team = moe_turbo::scheduling::cold_team_enabled() && !cpu_prof_enabled();
+     const ActFn act_from = tg.act, au_from = tu.act;
+     const auto quantize = [&](int t) {
+         const float* xt = x + (size_t) t * n_embd;
+@@ -1130,10 +1174,12 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+             }
+         }
+     };
+-    if (rows <= kRowsOnCaller)
+-        for (int t = 0; t < rows; ++t) quantize(t);
+-    else
+-        workers.run(rows, quantize);
++    if (!cold_team) {
++        if (rows <= kRowsOnCaller)
++            for (int t = 0; t < rows; ++t) quantize(t);
++        else
++            workers.run(rows, quantize);
++    }
+     const size_t au_step = own_act ? au_bytes : a_bytes;
+     float* const dylp = use_scales ? dy_lat.data() : nullptr;
+     float* const dyhp = use_scales ? dy_hid.data() : nullptr;
+@@ -1160,20 +1206,24 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         float* dyp = dy;
+         prep_sign(nb * 32, 1, &ap, &qpp, &dyp);
+     };
+-    if (use_scales) {
+-        const auto fill_row = [&](int t) {
+-            const int nb = nb_lat;
+-            if (use_x2_up)
+-                prep_one(actp + (size_t) t * a_bytes, nb, qplp + (size_t) t * (size_t) nb * 32,
+-                         dylp + (size_t) t * (size_t) nb, sdlp + (size_t) t * (size_t) nb * 32);
+-            else
+-                fill_dy(actp + (size_t) t * a_bytes, nb, dylp + (size_t) t * (size_t) nb);
+-        };
++    const auto fill_row = [&](int t) {
++        const int nb = nb_lat;
++        if (use_x2_up)
++            prep_one(actp + (size_t) t * a_bytes, nb, qplp + (size_t) t * (size_t) nb * 32,
++                     dylp + (size_t) t * (size_t) nb, sdlp + (size_t) t * (size_t) nb * 32);
++        else
++            fill_dy(actp + (size_t) t * a_bytes, nb, dylp + (size_t) t * (size_t) nb);
++    };
++    if (!cold_team && use_scales) {
+         if (rows <= kRowsOnCaller)
+             for (int t = 0; t < rows; ++t) fill_row(t);
+         else
+             workers.run(rows, fill_row);
+     }
++    const auto prep_task = [&](int t) {
++        quantize(t);
++        if (use_scales && any_raw_gu) fill_row(t);
++    };
+ 
+     const double prof_t1 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
+     // The uses of one expert next to each other (by), and where each expert's run of them starts (run).
+@@ -1189,7 +1239,9 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+     static thread_local std::vector<int> order;
+     order.resize((size_t) n_run);
+     std::iota(order.begin(), order.end(), 0);
+-    if (late)
++    if (cold_team)
++        moe_turbo::scheduling::order_runs(order, run, by, late);
++    else if (late)
+         std::stable_partition(order.begin(), order.end(), [&](int u) { return !late[by[(size_t) run[(size_t) u]]]; });
+ 
+     float* hp = h.data();
+@@ -1229,7 +1281,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+     const bool nvfp4_u = nvfp4_on && (u_type == 40) && (n_embd > 0) && ((n_embd % 64) == 0);
+     const bool nvfp4_down = nvfp4_on && (d_type == 40) && (n_ff > 0) && ((n_ff % 64) == 0);
+     const int first = meanwhile ? 1 : 0;   // task 0, so it is taken at once
+-    workers.run(first + n_run * gu_tasks, [&](int t) {
++    const int gu_n = first + n_run * gu_tasks;
++    const auto gu_task = [&](int t) {
+         if (t < first) return (*meanwhile)();
+         t -= first;
+         const int u = orderp[t / gu_tasks], i0 = runp[u], i1 = runp[u + 1];
+@@ -1402,9 +1455,12 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                         fill_dy(hq_dst, nb_hid, dyhp + (size_t) j * (size_t) nb_hid);
+                 }
+             }
+-    });
+-
+-    const double prof_t2 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
++    };
++    double prof_t2 = prof_t1;
++    if (!cold_team) {
++        workers.run(gu_n, gu_task);
++        prof_t2 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
++    }
+     static const bool multirow_down = [] {
+         const char* v = std::getenv("STRATA_EXPERIMENT_DOWN_MULTIROW");
+         return !(v && v[0] == '0');
+@@ -1415,7 +1471,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         if (ov > 0) d_per = std::min(ov, n_embd);
+     }
+     const int d_tasks = (n_embd + d_per - 1) / d_per;
+-    workers.run(d_tasks, [&](int t) {
++    const auto down_task = [&](int t) {
+         const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
+         const int span = r1 - r0;
+         if (any_lut_d) {
+@@ -1681,7 +1737,18 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                 out[(size_t) row * n_embd + r0 + q] = acc;
+             }
+         }
+-    });
++    };
++    if (!cold_team) {
++        workers.run(d_tasks, down_task);
++    } else {
++        const bool need_prep = rows > 0 && (any_raw_gu || any_lut_gu);
++        if (need_prep && rows == 1) prep_task(0);
++        moe_turbo::scheduling::StageTeam team;
++        if (need_prep && rows > 1) team.add(rows, prep_task);
++        if (gu_n > 0) team.add(gu_n, gu_task);
++        if (d_tasks > 0) team.add(d_tasks, down_task);
++        workers.run_team(team);
++    }
+     if (cpu_prof_enabled() && rows == 1 && use_sparse_down) {
+         const double prof_t3 = nemo_now_ms_local();
+         static std::atomic<int64_t> sp_calls{0}, sp_tot_s8{0}, sp_nz_s8{0}, sp_tot_b{0}, sp_nz_b{0};
+diff --git a/engine/src/poly/cpu_experts.hpp b/engine/src/poly/cpu_experts.hpp
+index 859ff3e..926171e 100644
+--- a/engine/src/poly/cpu_experts.hpp
++++ b/engine/src/poly/cpu_experts.hpp
+@@ -19,6 +19,10 @@
+ #include <thread>
+ #include <vector>
+ 
++namespace moe_turbo::scheduling {
++struct StageTeam;
++}  // namespace moe_turbo::scheduling
++
+ namespace strata::poly {
+ 
+ /// Runs fn(0..n-1) on the workers and the calling thread, and returns when all of them are done.  A call from
+@@ -31,7 +35,9 @@ public:
+     Workers& operator=(const Workers&) = delete;
+ 
+     void run(int n, const std::function<void(int)>& fn);
++    void run_team(moe_turbo::scheduling::StageTeam& team);
+     int threads() const { return (int) th_.size() + 1; }
++    uint32_t posted() const noexcept { return posted_.load(std::memory_order_relaxed); }
+     /// --pin-workers: worker i (not the calling thread) runs on CPU cpus[i % size] from now on.  The workers pinned;
+     /// 0 where the system has no way to (only Linux here).
+     int pin(const std::vector<int>& cpus);
+@@ -40,8 +46,9 @@ private:
+     // Every thread takes tasks from next and counts what it ran down from left once, when it finds no more: with a
+     // count down a task, and both counts in one cache line, an empty batch of 32 tasks took 11 us of 32 threads.
+     struct Batch {
+-        const std::function<void(int)>* fn;
+-        int n;
++        const std::function<void(int)>* fn = nullptr;
++        int n = 0;
++        moe_turbo::scheduling::StageTeam* team = nullptr;
+         alignas(64) std::atomic<int> next{0};
+         alignas(64) std::atomic<int> left{0};
+     };

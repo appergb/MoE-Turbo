@@ -4,3 +4,19 @@ Windows.md
 # OS generated files
 .DS_Store
 ._*
+
+# Local builds, upstream working copies, models and private runtime state
+/.work/
+/.venv/
+/.runtime/
+/build/
+/reports/
+/models-data/
+*.gguf
+*.safetensors
+*.safetensors.index.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/

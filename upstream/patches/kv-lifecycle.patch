@@ -1,0 +1,326 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -8222,7 +8222,7 @@
+ #endif
+         if (pos > 0) {
+             cover_pages(pos);   // paged BasinKV: copy_from() shares the cold blocks
+-            on_cover(pos);      // pre-ensure destination host-KV mirror chunks before mutating `to`
++            on_prepare_copy_seq(from, to, pos);   // pre-ensure destination host-KV mirror chunks before mutating `to`
+         }
+         // Re-fetch source pointers after cover_pages() in case kv_reclaim_hook_ touched sibling buffers.
+         if (seqs_[(size_t) from].pos < pos)
+@@ -8430,7 +8430,7 @@
+         }
+         if (pos > 0) {
+             cover_pages(pos);
+-            on_cover(pos);
++            on_prepare_copy_seq(from, to, pos);
+         }
+     }
+     if (any_pfx_changed) {
+@@ -8442,7 +8442,7 @@
+         for (int to : clean_dsts) {
+             hold(to);
+             cover_pages(pos);
+-            on_cover(pos);   // pre-ensure destination host-KV mirror chunks before Pass 2/3 mutations
++            on_prepare_copy_seq(from, to, pos);   // pre-ensure destination host-KV mirror chunks before Pass 2/3 mutations
+         }
+     }
+ #endif
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -1694,6 +1694,8 @@
+     /// A read's tokens, all of them, before its first call (read(), one sequence at pos_): an architecture may start
+     /// fetching what the calls will need of them.
+     virtual void read_begins(const int32_t* tokens, int n) { (void) tokens; (void) n; }
++    /// Optional hook called by copy_seq() / copy_seq_many() before mutating `to` to pre-reserve destination host state.
++    virtual void on_prepare_copy_seq(int from, int to, int64_t pos) { (void) from; (void) to; on_cover(pos); }
+     /// Optional hook called by copy_seq() to duplicate any architecture-private per-sequence host state.
+     virtual void on_copy_seq(int from, int to) { (void) from; (void) to; }
+     /// Optional batched hook called once by copy_seq_many() Pass 3 for all `dsts` when STRATA_METAL_COPY_SEQ_DF2_BATCH=1.
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -4801,13 +4801,14 @@
+ #endif
+ }
+ 
++void Qwen4::on_prepare_copy_seq(int from, int to, int64_t pos) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (!hk_tiers_.empty() && from != to && tier_for(from) && tier_for(to)) return;
++#endif
++    on_cover(pos);
++}
++
+ void Qwen4::on_copy_seq(int from, int to) {
+-#if defined(MOE_TURBO_WINDOWS_KV)
+-    if (!hk_tiers_.empty() && from != to) {
+-        if (auto* tier = tier_for(from)) tier->rewind(0, st_, kv_stream_);
+-        if (auto* tier = tier_for(to)) tier->rewind(0, st_, kv_stream_);
+-    }
+-#endif
+ #if defined(STRATA_GPU_METAL)
+     if (to == mtp_chain_bound_) {
+         mtp_chain_n_ = 0;
+@@ -4972,6 +4973,23 @@
+             if (kv_stream_) ck(cudaStreamSynchronize(cs(kv_stream_)), "copy_seq kv_stream");
+             sync_st("copy_seq host-KV");
+             bump_hk_epoch(to);
++            bool copied_tier = false;
++#if defined(MOE_TURBO_WINDOWS_KV)
++            if (auto* src_tier = tier_for(from); src_tier && tier_for(to)) {
++                try {
++                    tier_for(to)->copy_from(*src_tier, pos_, st_, kv_stream_);
++                } catch (const HkMirrorOutOfMemory& e) {
++                    pos_ = draft_pos_ = 0;
++                    ahead_pos_ = -1;
++                    throw KvFull(e.what());
++                } catch (...) {
++                    pos_ = draft_pos_ = 0;
++                    ahead_pos_ = -1;
++                    throw;
++                }
++                copied_tier = true;
++            }
++#endif
+             if (pos_ > 0) {
+                 const int need_chunks = (int) ((pos_ + kHkChunkRows - 1) / kHkChunkRows);
+                 if (hk_mirror_.allocated_chunks(to) < need_chunks)
+@@ -4985,8 +5003,10 @@
+                 const int np = hk_mirror_.n_planes();
+                 for (const CacheSlot& S : slots_) {
+                     if (S.hk_mirror_slot < 0) continue;
+-                    for (int p = 0; p < np; ++p)
+-                        hk_mirror_.copy_between_mirrors(from, to, S.hk_mirror_slot, p, 0, pos_);
++                    if (!copied_tier || !S.hk_ent) {
++                        for (int p = 0; p < np; ++p)
++                            hk_mirror_.copy_between_mirrors(from, to, S.hk_mirror_slot, p, 0, pos_);
++                    }
+                     if (blocks_[(size_t) S.il].idx_block > 0 && copy_ring_rows > 0) {
+                         const size_t src_r = (size_t) from * (size_t) ring;
+                         const size_t dst_r = (size_t) to * (size_t) ring;
+@@ -5018,12 +5038,6 @@
+ }
+ 
+ void Qwen4::on_copy_seq_many(int from, const std::vector<int>& dsts) {
+-#if defined(MOE_TURBO_WINDOWS_KV)
+-    if (!hk_tiers_.empty()) {
+-        if (auto* tier = tier_for(from)) tier->rewind(0, st_, kv_stream_);
+-        for (int to : dsts) if (auto* tier = tier_for(to)) tier->rewind(0, st_, kv_stream_);
+-    }
+-#endif
+     if (dsts.empty()) return;
+ #if defined(STRATA_GPU_METAL)
+     if (df2_ && metal_win_batch_df2_active() && !co_df2_deferred_upload_) {
+@@ -10788,7 +10802,7 @@
+ 
+ void Qwen4::on_keep_truncate(int64_t new_pos, int kept, int win) {
+ #if defined(MOE_TURBO_WINDOWS_KV)
+-    if (auto* tier = tier_for(bound_)) tier->rewind(new_pos - kv_ring() - kHkSlack, st_, kv_stream_);
++    if (auto* tier = tier_for(bound_)) tier->rewind(new_pos, st_, kv_stream_, /*keep_tail_slack=*/true);
+ #endif
+     if (new_pos < qsa_mc_hi_) qsa_mc_clear();
+     bool hk_cleared = false;
+@@ -17872,8 +17886,12 @@
+ void Qwen4::on_cover(int64_t end) {
+ #if defined(MOE_TURBO_WINDOWS_KV)
+     if (auto* tier = tier_for(bound_)) {
+-        tier->rewind(std::min(pos_, end), st_, kv_stream_);
+-        tier->trim(pos_, end, st_, kv_stream_);
++        try {
++            tier->cover(pos_, end, st_, kv_stream_);
++        } catch (const HkMirrorOutOfMemory& e) {
++            throw KvFull(e.what());
++        }
++        return;
+     }
+ #endif
+     if (batch_hostkv_on() && bound_ >= 0 && end > 0) ensure_hk_host_mirror(bound_, end);
+@@ -18230,9 +18248,6 @@
+ }
+ 
+ void Qwen4::restore_ring_range_batch(const CacheSlot& S, int seq, int64_t r_lo, int64_t r_hi, bool sync_q4) {
+-#if defined(MOE_TURBO_WINDOWS_KV)
+-    if (auto* tier = tier_for(seq)) tier->rewind(r_lo, st_, kv_stream_);
+-#endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int ring = kv_ring();
+     if (ring <= 0 || r_hi <= r_lo || S.hk_mirror_slot < 0 || !hk_mirror_.initialized()) return;
+@@ -18321,6 +18336,21 @@
+         uint8_t* vc = static_cast<uint8_t*>(dev_of(S.v_codes));
+         uint8_t* ks = static_cast<uint8_t*>(dev_of(S.k_scales));
+         uint8_t* vs = static_cast<uint8_t*>(dev_of(S.v_scales));
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (auto* tier = tier_for(seq)) {
++            if (tier->restore_ring(slot, r_lo, r_hi, ring,
++                    [&](int64_t, int p0, int m, const moe_turbo::kv::Planes& src) {
++                        ck(cudaMemcpy(kc + (size_t) (ring_base + p0) * crow, src[0], (size_t) m * crow,
++                                      cudaMemcpyHostToDevice), "restore ring kc");
++                        ck(cudaMemcpy(vc + (size_t) (ring_base + p0) * crow, src[1], (size_t) m * crow,
++                                      cudaMemcpyHostToDevice), "restore ring vc");
++                        ck(cudaMemcpy(ks + (size_t) (ring_base + p0) * srow, src[2], (size_t) m * srow,
++                                      cudaMemcpyHostToDevice), "restore ring ks");
++                        ck(cudaMemcpy(vs + (size_t) (ring_base + p0) * srow, src[3], (size_t) m * srow,
++                                      cudaMemcpyHostToDevice), "restore ring vs");
++                    })) return;
++        }
++#endif
+         for (int64_t r = r_lo; r < r_hi; ) {
+             const int p0 = (int) (r % ring);
+             const int c = hk_chunk_index(r), off = hk_chunk_offset(r);
+@@ -18344,6 +18374,17 @@
+         const size_t rb = (size_t) kv_stride * sizeof(uint16_t);
+         uint8_t* kp = static_cast<uint8_t*>(dev_of(S.keys));
+         uint8_t* vp = static_cast<uint8_t*>(dev_of(S.vals));
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (auto* tier = tier_for(seq)) {
++            if (tier->restore_ring(slot, r_lo, r_hi, ring,
++                    [&](int64_t, int p0, int m, const moe_turbo::kv::Planes& src) {
++                        ck(cudaMemcpy(kp + (size_t) (ring_base + p0) * rb, src[0], (size_t) m * rb,
++                                      cudaMemcpyHostToDevice), "restore ring keys");
++                        ck(cudaMemcpy(vp + (size_t) (ring_base + p0) * rb, src[1], (size_t) m * rb,
++                                      cudaMemcpyHostToDevice), "restore ring vals");
++                    })) return;
++        }
++#endif
+         for (int64_t r = r_lo; r < r_hi; ) {
+             const int p0 = (int) (r % ring);
+             const int c = hk_chunk_index(r), off = hk_chunk_offset(r);
+@@ -24139,8 +24180,25 @@
+     kv_cold_flush_all(/*already_synced=*/true);
+ #endif
+     prefetched_il_ = -1;
+-    if (pos <= 0) return;
+-    cover(pos);
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) {
++        if (pos <= 0) {
++            tier->reset(st_, kv_stream_);
++            return;
++        }
++        cover_pages(pos);
++        try {
++            tier->rewind(pos, st_, kv_stream_);
++            tier->ensure_unmanaged(pos);
++        } catch (const HkMirrorOutOfMemory& e) {
++            throw KvFull(e.what());
++        }
++    } else
++#endif
++    {
++        if (pos <= 0) return;
++        cover(pos);
++    }
+     const int64_t hot_lo = std::max<int64_t>(0, pos - ring);
+     const int kv_stride = n_kv_ * head_dim_;
+ #if defined(STRATA_GPU_METAL)
+@@ -25359,9 +25417,6 @@
+ #endif
+ 
+ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
+-#if defined(MOE_TURBO_WINDOWS_KV)
+-    if (auto* tier = tier_for(bound_)) tier->rewind(std::min(from, first), st_, kv_stream_);
+-#endif
+     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
+         throw std::logic_error("load_rows: the rows are outside what was saved");
+     qsa_mc_clear();
+@@ -25370,7 +25425,11 @@
+     if (n > 0 && seq_kv_cow_pfx_len(bound_) > 0 && first < seq_kv_cow_pfx_len(bound_))
+         materialize_bound_kv_cow_prefix(seq_kv_cow_pfx_len(bound_));
+ #endif
+-    cover(first + n);
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (tier_for(bound_)) cover_pages(first + n);
++    else
++#endif
++        cover(first + n);
+     if (batch_hostkv_on()) {
+         bump_hk_epoch(bound_);
+     } else if (hostkv_on()) {
+@@ -25715,6 +25774,37 @@
+                               (size_t) n, cudaMemcpyHostToDevice, "load rows");
+             src += (size_t) count * width;
+         };
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (batch_hostkv_on() && tier_for(bound_)) {
++            auto* tier = tier_for(bound_);
++            std::vector<int> layer_ids;
++            std::vector<moe_turbo::kv::ConstPlanes> tier_src;
++            struct UnmanagedCopy { int slot; moe_turbo::kv::ConstPlanes planes; };
++            std::vector<UnmanagedCopy> extra;
++            for (CacheSlot& B : slots_) {
++                if (!B.k_codes || B.hk_mirror_slot < 0) continue;
++                const uint8_t* kc = src + (size_t) (first - from) * crow; src += (size_t) count * crow;
++                const uint8_t* ks = src + (size_t) (first - from) * srow; src += (size_t) count * srow;
++                const uint8_t* vc = src + (size_t) (first - from) * crow; src += (size_t) count * crow;
++                const uint8_t* vs = src + (size_t) (first - from) * srow; src += (size_t) count * srow;
++                if (B.hk_ent) {
++                    layer_ids.push_back(B.hk_mirror_slot);
++                    tier_src.push_back({kc, vc, ks, vs});
++                } else {
++                    extra.push_back({B.hk_mirror_slot, {kc, vc, ks, vs}});
++                }
++            }
++            try {
++                tier->load_rows(first, n, layer_ids, tier_src, st_, kv_stream_);
++            } catch (const HkMirrorOutOfMemory& e) {
++                throw KvFull(e.what());
++            }
++            for (const auto& u : extra) {
++                for (int p = 0; p < 4; ++p)
++                    hk_mirror_.copy_to_host_chunks(bound_, u.slot, p, first, n, u.planes[(size_t) p]);
++            }
++        } else
++#endif
+         for (CacheSlot& B : slots_) {
+             if (!B.k_codes) continue;
+ #if defined(STRATA_GPU_METAL)
+@@ -25763,6 +25853,35 @@
+         const size_t row = (size_t) n_kv_ * head_dim_ * sizeof(uint16_t);
+         const size_t at = (size_t) first * row, bytes = (size_t) n * row;
+         const size_t sk = (size_t) (first - from) * row, all = (size_t) count * row;
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (ring > 0 && batch_hostkv_on() && tier_for(bound_)) {
++            auto* tier = tier_for(bound_);
++            std::vector<int> layer_ids;
++            std::vector<moe_turbo::kv::ConstPlanes> tier_src;
++            struct UnmanagedCopy { int slot; moe_turbo::kv::ConstPlanes planes; };
++            std::vector<UnmanagedCopy> extra;
++            for (CacheSlot& B : slots_) {
++                if (!B.keys || B.hk_mirror_slot < 0) continue;
++                const uint8_t* kp = src + sk; src += all;
++                const uint8_t* vp = src + sk; src += all;
++                if (B.hk_ent) {
++                    layer_ids.push_back(B.hk_mirror_slot);
++                    tier_src.push_back({kp, vp, nullptr, nullptr});
++                } else {
++                    extra.push_back({B.hk_mirror_slot, {kp, vp, nullptr, nullptr}});
++                }
++            }
++            try {
++                tier->load_rows(first, n, layer_ids, tier_src, st_, kv_stream_);
++            } catch (const HkMirrorOutOfMemory& e) {
++                throw KvFull(e.what());
++            }
++            for (const auto& u : extra) {
++                hk_mirror_.copy_to_host_chunks(bound_, u.slot, 0, first, n, u.planes[0]);
++                hk_mirror_.copy_to_host_chunks(bound_, u.slot, 1, first, n, u.planes[1]);
++            }
++        } else
++#endif
+         for (CacheSlot& B : slots_) {
+             if (!B.keys) continue;
+             if (ring > 0) {
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -333,6 +333,7 @@
+     bool try_bitplane_picks(const float* h, int rows, Likeliest* out) override;
+ #endif
+     void read_begins(const int32_t* tokens, int n) override;   // --ple-direct's prompt read-ahead
++    void on_prepare_copy_seq(int from, int to, int64_t pos) override;
+     void on_copy_seq(int from, int to) override;
+     void on_copy_seq_many(int from, const std::vector<int>& dsts) override;
+     void on_bind(int prev, int next) override;

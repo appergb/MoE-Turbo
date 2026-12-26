@@ -1,0 +1,16 @@
+{"case": "chat", "passed": true, "tokens": 3}
+{"case": "chat_stream", "passed": true, "frames": 5, "cached": 36}
+{"case": "responses", "passed": true}
+{"case": "responses_stream_continue", "passed": true, "frames": 13, "cached": 60}
+{"case": "tool", "passed": true}
+{"case": "tool_result", "passed": true}
+{"case": "image", "passed": true, "wall_ms": 2406, "cached": 0, "input_tokens": 88}
+{"case": "image_repeat", "passed": true, "wall_ms": 204, "cached": 87, "input_tokens": 88}
+{"case": "messages", "passed": true, "input_tokens": 37}
+{"case": "messages_stream", "passed": true}
+{"case": "video_red_to_blue", "passed": true, "tokens": 186}
+{"case": "video_blue_to_red", "passed": true, "tokens": 186}
+{"case": "generate_content", "passed": true}
+{"case": "generate_stream", "passed": true}
+{"case": "interactions", "passed": true}
+{"case": "interactions_stream", "passed": true, "frames": 10}

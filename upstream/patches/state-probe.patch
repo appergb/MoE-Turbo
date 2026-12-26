@@ -1,0 +1,654 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index f6dfab6..522edf2 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -17679,6 +17679,11 @@ void Engine::load(const Options& o) {
+     gpu::metal::set_scoped_residency(o.metal_balanced);
+ #endif
+     opt_ = o;
++    state_probe_.configure_from_env();
++    if (state_probe_.events_enabled()) {
++        opt_.graphs = false;
++        std::fprintf(stderr, "strata-poly: state probe: events mode runs without graphs (debug timing separated)\n");
++    }
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_SYCL) && \
+     !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__)
+     cuda_detail::cuda_autotune_validate_env();
+@@ -20431,6 +20436,88 @@ void Engine::save_state(uint8_t* dst) {
+     if (next_) next_->save_state(dst + card_state_bytes());
+ }
+ 
++
++// Debug-only strict state probe (MOE_TURBO_STATE_PROBE_DIR).  Runs only after a
++// request has completed (caller invokes it outside timed regions) and writes
++// the engine's own canonical snapshot bytes plus a deterministic manifest.
++// Nothing here is reached when the environment variable is unset.
++void Engine::state_probe_emit(const char* label) {
++    (void) label;
++    if (!state_probe_.active()) return;
++    const std::string& out_dir = state_probe_.dir();
++    try {
++        std::error_code ec;
++        std::filesystem::create_directories(std::filesystem::path(out_dir), ec);
++        if (ec) throw std::runtime_error("cannot create " + out_dir + ": " + ec.message());
++        const uint64_t k = state_probe_.next_emission();
++        const std::string suffix = k == 1 ? std::string() : ("." + std::to_string((unsigned long long) k));
++        const std::string state_path = out_dir + "/state" + suffix + ".bin";
++        const std::string rows_path = out_dir + "/rows" + suffix + ".bin";
++        const std::string events_path = out_dir + "/events" + suffix + ".jsonl";
++        const std::string meta_path = out_dir + "/meta" + suffix + ".json";
++        const size_t sb = state_bytes();
++        const size_t rb = row_bytes();
++        const int64_t n = pos();
++        const int64_t kProbeRowPiece = 256;
++        std::vector<uint8_t> state_buf(sb);
++        if (sb) save_state(state_buf.data());
++        {
++            FILE* f = std::fopen(state_path.c_str(), "wb");
++            if (!f) throw std::runtime_error("cannot open " + state_path);
++            const bool ok = sb == 0 || std::fwrite(state_buf.data(), 1, sb, f) == sb;
++            if (std::fclose(f) != 0 || !ok) throw std::runtime_error("cannot write " + state_path);
++        }
++        uint64_t rows_written = 0;
++        {
++            FILE* f = std::fopen(rows_path.c_str(), "wb");
++            if (!f) throw std::runtime_error("cannot open " + rows_path);
++            bool ok = true;
++            if (rb > 0 && n > 0) {
++                for (int64_t first = 0; first < n && ok;) {
++                    const int64_t m = std::min<int64_t>(kProbeRowPiece, n - first);
++                    std::vector<uint8_t> row_buf((size_t) m * rb);
++                    save_rows(first, m, row_buf.data());
++                    ok = std::fwrite(row_buf.data(), 1, row_buf.size(), f) == row_buf.size();
++                    rows_written += (uint64_t) row_buf.size();
++                    first += m;
++                }
++            }
++            if (std::fclose(f) != 0 || !ok) throw std::runtime_error("cannot write " + rows_path);
++        }
++        if (state_probe_.events_enabled()) {
++            if (!StateProbe::write_text_file(events_path, state_probe_.event_log()))
++                throw std::runtime_error("cannot write " + events_path);
++        } else {
++            std::error_code ignore;
++            std::filesystem::remove(std::filesystem::path(events_path), ignore);
++        }
++        StateProbeCaptureInfo info;
++        info.emission = k;
++        info.position = n;
++        info.state_bytes = sb;
++        info.rows_bytes = rows_written;
++        info.row_bytes = rb;
++        info.row_piece_rows = kProbeRowPiece;
++        info.kv_format = kv_format();
++        info.row_format_tag = row_format_tag();
++        info.checkpoint_dtype = strata::poly::checkpoint_dtype_name(checkpoint_dtype());
++        info.checkpoint_packed = checkpoint_packed();
++        info.events_enabled = state_probe_.events_enabled();
++        info.event_count = state_probe_.event_count();
++        info.event_overflow = state_probe_.event_overflow();
++        info.layout_json = state_probe_layout_json();
++        if (!StateProbe::write_text_file(meta_path, StateProbe::capture_meta_json(info)))
++            throw std::runtime_error("cannot write " + meta_path);
++        std::fprintf(stderr,
++                     "strata-poly: state probe: wrote %s (position=%lld state=%zu rows=%llu events=%s count=%llu%s)\n",
++                     meta_path.c_str(), (long long) n, sb, (unsigned long long) rows_written,
++                     info.events_enabled ? "on" : "off", (unsigned long long) info.event_count,
++                     info.event_overflow ? " OVERFLOW" : "");
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "strata-poly: state probe failed: %s\n", e.what());
++    }
++}
++
+ void Engine::save_raw_state(uint8_t* dst) {
+     OnCard here(device_, split_);
+     heal_draft_gap();
+@@ -25076,6 +25163,10 @@ void Engine::route_consensus(const Layer& L, const float* scores_base, int m, in
+ 
+ void Engine::route_host_batch(const Layer& L, int il, int at, int m, bool allow_spread, int* ids_of, float* w_of,
+                               int stride) {
++    const auto note_probe = [&] {
++        if (state_probe_.events_enabled() && m == 1 && !recording_ && !in_step_)
++            state_probe_.record_router(il, pos_ + at, ids_of, w_of, n_used_);
++    };
+     if (step_ids_) {
+         const size_t base = (size_t) (step_ids_ - h_ids_);
+         for (int t = 0; t < m; ++t) {
+@@ -25083,10 +25174,12 @@ void Engine::route_host_batch(const Layer& L, int il, int at, int m, bool allow_
+             std::copy(h_ids_ + from, h_ids_ + from + n_used_, ids_of + (size_t) t * stride);
+             std::copy(h_wts_ + from, h_wts_ + from + n_used_, w_of + (size_t) t * stride);
+         }
++        note_probe();
+         return;
+     }
+     if (consensus_routing_active(il, m)) {
+         route_consensus(L, h_rl_ + (size_t) at * n_expert_, m, ids_of, w_of, stride);
++        note_probe();
+         return;
+     }
+     const bool spread = allow_spread && m > 1 && opt_.cache_bias <= 0.f &&
+@@ -25103,6 +25196,7 @@ void Engine::route_host_batch(const Layer& L, int il, int at, int m, bool allow_
+     };
+     if (spread) workers_->run(m, route_row);
+     else for (int t = 0; t < m; ++t) route_row(t);
++    note_probe();
+ }
+ 
+ // The call's experts from pool_'s slots.  One not there takes the slot pool_victim() gives and goes on
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 9198fdd..d58ae69 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -18,6 +18,7 @@
+ #include "bulk_pin_mirror.hpp"
+ #endif
+ #include "checkpoint_dtype.hpp"
++#include "state_probe.hpp"
+ #include "cpu_experts.hpp"
+ #include "inference/experts/lens/runtime.hpp"
+ #include "inference/experts/runahead/runtime.hpp"
+@@ -1059,6 +1060,11 @@ public:
+     size_t raw_state_bytes() const { return card_raw_state_bytes() + (next_ ? next_->raw_state_bytes() : 0); }
+     size_t row_bytes() const { return card_row_bytes() + (next_ ? next_->row_bytes() : 0); }
+     virtual std::string row_format_tag() const { return next_ ? next_->row_format_tag() : std::string{}; }
++    /// Debug-only strict state probe (MOE_TURBO_STATE_PROBE_DIR): writes deterministic snapshot bytes
++    /// and metadata from the existing save_state()/save_rows() path.  No-op unless enabled in load().
++    void state_probe_emit(const char* label = nullptr);
++    /// State layout manifest for state_probe_emit(); "{}" for architectures without one.
++    virtual std::string state_probe_layout_json() const { return "{}"; }
+     /// The bytes of the mapped files that the cards' expert caches hold, on every card.
+     size_t cached_file_bytes() const;
+     size_t covering(int pct) const;
+@@ -3533,6 +3539,7 @@ protected:
+     int buf_rows_ = 1;           ///< the tokens the scratch's layout is for: rows_, or fewer (use_scratch())
+     float* state_ = nullptr;     ///< every recurrent layer's state; with a draft block, hn_'s first row
+     size_t state_n_ = 0, rec_n_ = 0;   ///< all of it, and the recurrent layers' part
++    StateProbe state_probe_;           ///< opt-in debug state probe (inactive unless env set)
+     size_t state_dev_n_ = 0, rec_dev_n_ = 0;   ///< compact device float-unit counts (alloc, copy, reset, snap_)
+     // The draft block reads the model's output for the token before each of its tokens.  Row 0 is the output of
+     // the last token of the sequence, and the outputs of the tokens of the call under way follow it.
+diff --git a/engine/src/poly/logits_dump.cpp b/engine/src/poly/logits_dump.cpp
+index bbaacc2..4e98929 100644
+--- a/engine/src/poly/logits_dump.cpp
++++ b/engine/src/poly/logits_dump.cpp
+@@ -542,6 +542,7 @@ int main(int argc, char** argv) {
+                      (long long) st.deferred_experts, e->cached_experts(), e->total_experts(),
+                      (e->total_experts() > 0 && e->cached_experts() == e->total_experts()) ? "true" : "false",
+                      e->cached_gib());
++        e->state_probe_emit("logits_dump");
+         return 0;
+     } catch (const std::exception& x) {
+         std::fprintf(stderr, "poly_logits_dump: %s\n", x.what());
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index 7f16157..1e0e585 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -10068,6 +10068,7 @@ int serve(Session& ss) {
+                     (long long) r.resume, hits, hits + misses, (long long) r.read,
+                     reader_metrics_tail(engine, /*allow_sync=*/true).c_str());
+         std::fflush(stdout);
++        if (admit < 0) engine.state_probe_emit("serve");
+         engine.trim();
+         maybe_emit_cache();
+         ss.kept.release();
+@@ -10858,6 +10859,7 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
+             (long long) st.lens_issued, (long long) st.lens_issued_match, (long long) st.lens_issued_miss, ipct,
+             (long long) st.lens_degraded, (long long) st.lens_read_bytes);
+     }
++    ss.engine.state_probe_emit("once");
+     return 0;
+ }
+ 
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -10447,6 +10447,8 @@
+ #if defined(STRATA_GPU_METAL)
+     if (gated_done) *gated_done = all_metal_gated;
+ #endif
++    if (n == 1 && state_probe_.events_enabled() && !recording_ && !in_step_)
++        probe_qsa_capture(B, pos);
+ }
+ 
+ void Qwen4::attn_run_stream(Block& B, CacheSlot& S, int slot_idx, int64_t pos, int n) {
+@@ -12491,6 +12493,8 @@
+             lin(B.wo, att_, ao_, n);
+         }
+     }
++    if (n == 1 && use_qsa && !batch_hostkv_on() && state_probe_.events_enabled() && !recording_ && !in_step_)
++        probe_qsa_capture(B, pos);
+ }
+ 
+ void Qwen4::attn_rows(Block& B, CacheSlot& S, int, int n, bool store_only) {
+@@ -18090,6 +18094,8 @@
+     const int32_t* cnt_in = sel_count ? sel_count : qsa_sel_count_;
+     const int ring = kv_ring();
+     const int ring_base = seq * ring;
++    if (n == 1 && m == 1 && state_probe_.events_enabled() && !recording_ && !in_step_)
++        probe_qsa_capture(blocks_[(size_t) CS.il], pos, ids_in, cnt_in, at);
+     const int cache_base = hk_cache_base();
+     Q4HkSharedLayer L;
+     hk_shared_planes(CS, seq, L);
+@@ -21165,6 +21171,7 @@
+     if (hip_routed_layer_ == il && hip_routed_rows_ == n && ids == d_ids_ && w == d_wts_) {
+         hip_routed_layer_ = -1;
+         hip_routed_rows_ = 0;
++        probe_route_card(il, n, ids, w);
+         return true;
+     }
+ #endif
+@@ -21172,19 +21179,23 @@
+     if (!is_batched && consensus_routing_active(il, n) && d_slots_ && !h_slots_.empty()) {
+         route_rows_consensus(rl_, layer_d_slots(il), n_expert_, n_used_, n, 1.f,
+                              opt_.cache_bias, opt_.consensus_bias, opt_.cache_bias_from_rank, true, 0.f, ids, w, st_);
++        probe_route_card(il, n, ids, w);
+         return true;
+     }
+     if (opt_.cache_bias > 0.f && cache_b_ && !all_cached() && !is_batched && n < kStageRows) {
+         route_rows_card(n, kGateSoftmaxLogitAdd, 1.f, cache_b_ + (size_t) il * n_expert_, nullptr, true, 0.f, ids, w,
+                         opt_.cache_bias_from_rank);
++        probe_route_card(il, n, ids, w);
+         return true;
+     }
+     if (is_batched && prefill_bias_active(n) && prefill_cache_b_) {
+         route_rows_card(n, kGateSoftmaxLogitAdd, 1.f, prefill_cache_b_ + (size_t) il * n_expert_, nullptr, true, 0.f,
+                         ids, w);
++        probe_route_card(il, n, ids, w);
+         return true;
+     }
+     route_rows_card(n, 0, 1.f, nullptr, nullptr, true, 0.f, ids, w);
++    probe_route_card(il, n, ids, w);
+     return true;
+ }
+ 
+@@ -23312,6 +23323,163 @@
+     }
+ }
+ 
++// ---- Debug-only strict state probe (MOE_TURBO_STATE_PROBE_DIR[_EVENTS]) ----
++
++void Qwen4::probe_route_card(int il, int n, int32_t* ids, float* w) {
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
++    !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
++    if (!state_probe_.events_enabled() || recording_ || in_step_ || n != 1 || n_used_ <= 0 || !ids || !w) return;
++    try {
++        ck(cudaStreamSynchronize(cs(st_)), "state probe router sync");
++        std::vector<int32_t> hid((size_t) n_used_);
++        std::vector<float> hw((size_t) n_used_);
++        ck(cudaMemcpy(hid.data(), ids, (size_t) n_used_ * sizeof(int32_t), cudaMemcpyDefault),
++           "state probe router ids");
++        ck(cudaMemcpy(hw.data(), w, (size_t) n_used_ * sizeof(float), cudaMemcpyDefault),
++           "state probe router weights");
++        state_probe_.record_router(il, pos_, hid.data(), hw.data(), n_used_);
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "strata-poly: state probe router capture skipped: %s\n", e.what());
++    }
++#else
++    (void) il; (void) n; (void) ids; (void) w;
++#endif
++}
++
++void Qwen4::probe_qsa_capture(const Block& B, int64_t pos, const int32_t* ids, const int32_t* count,
++                              const long long* at) {
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
++    !defined(STRATA_HIP_GFX906) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIPCC__)
++    if (!state_probe_.events_enabled() || recording_ || in_step_ || pos < 0) return;
++    if (!ids) ids = qsa_sel_ids_;
++    if (!count) count = qsa_sel_count_;
++    if (basinkv_on() || B.gdn || B.idx_block <= 0 || !ids || !count || qsa_sel_cap_ <= 0) return;
++    const int il = (int) (&B - blocks_.data());
++    if (il < 0 || il >= (int) blocks_.size()) return;
++    try {
++        ck(cudaStreamSynchronize(cs(st_)), "state probe qsa sync");
++        int32_t cnt = 0;
++        if (at) ck(cudaMemcpy(&pos, at, sizeof pos, cudaMemcpyDeviceToHost), "state probe qsa position");
++        ck(cudaMemcpy(&cnt, count, sizeof cnt, cudaMemcpyDeviceToHost), "state probe qsa count");
++        if (cnt < 0 || cnt > qsa_sel_cap_) {
++            std::fprintf(stderr, "strata-poly: state probe qsa count %d outside [0,%d]\n", (int) cnt, qsa_sel_cap_);
++            return;
++        }
++        std::vector<int32_t> blocks((size_t) cnt);
++        if (cnt > 0)
++            ck(cudaMemcpy(blocks.data(), ids, (size_t) cnt * sizeof(int32_t), cudaMemcpyDeviceToHost),
++               "state probe qsa blocks");
++        state_probe_.record_qsa(il, pos, blocks.data(), (int) cnt);
++    } catch (const std::exception& e) {
++        std::fprintf(stderr, "strata-poly: state probe qsa capture skipped: %s\n", e.what());
++    }
++#else
++    (void) B; (void) pos;
++#endif
++}
++
++std::string Qwen4::state_probe_layout_json() const {
++    std::string j;
++    char buf[320];
++    j.reserve(8192);
++    auto num = [&](const char* key, long long v) {
++        const int n = std::snprintf(buf, sizeof buf, "  \"%s\": %lld,\n", key, v);
++        if (n > 0) j.append(buf, (size_t) n);
++    };
++    auto str = [&](const char* key, const char* v) {
++        const int n = std::snprintf(buf, sizeof buf, "  \"%s\": \"%s\",\n", key, v);
++        if (n > 0) j.append(buf, (size_t) n);
++    };
++    auto boolean = [&](const char* key, bool v) {
++        const int n = std::snprintf(buf, sizeof buf, "  \"%s\": %s,\n", key, v ? "true" : "false");
++        if (n > 0) j.append(buf, (size_t) n);
++    };
++    j += "{\n";
++    str("arch", "qwen4");
++    num("n_layer", n_layer_);
++    num("n_embd", n_embd_);
++    num("n_vocab", n_vocab_);
++    num("state_n_floats", (long long) state_n_);
++    num("rec_n_floats", (long long) rec_n_);
++    num("draft_h_floats", draft_ ? (long long) draft_h_floats() : 0LL);
++    num("extra_bytes", (long long) extra_bytes_);
++    num("n_gdn_slots", n_gdn_slots_);
++    num("idx_dim", idx_dim_);
++    num("conv_dim", conv_dim_);
++    num("v_heads", v_heads_);
++    num("s_dim", s_dim_);
++    boolean("gdn_state_bf16", gdn_state_bf16_);
++    boolean("compact_idx_save", compact_idx_save_);
++    j += "  \"sections\": [";
++    bool first = true;
++    auto sep = [&] {
++        if (!first) j += ",";
++        first = false;
++    };
++    for (const CacheSlot& S : slots_) {
++        if (!runs(S.il)) continue;
++        const Block& B = blocks_[(size_t) S.il];
++        if (S.pass == 0 && B.has_ple) {
++            sep();
++            const int n = std::snprintf(
++                buf, sizeof buf,
++                "\n    {\"kind\":\"ple_hist\",\"layer\":%d,\"pass\":%d,\"offset_floats\":%lld,\"floats\":%lld}",
++                S.il, S.pass, (long long) ple_logical_off_,
++                (long long) ple_hist_len_ * (long long) hc_dim_);
++            if (n > 0) j.append(buf, (size_t) n);
++        }
++        if (B.gdn) {
++            sep();
++            int n = std::snprintf(
++                buf, sizeof buf,
++                "\n    {\"kind\":\"conv\",\"layer\":%d,\"pass\":%d,\"offset_floats\":%lld,\"floats\":%lld}",
++                S.il, S.pass, (long long) S.logical_past_off, (long long) 3 * (long long) conv_dim_);
++            if (n > 0) j.append(buf, (size_t) n);
++            sep();
++            n = std::snprintf(
++                buf, sizeof buf,
++                "\n    {\"kind\":\"gdn_recurrent\",\"layer\":%d,\"pass\":%d,\"offset_floats\":%lld,\"floats\":%lld}",
++                S.il, S.pass, (long long) S.logical_s_off,
++                (long long) ((size_t) v_heads_ * (size_t) s_dim_ * (size_t) s_dim_));
++            if (n > 0) j.append(buf, (size_t) n);
++        }
++    }
++    if (draft_ && draft_h_floats() > 0) {
++        sep();
++        const int n = std::snprintf(
++            buf, sizeof buf, "\n    {\"kind\":\"draft_hidden\",\"offset_floats\":%lld,\"floats\":%d}",
++            (long long) rec_n_, draft_h_floats());
++        if (n > 0) j.append(buf, (size_t) n);
++    }
++    j += "\n  ],\n  \"extra_sections\": [";
++    first = true;
++    if (has_ple_ && ple_layer_ >= 0 && runs(ple_layer_)) {
++        sep();
++        const int n = std::snprintf(
++            buf, sizeof buf,
++            "\n    {\"kind\":\"ple_prev_tokens\",\"offset_bytes\":%lld,\"bytes\":%lld}",
++            (long long) ple_extra_off_, (long long) (ple_ngram_ - 1) * (long long) sizeof(int32_t));
++        if (n > 0) j.append(buf, (size_t) n);
++    }
++    for (const CacheSlot& S : slots_) {
++        if (!runs(S.il)) continue;
++        const Block& B = blocks_[(size_t) S.il];
++        const bool has_idx_extra =
++            B.idx_block > 0 && (!basinkv_on() || (basinkv_qsa_on() && S.il < n_layer_));
++        if (B.gdn || !has_idx_extra || idx_dim_ <= 0 || !S.idx_raw_ring) continue;
++        const size_t rows = compact_idx_slot(B) ? (size_t) B.idx_block : (size_t) (B.idx_block - 1);
++        const size_t bytes = rows * (size_t) idx_dim_ * sizeof(float);
++        sep();
++        const int n = std::snprintf(
++            buf, sizeof buf,
++            "\n    {\"kind\":\"qsa_index_tail\",\"layer\":%d,\"pass\":%d,\"offset_bytes\":%lld,\"bytes\":%lld}",
++            S.il, S.pass, (long long) S.extra_off, (long long) bytes);
++        if (n > 0) j.append(buf, (size_t) n);
++    }
++    j += "\n  ]\n}\n";
++    return j;
++}
++
+ // ---- State & Cache Serialization (Conversations / Checkpoints) ----
+ 
+ void Qwen4::save_run(int il, int64_t pos, uint8_t* dst) { save_slots(il, pass_of(il), pos, dst); }
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -63,6 +63,7 @@
+     void prompt_begins(const int32_t* tokens, int64_t pos0, int64_t total_n) override;
+     size_t card_row_bytes() const override;
+     std::string row_format_tag() const override;
++    std::string state_probe_layout_json() const override;
+     void save_card_rows(int64_t first, int64_t n, uint8_t* dst) override;
+     void load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) override;
+     bool sees() const override { return true; }
+@@ -725,6 +726,9 @@
+     void save_ple_state_at(const Block& B, int64_t pos, uint8_t* dst);
+     void save_gdn_state_at(const CacheSlot& S, uint8_t* dst);
+     void save_qsa_idx_state_at(const Block& B, const CacheSlot& S, int64_t pos, uint8_t* dst);
++    void probe_route_card(int il, int n, int32_t* ids, float* w);
++    void probe_qsa_capture(const Block& B, int64_t pos, const int32_t* ids = nullptr,
++                           const int32_t* count = nullptr, const long long* at = nullptr);
+ 
+     GrWeights load_gr(int il, const char* prefix, bool need_inject);
+     Dev load_hc_norm(const TensorInfo* t, const std::string& name);
+diff --git a/engine/src/poly/state_probe.hpp b/engine/src/poly/state_probe.hpp
+new file mode 100644
+index 0000000..a2cb7ca
+--- /dev/null
++++ b/engine/src/poly/state_probe.hpp
+@@ -0,0 +1,200 @@
++// src/poly/state_probe.hpp - opt-in DEBUG state verification probe helpers.
++//
++// Enabled only when MOE_TURBO_STATE_PROBE_DIR is set to a non-empty directory.
++// The probe is read-only with respect to the engine's computation: it records
++// exact snapshot bytes produced by the existing save_state()/save_rows() path
++// and, when MOE_TURBO_STATE_PROBE_EVENTS=1 is also set, a host-side journal of
++// routing and QSA block selections.  With the environment unset every call
++// site is a single boolean check and production behavior is untouched.
++#pragma once
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <string>
++
++namespace strata::poly {
++
++/// Deterministic metadata for one emitted probe capture.  Contains no
++/// timestamps, paths, pointers, random values or telemetry.
++struct StateProbeCaptureInfo {
++    uint64_t emission = 0;
++    int64_t position = 0;
++    uint64_t state_bytes = 0;
++    uint64_t rows_bytes = 0;
++    uint64_t row_bytes = 0;
++    int64_t row_piece_rows = 256;
++    int kv_format = 0;
++    std::string row_format_tag;
++    std::string checkpoint_dtype;
++    bool checkpoint_packed = false;
++    bool events_enabled = false;
++    uint64_t event_count = 0;
++    bool event_overflow = false;
++    std::string layout_json = "{}";
++};
++
++class StateProbe {
++public:
++    StateProbe() = default;
++
++    /// Reads the opt-in environment once at Engine::load().  Never throws.
++    void configure_from_env() {
++        events_enabled_ = false;
++        max_events_ = 1000000;
++        emission_ = 0;
++        event_count_ = 0;
++        event_overflow_ = false;
++        event_lines_.clear();
++        dir_.clear();
++        const char* dir = std::getenv("MOE_TURBO_STATE_PROBE_DIR");
++        if (!dir || !*dir) return;
++        dir_ = dir;
++        const char* ev = std::getenv("MOE_TURBO_STATE_PROBE_EVENTS");
++        events_enabled_ = ev && ev[0] == '1' && ev[1] == '\0';
++        const char* lim = std::getenv("MOE_TURBO_STATE_PROBE_MAX_EVENTS");
++        if (lim && *lim) {
++            char* end = nullptr;
++            const long long v = std::strtoll(lim, &end, 10);
++            if (end && *end == '\0' && v > 0 && v <= 100000000LL) max_events_ = (uint64_t) v;
++        }
++    }
++
++    bool active() const noexcept { return !dir_.empty(); }
++    bool events_enabled() const noexcept { return !dir_.empty() && events_enabled_; }
++    const std::string& dir() const noexcept { return dir_; }
++    uint64_t next_emission() noexcept { return ++emission_; }
++    uint64_t event_count() const noexcept { return event_count_; }
++    bool event_overflow() const noexcept { return event_overflow_; }
++    const std::string& event_log() const noexcept { return event_lines_; }
++    /// Append a single-token routing decision.  Host-side arrays only; the
++    /// caller obtains them from the existing routing path (host route result
++    /// or a synchronous D2H copy of a card route result in events mode).
++    void record_router(int layer, int64_t position, const int32_t* ids, const float* weights, int n_used) {
++        if (!events_enabled_ || layer < 0 || position < 0 || n_used <= 0 || !ids || !weights) return;
++        std::string line;
++        line.reserve(128 + (size_t) n_used * 16);
++        char head[128];
++        const int hn = std::snprintf(head, sizeof head,
++                                     "{\"type\":\"router\",\"layer\":%d,\"position\":%lld,\"ids\":[",
++                                     layer, (long long) position);
++        if (hn > 0) line.append(head, (size_t) hn);
++        for (int k = 0; k < n_used; ++k) {
++            if (k) line.push_back(',');
++            line += std::to_string(ids[k]);
++        }
++        line += "],\"weight_bits\":[";
++        for (int k = 0; k < n_used; ++k) {
++            uint32_t bits = 0;
++            std::memcpy(&bits, &weights[k], sizeof bits);
++            if (k) line.push_back(',');
++            char h[12];
++            const int n = std::snprintf(h, sizeof h, "\"%08x\"", (unsigned) bits);
++            if (n > 0) line.append(h, (size_t) n);
++        }
++        line += "]}";
++        append_line(line);
++    }
++
++    /// Append one QSA block selection (blocks in the order the selector
++    /// returned them, only the valid prefix of length `count`).
++    void record_qsa(int layer, int64_t position, const int32_t* blocks, int count) {
++        if (!events_enabled_ || layer < 0 || position < 0 || count < 0 || (count > 0 && !blocks)) return;
++        std::string line;
++        line.reserve(96 + (size_t) count * 8);
++        char head[144];
++        const int hn = std::snprintf(head, sizeof head,
++                                     "{\"type\":\"qsa\",\"layer\":%d,\"position\":%lld,\"count\":%d,\"blocks\":[",
++                                     layer, (long long) position, count);
++        if (hn > 0) line.append(head, (size_t) hn);
++        for (int k = 0; k < count; ++k) {
++            if (k) line.push_back(',');
++            line += std::to_string(blocks[k]);
++        }
++        line += "]}";
++        append_line(line);
++    }
++
++    static std::string json_escape(const std::string& s) {
++        std::string out;
++        out.reserve(s.size() + 8);
++        for (const unsigned char c : s) {
++            switch (c) {
++                case '"': out += "\\\""; break;
++                case '\\': out += "\\\\"; break;
++                case '\b': out += "\\b"; break;
++                case '\f': out += "\\f"; break;
++                case '\n': out += "\\n"; break;
++                case '\r': out += "\\r"; break;
++                case '\t': out += "\\t"; break;
++                default:
++                    if (c < 0x20) {
++                        char buf[8];
++                        std::snprintf(buf, sizeof buf, "\\u%04x", (unsigned) c);
++                        out += buf;
++                    } else {
++                        out.push_back((char) c);
++                    }
++            }
++        }
++        return out;
++    }
++
++    /// Builds the deterministic meta.json payload for one capture.
++    static std::string capture_meta_json(const StateProbeCaptureInfo& in) {
++        std::string j;
++        j.reserve(256 + in.layout_json.size());
++        j += "{\n";
++        j += "  \"format\": \"moe-turbo-state-probe\",\n";
++        j += "  \"version\": 1,\n";
++        j += "  \"emission\": " + std::to_string((unsigned long long) in.emission) + ",\n";
++        j += "  \"position\": " + std::to_string((long long) in.position) + ",\n";
++        j += "  \"state_bytes\": " + std::to_string((unsigned long long) in.state_bytes) + ",\n";
++        j += "  \"rows_bytes\": " + std::to_string((unsigned long long) in.rows_bytes) + ",\n";
++        j += "  \"row_bytes\": " + std::to_string((unsigned long long) in.row_bytes) + ",\n";
++        j += "  \"row_piece_rows\": " + std::to_string((long long) in.row_piece_rows) + ",\n";
++        j += "  \"kv_format\": " + std::to_string((int) in.kv_format) + ",\n";
++        j += "  \"row_format_tag\": \"" + json_escape(in.row_format_tag) + "\",\n";
++        j += "  \"checkpoint_dtype\": \"" + json_escape(in.checkpoint_dtype) + "\",\n";
++        j += "  \"checkpoint_packed\": " + std::string(in.checkpoint_packed ? "true" : "false") + ",\n";
++        j += "  \"events_enabled\": " + std::string(in.events_enabled ? "true" : "false") + ",\n";
++        j += "  \"event_count\": " + std::to_string((unsigned long long) in.event_count) + ",\n";
++        j += "  \"event_overflow\": " + std::string(in.event_overflow ? "true" : "false") + ",\n";
++        j += "  \"layout\": " + (in.layout_json.empty() ? std::string("{}") : in.layout_json) + "\n";
++        j += "}\n";
++        return j;
++    }
++
++    static bool write_text_file(const std::string& path, const std::string& text) {
++        std::ofstream out(path, std::ios::binary | std::ios::trunc);
++        if (!out) return false;
++        if (!text.empty()) out.write(text.data(), (std::streamsize) text.size());
++        out.flush();
++        const bool ok = out.good();
++        out.close();
++        return ok && !out.fail();
++    }
++
++private:
++    void append_line(const std::string& line) {
++        if (event_count_ >= max_events_) {
++            event_overflow_ = true;
++            return;
++        }
++        event_lines_ += line;
++        event_lines_.push_back('\n');
++        ++event_count_;
++    }
++
++    bool events_enabled_ = false;
++    uint64_t max_events_ = 1000000;
++    uint64_t event_count_ = 0;
++    bool event_overflow_ = false;
++    uint64_t emission_ = 0;
++    std::string dir_;
++    std::string event_lines_;
++};
++
++}  // namespace strata::poly

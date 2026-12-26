@@ -1,0 +1,201 @@
+{
+  "diagnostic_only": true,
+  "scope": "process_including_warmup",
+  "cpu_gpu_overlap": true,
+  "gpu_ack_wait_ms": 6361.0368,
+  "gpu_payload_merge_ms": 670.398464,
+  "gpu_wait_fraction": 0.9046569528368767,
+  "gpu_return_calls": 44508,
+  "cpu_dispatch_calls": 44508,
+  "cpu_routes_per_group": 1.2737360117488428,
+  "cpu_logical_weight_bytes": 739280961536,
+  "cpu_stage_ms": {
+    "prep": 351.6515,
+    "gate": 6920.5419,
+    "down": 5044.069
+  },
+  "gpu_by_rows": [
+    {
+      "rows": 1,
+      "calls": 1296,
+      "bytes": 10616832,
+      "wait_ns": 82609152,
+      "merge_ns": 6251520,
+      "longest_ns": 6765568
+    },
+    {
+      "rows": 2,
+      "calls": 8231,
+      "bytes": 134856704,
+      "wait_ns": 646016000,
+      "merge_ns": 61381632,
+      "longest_ns": 4444160
+    },
+    {
+      "rows": 3,
+      "calls": 9144,
+      "bytes": 224722944,
+      "wait_ns": 921303040,
+      "merge_ns": 96031744,
+      "longest_ns": 7235584
+    },
+    {
+      "rows": 4,
+      "calls": 6455,
+      "bytes": 211517440,
+      "wait_ns": 956130304,
+      "merge_ns": 85175296,
+      "longest_ns": 8018944
+    },
+    {
+      "rows": 5,
+      "calls": 4583,
+      "bytes": 187719680,
+      "wait_ns": 687088640,
+      "merge_ns": 75688960,
+      "longest_ns": 4034560
+    },
+    {
+      "rows": 6,
+      "calls": 4716,
+      "bytes": 231800832,
+      "wait_ns": 823487488,
+      "merge_ns": 89686016,
+      "longest_ns": 4409344
+    },
+    {
+      "rows": 7,
+      "calls": 3021,
+      "bytes": 173236224,
+      "wait_ns": 546492416,
+      "merge_ns": 63581184,
+      "longest_ns": 5009408
+    },
+    {
+      "rows": 8,
+      "calls": 5782,
+      "bytes": 378929152,
+      "wait_ns": 1233765376,
+      "merge_ns": 138078208,
+      "longest_ns": 5001216
+    },
+    {
+      "rows": 12,
+      "calls": 40,
+      "bytes": 3932160,
+      "wait_ns": 11772928,
+      "merge_ns": 1364992,
+      "longest_ns": 893952
+    },
+    {
+      "rows": 15,
+      "calls": 1240,
+      "bytes": 152371200,
+      "wait_ns": 452371456,
+      "merge_ns": 53158912,
+      "longest_ns": 2871296
+    }
+  ],
+  "cpu_by_rows": [
+    {
+      "rows": 1,
+      "calls": 1296,
+      "routes": 3962,
+      "groups": 3962,
+      "weight_bytes": 8338759680,
+      "prep_ns": 2525600,
+      "gate_ns": 87054200,
+      "down_ns": 71439800
+    },
+    {
+      "rows": 2,
+      "calls": 8231,
+      "routes": 42493,
+      "groups": 37015,
+      "weight_bytes": 77514276864,
+      "prep_ns": 17815600,
+      "gate_ns": 713640300,
+      "down_ns": 587117100
+    },
+    {
+      "rows": 3,
+      "calls": 9144,
+      "routes": 66378,
+      "groups": 53557,
+      "weight_bytes": 112522625024,
+      "prep_ns": 30097300,
+      "gate_ns": 1013273900,
+      "down_ns": 818121600
+    },
+    {
+      "rows": 4,
+      "calls": 6455,
+      "routes": 57638,
+      "groups": 45031,
+      "weight_bytes": 94857330688,
+      "prep_ns": 27033200,
+      "gate_ns": 1002059100,
+      "down_ns": 723231400
+    },
+    {
+      "rows": 5,
+      "calls": 4583,
+      "routes": 46121,
+      "groups": 36424,
+      "weight_bytes": 77179625472,
+      "prep_ns": 51695800,
+      "gate_ns": 749941700,
+      "down_ns": 539339800
+    },
+    {
+      "rows": 6,
+      "calls": 4716,
+      "routes": 58419,
+      "groups": 44373,
+      "weight_bytes": 94055120896,
+      "prep_ns": 67478600,
+      "gate_ns": 900137300,
+      "down_ns": 615118200
+    },
+    {
+      "rows": 7,
+      "calls": 3021,
+      "routes": 38462,
+      "groups": 30621,
+      "weight_bytes": 65159118848,
+      "prep_ns": 34760600,
+      "gate_ns": 608633400,
+      "down_ns": 435583400
+    },
+    {
+      "rows": 8,
+      "calls": 5782,
+      "routes": 90980,
+      "groups": 70635,
+      "weight_bytes": 150792437760,
+      "prep_ns": 78895300,
+      "gate_ns": 1366233500,
+      "down_ns": 918090400
+    },
+    {
+      "rows": 12,
+      "calls": 40,
+      "routes": 1012,
+      "groups": 820,
+      "weight_bytes": 1760616448,
+      "prep_ns": 306300,
+      "gate_ns": 13932900,
+      "down_ns": 9572700
+    },
+    {
+      "rows": 15,
+      "calls": 1240,
+      "routes": 39465,
+      "groups": 26873,
+      "weight_bytes": 57101049856,
+      "prep_ns": 41043200,
+      "gate_ns": 465635600,
+      "down_ns": 326454600
+    }
+  ]
+}

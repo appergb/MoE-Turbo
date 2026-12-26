@@ -1,0 +1,118 @@
+{
+  "effect12-aggregate-ring": {
+    "pair": "state-effect12-off-effect12-aggregate-ring.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: agg-async-ring: win=1 layers=40 empty=0 chunks=370 sbs=748 seg_sbs=57 dedup=21 experts=8031 htod_mib=16074.0 htod_ops=740 cap_saved_mib=370.0 copy_ms=641.81 stage_wait_ms=1048.21 enq_wait_ms=1543.57 kicks=740 max_q=3 last_fb=env-disabled"
+    ]
+  },
+  "effect12-cold-runahead": {
+    "pair": "state-effect12-off-effect12-cold-runahead.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: cold-runahead: issued=64 hit=0 waste=64 pending=0 hit_pct=0.0% read_bytes=1903696616 (next=40358912 same=1863337704) plans=63 skipped_breaker=504 skipped_busy=0 skipped_hot=0 skipped_invalid=0 skipped_dedup=0 preempt=271 breaker=open trips=3 probes=2 recov=0"
+    ]
+  },
+  "effect12-gdn-prefill": {
+    "pair": "state-effect12-off-effect12-gdn-prefill.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: gdn_prefill fused=480 fallback=0 last_rows=1023 last_heads=32"
+    ]
+  },
+  "spec12-branch-stress": {
+    "pair": "state-spec12-linear-spec12-branch-stress.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: branch-verify: rounds=74 branched=0 linear=74 alt_hits=0 alt_tok=0 spine_tok=0 avg_nodes=0.00 avg_budget=0.00"
+    ]
+  },
+  "spec12-branch-verify": {
+    "pair": "state-spec12-linear-spec12-branch-verify.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: branch-verify: rounds=74 branched=0 linear=74 alt_hits=0 alt_tok=0 spine_tok=0 avg_nodes=0.00 avg_budget=0.00"
+    ]
+  },
+  "spec12-cold-runahead": {
+    "pair": "state-spec12-linear-spec12-cold-runahead.json",
+    "captured_binary": "8efd74d2c32791ba1c45f231e0b84b840bddb98ab63d54fc839ed2c0edd7695f",
+    "counters": [
+      "moe-turbo: cold-runahead: issued=9338 hit=5826 waste=3512 pending=0 hit_pct=62.4% read_bytes=40178353912 (next=9825812480 same=30352541432) plans=3020 skipped_breaker=0 skipped_busy=0 skipped_hot=0 skipped_invalid=0 skipped_dedup=0 preempt=0 breaker=closed trips=0 probes=0 recov=0"
+    ]
+  },
+  "gdn-device": {
+    "diagnostic_only": true,
+    "ctest": [
+      "[PASS] rows=1 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=3 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=15 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=16 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=17 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=31 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=33 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=63 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=65 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=255 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1023 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1024 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1025 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=2047 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=2049 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=17 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1023 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1024 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1025 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] all-zero rows=1 v_heads=48 bitwise output/history/state",
+      "[PASS] all-zero rows=33 v_heads=32 bitwise output/history/state",
+      "[PASS] zero-input/nonzero-state rows=17 v_heads=48 bitwise output/history/state",
+      "[PASS] zero-input/nonzero-state rows=1024 v_heads=48 bitwise output/history/state",
+      "[PASS] cross-window recovery calls=1024+1024+17+1+15+33 bitwise output/history/state",
+      "[PASS] invalid shape falls back without fused launch",
+      "[PERF] rows=1024 v_heads=32 control=4.838 ms fused=4.936 ms speedup=0.980x",
+      "[PERF] rows=1023 v_heads=32 control=0.593 ms fused=0.723 ms speedup=0.820x",
+      "[PERF] rows=1024 v_heads=48 control=0.735 ms fused=0.952 ms speedup=0.772x"
+    ],
+    "extended": [
+      "[PASS] rows=1 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=3 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=15 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=16 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=17 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=31 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=33 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=63 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=65 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=255 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1023 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1024 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1025 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=2047 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=2049 v_heads=48 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=17 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1023 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1024 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] rows=1025 v_heads=32 bitwise output/history/state + fused branch (2 launches, 78400 B smem)",
+      "[PASS] all-zero rows=1 v_heads=48 bitwise output/history/state",
+      "[PASS] all-zero rows=33 v_heads=32 bitwise output/history/state",
+      "[PASS] zero-input/nonzero-state rows=17 v_heads=48 bitwise output/history/state",
+      "[PASS] zero-input/nonzero-state rows=1024 v_heads=48 bitwise output/history/state",
+      "[PASS] cross-window recovery calls=1024+1024+17+1+15+33 bitwise output/history/state",
+      "[PASS] invalid shape falls back without fused launch",
+      "[PERF] rows=1024 v_heads=32 control=4.844 ms fused=5.019 ms speedup=0.965x",
+      "[PERF] rows=1023 v_heads=32 control=0.593 ms fused=0.725 ms speedup=0.818x",
+      "[PERF] rows=1024 v_heads=48 control=0.732 ms fused=0.951 ms speedup=0.770x",
+      "[PERF] rows=4096 v_heads=32 control=3.948 ms fused=4.568 ms speedup=0.864x"
+    ]
+  },
+  "natural12-ring": {
+    "cumulative_checkpoints": [
+      "moe-turbo: agg-async-ring: win=1 layers=40 empty=0 chunks=416 sbs=680 seg_sbs=77 dedup=4 experts=8897 htod_mib=17878.0 htod_ops=832 cap_saved_mib=370.0 copy_ms=2857.89 stage_wait_ms=207.00 enq_wait_ms=2950.98 kicks=832 max_q=3 last_fb=env-disabled",
+      "moe-turbo: agg-async-ring: win=2 layers=80 empty=0 chunks=842 sbs=1491 seg_sbs=142 dedup=10 experts=17947 htod_mib=36057.0 htod_ops=1684 cap_saved_mib=740.0 copy_ms=4003.34 stage_wait_ms=1318.80 enq_wait_ms=4986.14 kicks=1684 max_q=3 last_fb=env-disabled",
+      "moe-turbo: agg-async-ring: win=3 layers=120 empty=0 chunks=1275 sbs=2186 seg_sbs=221 dedup=12 experts=26989 htod_mib=54208.8 htod_ops=2550 cap_saved_mib=1110.0 copy_ms=4795.91 stage_wait_ms=2462.40 enq_wait_ms=6803.36 kicks=2550 max_q=3 last_fb=env-disabled",
+      "moe-turbo: agg-async-ring: win=4 layers=160 empty=0 chunks=1704 sbs=2891 seg_sbs=298 dedup=14 experts=35922 htod_mib=72126.1 htod_ops=3408 cap_saved_mib=1480.0 copy_ms=5661.49 stage_wait_ms=3548.21 enq_wait_ms=8633.22 kicks=3408 max_q=3 last_fb=env-disabled"
+    ]
+  }
+}

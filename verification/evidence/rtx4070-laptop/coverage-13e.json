@@ -1,0 +1,371 @@
+{
+  "scope": "diagnostic_captures_and_microbenchmarks",
+  "production_exe_sha256": "18bdbc0bcb83b453287577835ca009771e43890e8d3dabc4b738c9c635e2d173",
+  "probe_exe_sha256": "196268e21d7eb0b757e2267cfcb5b9cdcbd01a83a79a2355ee5245f14501ca39",
+  "cpu_bench_exe_sha256": "e2538cc716779df834c22008c5f188cbbc79e23086aa04a19bcef542ad194ff2",
+  "device_ctest_sha256": "8d75515a3f395e4d345d1ff0953fcb91a526ddf9f48d03039723bd340d854c49",
+  "passed": [
+    "gather_check",
+    "gdn_prefill_check",
+    "gdn_striped_check",
+    "residual_check",
+    "dynamic_screen_replay",
+    "expert_handoff",
+    "expert_return",
+    "tiles_check_cuda",
+    "short_rows_check_cuda",
+    "short_rows_check_0",
+    "tiles_check_0",
+    "projection_check_0",
+    "short_rows_check_1",
+    "tiles_check_1",
+    "projection_check_1",
+    "q8_columns_1",
+    "q8_columns_3",
+    "q8_columns_5",
+    "q8_columns_8"
+  ],
+  "residual": [
+    {
+      "operation": "norm write 1024 (hook)",
+      "baseline_ms": 0.4695,
+      "candidate_ms": 0.4792
+    },
+    {
+      "operation": "gate_mean 1024",
+      "baseline_ms": 0.3164,
+      "candidate_ms": 0.3184
+    },
+    {
+      "operation": "full GR chain 1024",
+      "baseline_ms": 1.2611,
+      "candidate_ms": 0.9825
+    }
+  ],
+  "identity": {
+    "epoch13-base": {
+      "trace": [
+        "MTRES kind=init mode=gated loan_batches=1 loan_init=0 swap_lag=1 init_cap=0 pool_cap_mib=0 vpool_mib=4010 arena_mib=4009 cached=2009 set_fnv=d7576d50bbe7cfe2 slot_fnv=9711421476e0d7a2",
+        "MTRES kind=reset seq=0 next_req=1 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=reset seq=0 next_req=2 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=593494016 cached=2009->1752 set_fnv=ddce96c6c66b2a6b slot_fnv=5d34bbb53b932e33",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=356515840 cached=1752->1598 set_fnv=9f6bd01c9c632cd3 slot_fnv=3133c715171dc1eb",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=67108864 cached=1598->1569 set_fnv=e515b7a5f47b4f74 slot_fnv=9df5a2b57c4b5e5c",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=811597824 cached=1569->1217 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30",
+        "MTRES kind=loan_begin seq=0 req=2 entries=598 batches=10 loan_fnv=025a5d6df16829fb cached=1217 coming=598 set_fnv=a38d677acaa76128",
+        "MTRES kind=epoch seq=1 req=2 step=1 pos=16383 rows=1 cached=1217 coming=598 loan=0/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30 coming_fnv=250ba197ceb5a713",
+        "MTRES kind=epoch seq=2 req=2 step=2 pos=16384 rows=4 cached=1281 coming=534 loan=64/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a123cf979c4f66e5 slot_fnv=c62fc7e42e22c70d coming_fnv=33f62efc5f3d7902",
+        "MTRES kind=epoch seq=3 req=2 step=3 pos=16385 rows=4 cached=1345 coming=470 loan=128/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=bd2f9ce606bf207f slot_fnv=df59023cab88cf3f coming_fnv=7f0f944a8a60f734",
+        "MTRES kind=epoch seq=4 req=2 step=4 pos=16389 rows=4 cached=1409 coming=406 loan=192/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a871a43625b1f070 slot_fnv=fdef3b582e247ac8 coming_fnv=98a6526cfc0fa70f",
+        "MTRES kind=epoch seq=5 req=2 step=5 pos=16390 rows=4 cached=1473 coming=342 loan=256/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=9acedfa090284bec slot_fnv=a99be57b14499254 coming_fnv=479d51a79a932b5f",
+        "MTRES kind=epoch seq=6 req=2 step=6 pos=16391 rows=2 cached=1537 coming=278 loan=320/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=d03f08f970ec8678 slot_fnv=61780622ecd85270 coming_fnv=56f6ab014588375b",
+        "MTRES kind=epoch seq=7 req=2 step=7 pos=16393 rows=2 cached=1601 coming=214 loan=384/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=7f5aabef67ec5c84 slot_fnv=efdf96707a27228c coming_fnv=1d84e0f533cc9e87",
+        "MTRES kind=epoch seq=8 req=2 step=8 pos=16394 rows=2 cached=1665 coming=150 loan=448/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=64cfd7e7bb1f5908 slot_fnv=4bdab7283f491750 coming_fnv=6f9c501d3d38633f",
+        "MTRES kind=epoch seq=9 req=2 step=9 pos=16396 rows=3 cached=1729 coming=86 loan=512/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=2e6b8d07b24b0184 slot_fnv=ce2c3c815066ccd4 coming_fnv=f4471a867d9924b3",
+        "MTRES kind=epoch seq=10 req=2 step=10 pos=16399 rows=2 cached=1793 coming=22 loan=576/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=e48c965c52a4a2d5 slot_fnv=dee6911ae88609dd coming_fnv=0bf27448b76a809a",
+        "MTRES kind=epoch seq=11 req=2 step=11 pos=16400 rows=1 cached=1751 coming=64 loan=0/0 swap_land=0 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=62254bf232b1c634 slot_fnv=1806ac01d3c4bd34 coming_fnv=062345ee852f27ae",
+        "MTRES kind=epoch seq=12 req=2 step=12 pos=16401 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=f3aab287689699c2 slot_fnv=f1916360e61c48b2 coming_fnv=bc28d64303991ff2",
+        "MTRES kind=epoch seq=13 req=2 step=13 pos=16403 rows=4 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=8fbda482e1f8dfe7 slot_fnv=9270a30025e932df coming_fnv=a29be3d83fc8f704",
+        "MTRES kind=epoch seq=14 req=2 step=14 pos=16407 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=8a2cc04ff22175c6 slot_fnv=2516521a34c61a4e coming_fnv=2e3e5117364bc42c",
+        "MTRES kind=epoch seq=15 req=2 step=15 pos=16409 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=6ecfabf24b11f7ed slot_fnv=5a543de0d782b83d coming_fnv=eee6405864ae27db",
+        "MTRES kind=epoch seq=16 req=2 step=16 pos=16410 rows=1 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=a9a52ed22db500c3 slot_fnv=09064f5f4be02053 coming_fnv=7d99514d6642a8e7",
+        "MTRES kind=epoch seq=17 req=2 step=17 pos=16411 rows=4 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=da11a444199c6945 slot_fnv=aeead193b3ecd5b5 coming_fnv=47770a955d4ac348",
+        "MTRES kind=epoch seq=18 req=2 step=18 pos=16415 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=888ecc8886e7dc4f slot_fnv=1a3c896e188c5c4f coming_fnv=36a9a6562d07f9f2",
+        "MTRES kind=epoch seq=19 req=2 step=19 pos=16416 rows=1 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=4f59453dd86022c0 slot_fnv=56c8e58f4209ed08 coming_fnv=ddad943125124558",
+        "MTRES kind=epoch seq=20 req=2 step=20 pos=16417 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=2ad0979e5edf0bd4 slot_fnv=417806dafe18c77c coming_fnv=4607459123706769",
+        "MTRES kind=epoch seq=21 req=2 step=21 pos=16419 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=1 set_fnv=7c08d2747bdd0962 slot_fnv=1ee73bbd0936e16a coming_fnv=0ff0a9ac31e1882a",
+        "MTRES kind=epoch seq=22 req=2 step=22 pos=16422 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=e8f73d82d7c3509b slot_fnv=65c509853238426b coming_fnv=8bf6819bc78a6a89",
+        "MTRES kind=epoch seq=23 req=2 step=23 pos=16423 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=d16971a3229d35b1 slot_fnv=64ce5e9390fa33f1 coming_fnv=ea5dc7d2f45dfaa9",
+        "MTRES kind=epoch seq=24 req=2 step=24 pos=16424 rows=3 cached=1759 coming=56 loan=0/0 swap_land=64 swap_disp=56 swap_held=0 rank_hit=1 set_fnv=49db39ddb0a73d46 slot_fnv=e9f3bc73d56bb21e coming_fnv=7e253c21d9261f30",
+        "MTRES kind=epoch seq=25 req=2 step=25 pos=16425 rows=3 cached=1760 coming=55 loan=0/0 swap_land=56 swap_disp=55 swap_held=0 rank_hit=1 set_fnv=834c3f67096fa72c slot_fnv=83ad1c1d04998cec coming_fnv=2bf733f5501f62d1",
+        "MTRES kind=epoch seq=26 req=2 step=26 pos=16428 rows=4 cached=1786 coming=29 loan=0/0 swap_land=55 swap_disp=29 swap_held=0 rank_hit=0 set_fnv=2d47d4706471157a slot_fnv=4b6e1dfd741554ca coming_fnv=958974050f4cdafc",
+        "MTRES kind=epoch seq=27 req=2 step=27 pos=16432 rows=2 cached=1799 coming=16 loan=0/0 swap_land=29 swap_disp=16 swap_held=0 rank_hit=0 set_fnv=e340f38219177658 slot_fnv=f5490b6ffef3a2b0 coming_fnv=b6d215f37be82b93",
+        "MTRES kind=epoch seq=28 req=2 step=28 pos=16434 rows=2 cached=1805 coming=10 loan=0/0 swap_land=16 swap_disp=10 swap_held=0 rank_hit=1 set_fnv=eacf9bd165bff0ff slot_fnv=061fb5df4601220f coming_fnv=c7bd263af9c05e65",
+        "MTRES kind=epoch seq=29 req=2 step=29 pos=16436 rows=8 cached=1797 coming=18 loan=0/0 swap_land=10 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=3be5bbd87a5b58ed slot_fnv=1d092785d9da716d coming_fnv=412d4fd789993668",
+        "MTRES kind=epoch seq=30 req=2 step=30 pos=16444 rows=2 cached=1775 coming=40 loan=0/0 swap_land=18 swap_disp=40 swap_held=0 rank_hit=0 set_fnv=6c03f4117839265f slot_fnv=105d25f0d83bac9f coming_fnv=1ef956ef23606c97",
+        "MTRES kind=epoch seq=31 req=2 step=31 pos=16446 rows=3 cached=1800 coming=15 loan=0/0 swap_land=40 swap_disp=15 swap_held=0 rank_hit=0 set_fnv=c3f6468b2b85c765 slot_fnv=d4ad87b2d58bdd05 coming_fnv=c86e7a6310843c42",
+        "MTRES kind=epoch seq=32 req=2 step=32 pos=16449 rows=1 cached=1803 coming=12 loan=0/0 swap_land=15 swap_disp=12 swap_held=0 rank_hit=0 set_fnv=f4fb474e72fc6a74 slot_fnv=6df584bf3e39466c coming_fnv=b39d493b9e0647e6",
+        "MTRES kind=epoch seq=33 req=2 step=33 pos=16450 rows=4 cached=1812 coming=3 loan=0/0 swap_land=12 swap_disp=3 swap_held=0 rank_hit=0 set_fnv=23cbd1390cf5ffd7 slot_fnv=9d9f629a9f214447 coming_fnv=bce4d78c8d15dc23",
+        "MTRES kind=epoch seq=34 req=2 step=34 pos=16453 rows=5 cached=1792 coming=23 loan=0/0 swap_land=3 swap_disp=23 swap_held=0 rank_hit=0 set_fnv=001f43f252ec0ace slot_fnv=9a2e3506e2e15f86 coming_fnv=561528407e718a91",
+        "MTRES kind=epoch seq=35 req=2 step=35 pos=16457 rows=3 cached=1781 coming=34 loan=0/0 swap_land=23 swap_disp=34 swap_held=0 rank_hit=0 set_fnv=d68249ad93081942 slot_fnv=3d571b8220ed3c62 coming_fnv=8b0ef591529034f3",
+        "MTRES kind=epoch seq=36 req=2 step=36 pos=16460 rows=3 cached=1798 coming=17 loan=0/0 swap_land=34 swap_disp=17 swap_held=0 rank_hit=1 set_fnv=2f2f88a7364fa44b slot_fnv=c0291408c29dcc83 coming_fnv=80ff30eb35d2066f",
+        "MTRES kind=epoch seq=37 req=2 step=37 pos=16463 rows=3 cached=1809 coming=6 loan=0/0 swap_land=17 swap_disp=6 swap_held=0 rank_hit=1 set_fnv=4fc2561ac923be9b slot_fnv=d369e904ed2cee43 coming_fnv=29de84ea4c428947",
+        "MTRES kind=epoch seq=38 req=2 step=38 pos=16465 rows=2 cached=1814 coming=1 loan=0/0 swap_land=6 swap_disp=1 swap_held=0 rank_hit=0 set_fnv=b3c5cd4776af6bde slot_fnv=8f2cadbc84b28f36 coming_fnv=0831ed07b4ea688c",
+        "MTRES kind=epoch seq=39 req=2 step=39 pos=16467 rows=3 cached=1810 coming=5 loan=0/0 swap_land=1 swap_disp=5 swap_held=0 rank_hit=0 set_fnv=72c4be916ce81e9e slot_fnv=833ab1a43766fb16 coming_fnv=5cc8c260bcf32f05",
+        "MTRES kind=epoch seq=40 req=2 step=40 pos=16468 rows=2 cached=1800 coming=15 loan=0/0 swap_land=5 swap_disp=15 swap_held=0 rank_hit=0 set_fnv=c523282586eaffd6 slot_fnv=8e383ec489752dfe coming_fnv=bd6b573bbd31877e",
+        "MTRES kind=epoch seq=41 req=2 step=41 pos=16470 rows=4 cached=1797 coming=18 loan=0/0 swap_land=15 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=f11314dd5a5c9459 slot_fnv=46dc1fd7336ca089 coming_fnv=2c1309484b948500",
+        "MTRES kind=epoch seq=42 req=2 step=42 pos=16474 rows=3 cached=1803 coming=12 loan=0/0 swap_land=18 swap_disp=12 swap_held=0 rank_hit=0 set_fnv=d32e2a3ed5e5ad31 slot_fnv=a343cc82a5cba019 coming_fnv=37cec4d400d8e197",
+        "MTRES kind=epoch seq=43 req=2 step=43 pos=16477 rows=3 cached=1812 coming=3 loan=0/0 swap_land=12 swap_disp=3 swap_held=0 rank_hit=1 set_fnv=c769cc1eb90ff64f slot_fnv=5e42cdded4fb90b7 coming_fnv=5d30b89c3af29b10",
+        "MTRES kind=epoch seq=44 req=2 step=44 pos=16480 rows=8 cached=1812 coming=3 loan=0/0 swap_land=3 swap_disp=3 swap_held=0 rank_hit=0 set_fnv=16a7c4dad49a2a85 slot_fnv=78319ca06fbfd115 coming_fnv=41bfb8954905297e",
+        "MTRES kind=epoch seq=45 req=2 step=45 pos=16488 rows=3 cached=1805 coming=10 loan=0/0 swap_land=3 swap_disp=10 swap_held=0 rank_hit=0 set_fnv=b68748ed915f2b88 slot_fnv=676eff91eadfb8b8 coming_fnv=1bf337a7a5aff90b",
+        "MTRES kind=epoch seq=46 req=2 step=46 pos=16489 rows=5 cached=1811 coming=4 loan=0/0 swap_land=10 swap_disp=4 swap_held=0 rank_hit=0 set_fnv=3a6f16af7704a8a7 slot_fnv=86310bea8e3b2497 coming_fnv=a273c2ba53cf2474",
+        "MTRES kind=epoch seq=47 req=2 step=47 pos=16494 rows=3 cached=1807 coming=8 loan=0/0 swap_land=4 swap_disp=8 swap_held=0 rank_hit=0 set_fnv=a3aee0fbaeffe1ab slot_fnv=e6e0576f5776b62b coming_fnv=c6e1d8ea52fd5c96",
+        "MTRES kind=epoch seq=48 req=2 step=48 pos=16497 rows=4 cached=1813 coming=2 loan=0/0 swap_land=8 swap_disp=2 swap_held=0 rank_hit=0 set_fnv=cd688552d0992843 slot_fnv=3157d4ec8097c2db coming_fnv=1932cc96e246343d",
+        "MTRES kind=epoch seq=49 req=2 step=49 pos=16498 rows=3 cached=1809 coming=6 loan=0/0 swap_land=2 swap_disp=6 swap_held=0 rank_hit=0 set_fnv=3b188299302734a4 slot_fnv=cab9519e06a78ecc coming_fnv=10ff774cc090bc90",
+        "MTRES kind=epoch seq=50 req=2 step=50 pos=16501 rows=3 cached=1805 coming=10 loan=0/0 swap_land=6 swap_disp=10 swap_held=0 rank_hit=1 set_fnv=9b824b28aab6a955 slot_fnv=b75f1715e14c38dd coming_fnv=9cd72cd107b9a7a3",
+        "MTRES kind=epoch seq=51 req=2 step=51 pos=16502 rows=3 cached=1803 coming=12 loan=0/0 swap_land=10 swap_disp=12 swap_held=0 rank_hit=1 set_fnv=128802bf38da6957 slot_fnv=8bdd7c6a7de883af coming_fnv=31456b8dd67b7927",
+        "MTRES kind=epoch seq=52 req=2 step=52 pos=16503 rows=3 cached=1804 coming=11 loan=0/0 swap_land=12 swap_disp=11 swap_held=0 rank_hit=1 set_fnv=95e42d011646903d slot_fnv=a5b669fb9a58b2e5 coming_fnv=ed4bbfff6ecb41d6",
+        "MTRES kind=epoch seq=53 req=2 step=53 pos=16506 rows=4 cached=1808 coming=7 loan=0/0 swap_land=11 swap_disp=7 swap_held=0 rank_hit=0 set_fnv=e225db28115ae9a7 slot_fnv=68137fcd69346117 coming_fnv=02bf89f3793fa67a",
+        "MTRES kind=epoch seq=54 req=2 step=54 pos=16509 rows=4 cached=1808 coming=7 loan=0/0 swap_land=7 swap_disp=7 swap_held=0 rank_hit=1 set_fnv=3a1f6b87fe475ab4 slot_fnv=2a59feeec259ad8c coming_fnv=73828fe63c69a9f8",
+        "MTRES kind=epoch seq=55 req=2 step=55 pos=16513 rows=4 cached=1793 coming=22 loan=0/0 swap_land=7 swap_disp=22 swap_held=0 rank_hit=1 set_fnv=c1f55e254b12de46 slot_fnv=a5498017105e5ffe coming_fnv=a5903315bad251c7",
+        "MTRES kind=epoch seq=56 req=2 step=56 pos=16516 rows=3 cached=1790 coming=25 loan=0/0 swap_land=22 swap_disp=25 swap_held=0 rank_hit=0 set_fnv=aa010e51d00ad3e8 slot_fnv=e3095342e1ba01f8 coming_fnv=b25f9807c985b5be",
+        "MTRES kind=epoch seq=57 req=2 step=57 pos=16519 rows=5 cached=1797 coming=18 loan=0/0 swap_land=25 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=100074ec7d029aff slot_fnv=1e47df3c67aee427 coming_fnv=d0a507d53b4467f7",
+        "MTRES kind=epoch seq=58 req=2 step=58 pos=16524 rows=3 cached=1784 coming=31 loan=0/0 swap_land=18 swap_disp=31 swap_held=0 rank_hit=0 set_fnv=b3e78c22b6048ca7 slot_fnv=d8c7e850bfc3700f coming_fnv=8aa0edf9b72b05c2",
+        "MTRES kind=epoch seq=59 req=2 step=59 pos=16525 rows=3 cached=1792 coming=23 loan=0/0 swap_land=31 swap_disp=23 swap_held=0 rank_hit=1 set_fnv=bda93412d284131b slot_fnv=4394f66e3d1fb5ab coming_fnv=f60b5886c6f11324",
+        "MTRES kind=epoch seq=60 req=2 step=60 pos=16528 rows=3 cached=1798 coming=17 loan=0/0 swap_land=23 swap_disp=17 swap_held=0 rank_hit=1 set_fnv=b91401f870e8d95b slot_fnv=1af31846ecc51ad3 coming_fnv=30b00ca529b2ec93",
+        "MTRES kind=epoch seq=61 req=2 step=61 pos=16530 rows=3 cached=1800 coming=15 loan=0/0 swap_land=17 swap_disp=15 swap_held=0 rank_hit=1 set_fnv=c41e8e5e6099f369 slot_fnv=76ab5d7a9091eb31 coming_fnv=922852eb042c78b3",
+        "MTRES kind=epoch seq=62 req=2 step=62 pos=16531 rows=3 cached=1808 coming=7 loan=0/0 swap_land=15 swap_disp=7 swap_held=0 rank_hit=1 set_fnv=25ccce587e07b62c slot_fnv=d89c90dcc5afdc24 coming_fnv=7104e819208bbbea",
+        "MTRES kind=epoch seq=63 req=2 step=63 pos=16533 rows=4 cached=1801 coming=14 loan=0/0 swap_land=7 swap_disp=14 swap_held=0 rank_hit=0 set_fnv=68b42537de28cb26 slot_fnv=c4e2d3fa8e5f2b4e coming_fnv=7c046457f9ff36f1",
+        "MTRES kind=epoch seq=64 req=2 step=64 pos=16537 rows=4 cached=1802 coming=13 loan=0/0 swap_land=14 swap_disp=13 swap_held=0 rank_hit=1 set_fnv=9b8aeb8e0795a3f7 slot_fnv=5ecc767b3d02683f coming_fnv=824f2ee57b28ff92",
+        "MTRES kind=epoch seq=65 req=2 step=65 pos=16541 rows=4 cached=1803 coming=12 loan=0/0 swap_land=13 swap_disp=12 swap_held=0 rank_hit=1 set_fnv=9a08711b799187fb slot_fnv=c6d307251db0aacb coming_fnv=ac4826c2a342b2d6",
+        "MTRES kind=epoch seq=66 req=2 step=66 pos=16545 rows=6 cached=1794 coming=21 loan=0/0 swap_land=12 swap_disp=21 swap_held=0 rank_hit=0 set_fnv=81c8b06dd6a60f51 slot_fnv=6f7410b29390f611 coming_fnv=255766c6b1984b17",
+        "MTRES kind=epoch seq=67 req=2 step=67 pos=16551 rows=5 cached=1795 coming=20 loan=0/0 swap_land=21 swap_disp=20 swap_held=0 rank_hit=0 set_fnv=7d1122b8763a90a0 slot_fnv=ddc650203d683c40 coming_fnv=be039d915f445e6f",
+        "MTRES kind=epoch seq=68 req=2 step=68 pos=16556 rows=6 cached=1793 coming=22 loan=0/0 swap_land=20 swap_disp=22 swap_held=0 rank_hit=0 set_fnv=f9b618b0b17d1e9f slot_fnv=774fcf67166cae5f coming_fnv=58a0a6002f8b70ab",
+        "MTRES kind=epoch seq=69 req=2 step=69 pos=16557 rows=4 cached=1796 coming=19 loan=0/0 swap_land=22 swap_disp=19 swap_held=0 rank_hit=0 set_fnv=75c1c9fb623dc783 slot_fnv=bb2a5ff008d052db coming_fnv=e7003ea89eea61c0",
+        "MTRES kind=epoch seq=70 req=2 step=70 pos=16561 rows=5 cached=1802 coming=13 loan=0/0 swap_land=19 swap_disp=13 swap_held=0 rank_hit=0 set_fnv=b9da89bfd301fda1 slot_fnv=14fd7f91aa0058f9 coming_fnv=20b3b830690ba20d",
+        "MTRES kind=epoch seq=71 req=2 step=71 pos=16565 rows=6 cached=1793 coming=22 loan=0/0 swap_land=13 swap_disp=22 swap_held=0 rank_hit=0 set_fnv=c87c0754dbcfd24d slot_fnv=45f77d9fcc918fb5 coming_fnv=308f518a4a3f3434",
+        "MTRES kind=epoch seq=72 req=2 step=72 pos=16566 rows=2 cached=1796 coming=19 loan=0/0 swap_land=22 swap_disp=19 swap_held=0 rank_hit=0 set_fnv=18a48b17cc90c3e7 slot_fnv=d37896894e1262c7 coming_fnv=b85b8d01e467afde",
+        "MTRES kind=epoch seq=73 req=2 step=73 pos=16568 rows=5 cached=1807 coming=8 loan=0/0 swap_land=19 swap_disp=8 swap_held=0 rank_hit=0 set_fnv=57e51ffb5ae7a917 slot_fnv=3f51a71fe7b3d83f coming_fnv=ffa70a3b9170684c",
+        "MTRES kind=epoch seq=74 req=2 step=74 pos=16570 rows=3 cached=1802 coming=13 loan=0/0 swap_land=8 swap_disp=13 swap_held=0 rank_hit=0 set_fnv=c3206b678c265bc1 slot_fnv=91d4c676610ae9a1 coming_fnv=b80de7c2c0aa819c",
+        "MTRES kind=epoch seq=75 req=2 step=75 pos=16572 rows=1 cached=1810 coming=5 loan=0/0 swap_land=13 swap_disp=5 swap_held=0 rank_hit=0 set_fnv=3638118256d3935d slot_fnv=db4be46b56c74edd coming_fnv=ff381630770310dc",
+        "MTRES kind=epoch seq=76 req=2 step=76 pos=16573 rows=7 cached=1813 coming=2 loan=0/0 swap_land=5 swap_disp=2 swap_held=0 rank_hit=0 set_fnv=ce22eec25c1ab4e7 slot_fnv=56defa03cea379c7 coming_fnv=90bad9cc247df815",
+        "MTRES kind=summary mode=gated epochs=76 resets=2 shrinks=4 loans=1/1 loan_batches=10 loan_held=39 loan_waits=0 loan_fallback=0 loan_fail=0 swaps_disp=1661 swaps_land=1659 swaps_held=0 swaps_drain=0 init_fallback=0 final_cached=1813 final_set_fnv=ce22eec25c1ab4e7"
+      ]
+    },
+    "epoch13-log": {
+      "trace": [
+        "MTRES kind=init mode=gated loan_batches=1 loan_init=0 swap_lag=1 init_cap=0 pool_cap_mib=0 vpool_mib=4010 arena_mib=4009 cached=2009 set_fnv=d7576d50bbe7cfe2 slot_fnv=9711421476e0d7a2",
+        "MTRES kind=reset seq=0 next_req=1 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=reset seq=0 next_req=2 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=593494016 cached=2009->1752 set_fnv=ddce96c6c66b2a6b slot_fnv=5d34bbb53b932e33",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=356515840 cached=1752->1598 set_fnv=9f6bd01c9c632cd3 slot_fnv=3133c715171dc1eb",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=67108864 cached=1598->1569 set_fnv=e515b7a5f47b4f74 slot_fnv=9df5a2b57c4b5e5c",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=811597824 cached=1569->1217 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30",
+        "MTRES kind=loan_begin seq=0 req=2 entries=598 batches=10 loan_fnv=025a5d6df16829fb cached=1217 coming=598 set_fnv=a38d677acaa76128",
+        "MTRES kind=epoch seq=1 req=2 step=1 pos=16383 rows=1 cached=1217 coming=598 loan=0/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30 coming_fnv=250ba197ceb5a713",
+        "MTRES kind=epoch seq=2 req=2 step=2 pos=16384 rows=4 cached=1281 coming=534 loan=64/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a123cf979c4f66e5 slot_fnv=c62fc7e42e22c70d coming_fnv=33f62efc5f3d7902",
+        "MTRES kind=epoch seq=3 req=2 step=3 pos=16385 rows=4 cached=1345 coming=470 loan=128/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=bd2f9ce606bf207f slot_fnv=df59023cab88cf3f coming_fnv=7f0f944a8a60f734",
+        "MTRES kind=epoch seq=4 req=2 step=4 pos=16389 rows=4 cached=1409 coming=406 loan=192/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a871a43625b1f070 slot_fnv=fdef3b582e247ac8 coming_fnv=98a6526cfc0fa70f",
+        "MTRES kind=epoch seq=5 req=2 step=5 pos=16390 rows=4 cached=1473 coming=342 loan=256/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=9acedfa090284bec slot_fnv=a99be57b14499254 coming_fnv=479d51a79a932b5f",
+        "MTRES kind=epoch seq=6 req=2 step=6 pos=16391 rows=2 cached=1537 coming=278 loan=320/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=d03f08f970ec8678 slot_fnv=61780622ecd85270 coming_fnv=56f6ab014588375b",
+        "MTRES kind=epoch seq=7 req=2 step=7 pos=16393 rows=2 cached=1601 coming=214 loan=384/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=7f5aabef67ec5c84 slot_fnv=efdf96707a27228c coming_fnv=1d84e0f533cc9e87",
+        "MTRES kind=epoch seq=8 req=2 step=8 pos=16394 rows=2 cached=1665 coming=150 loan=448/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=64cfd7e7bb1f5908 slot_fnv=4bdab7283f491750 coming_fnv=6f9c501d3d38633f",
+        "MTRES kind=epoch seq=9 req=2 step=9 pos=16396 rows=3 cached=1729 coming=86 loan=512/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=2e6b8d07b24b0184 slot_fnv=ce2c3c815066ccd4 coming_fnv=f4471a867d9924b3",
+        "MTRES kind=epoch seq=10 req=2 step=10 pos=16399 rows=2 cached=1793 coming=22 loan=576/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=e48c965c52a4a2d5 slot_fnv=dee6911ae88609dd coming_fnv=0bf27448b76a809a",
+        "MTRES kind=epoch seq=11 req=2 step=11 pos=16400 rows=1 cached=1751 coming=64 loan=0/0 swap_land=0 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=62254bf232b1c634 slot_fnv=1806ac01d3c4bd34 coming_fnv=062345ee852f27ae",
+        "MTRES kind=epoch seq=12 req=2 step=12 pos=16401 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=f3aab287689699c2 slot_fnv=f1916360e61c48b2 coming_fnv=bc28d64303991ff2",
+        "MTRES kind=epoch seq=13 req=2 step=13 pos=16403 rows=4 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=8fbda482e1f8dfe7 slot_fnv=9270a30025e932df coming_fnv=a29be3d83fc8f704",
+        "MTRES kind=epoch seq=14 req=2 step=14 pos=16407 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=8a2cc04ff22175c6 slot_fnv=2516521a34c61a4e coming_fnv=2e3e5117364bc42c",
+        "MTRES kind=epoch seq=15 req=2 step=15 pos=16409 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=6ecfabf24b11f7ed slot_fnv=5a543de0d782b83d coming_fnv=eee6405864ae27db",
+        "MTRES kind=epoch seq=16 req=2 step=16 pos=16410 rows=1 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=a9a52ed22db500c3 slot_fnv=09064f5f4be02053 coming_fnv=7d99514d6642a8e7",
+        "MTRES kind=epoch seq=17 req=2 step=17 pos=16411 rows=4 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=da11a444199c6945 slot_fnv=aeead193b3ecd5b5 coming_fnv=47770a955d4ac348",
+        "MTRES kind=epoch seq=18 req=2 step=18 pos=16415 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=888ecc8886e7dc4f slot_fnv=1a3c896e188c5c4f coming_fnv=36a9a6562d07f9f2",
+        "MTRES kind=epoch seq=19 req=2 step=19 pos=16416 rows=1 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=4f59453dd86022c0 slot_fnv=56c8e58f4209ed08 coming_fnv=ddad943125124558",
+        "MTRES kind=epoch seq=20 req=2 step=20 pos=16417 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=2ad0979e5edf0bd4 slot_fnv=417806dafe18c77c coming_fnv=4607459123706769",
+        "MTRES kind=epoch seq=21 req=2 step=21 pos=16419 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=1 set_fnv=7c08d2747bdd0962 slot_fnv=1ee73bbd0936e16a coming_fnv=0ff0a9ac31e1882a",
+        "MTRES kind=epoch seq=22 req=2 step=22 pos=16422 rows=2 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=e8f73d82d7c3509b slot_fnv=65c509853238426b coming_fnv=8bf6819bc78a6a89",
+        "MTRES kind=epoch seq=23 req=2 step=23 pos=16423 rows=3 cached=1751 coming=64 loan=0/0 swap_land=64 swap_disp=64 swap_held=0 rank_hit=0 set_fnv=d16971a3229d35b1 slot_fnv=64ce5e9390fa33f1 coming_fnv=ea5dc7d2f45dfaa9",
+        "MTRES kind=epoch seq=24 req=2 step=24 pos=16424 rows=3 cached=1759 coming=56 loan=0/0 swap_land=64 swap_disp=56 swap_held=0 rank_hit=1 set_fnv=49db39ddb0a73d46 slot_fnv=e9f3bc73d56bb21e coming_fnv=7e253c21d9261f30",
+        "MTRES kind=epoch seq=25 req=2 step=25 pos=16425 rows=3 cached=1760 coming=55 loan=0/0 swap_land=56 swap_disp=55 swap_held=0 rank_hit=1 set_fnv=834c3f67096fa72c slot_fnv=83ad1c1d04998cec coming_fnv=2bf733f5501f62d1",
+        "MTRES kind=epoch seq=26 req=2 step=26 pos=16428 rows=4 cached=1786 coming=29 loan=0/0 swap_land=55 swap_disp=29 swap_held=0 rank_hit=0 set_fnv=2d47d4706471157a slot_fnv=4b6e1dfd741554ca coming_fnv=958974050f4cdafc",
+        "MTRES kind=epoch seq=27 req=2 step=27 pos=16432 rows=2 cached=1799 coming=16 loan=0/0 swap_land=29 swap_disp=16 swap_held=0 rank_hit=0 set_fnv=e340f38219177658 slot_fnv=f5490b6ffef3a2b0 coming_fnv=b6d215f37be82b93",
+        "MTRES kind=epoch seq=28 req=2 step=28 pos=16434 rows=2 cached=1805 coming=10 loan=0/0 swap_land=16 swap_disp=10 swap_held=0 rank_hit=1 set_fnv=eacf9bd165bff0ff slot_fnv=061fb5df4601220f coming_fnv=c7bd263af9c05e65",
+        "MTRES kind=epoch seq=29 req=2 step=29 pos=16436 rows=8 cached=1797 coming=18 loan=0/0 swap_land=10 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=3be5bbd87a5b58ed slot_fnv=1d092785d9da716d coming_fnv=412d4fd789993668",
+        "MTRES kind=epoch seq=30 req=2 step=30 pos=16444 rows=2 cached=1775 coming=40 loan=0/0 swap_land=18 swap_disp=40 swap_held=0 rank_hit=0 set_fnv=6c03f4117839265f slot_fnv=105d25f0d83bac9f coming_fnv=1ef956ef23606c97",
+        "MTRES kind=epoch seq=31 req=2 step=31 pos=16446 rows=3 cached=1800 coming=15 loan=0/0 swap_land=40 swap_disp=15 swap_held=0 rank_hit=0 set_fnv=c3f6468b2b85c765 slot_fnv=d4ad87b2d58bdd05 coming_fnv=c86e7a6310843c42",
+        "MTRES kind=epoch seq=32 req=2 step=32 pos=16449 rows=1 cached=1803 coming=12 loan=0/0 swap_land=15 swap_disp=12 swap_held=0 rank_hit=0 set_fnv=f4fb474e72fc6a74 slot_fnv=6df584bf3e39466c coming_fnv=b39d493b9e0647e6",
+        "MTRES kind=epoch seq=33 req=2 step=33 pos=16450 rows=4 cached=1812 coming=3 loan=0/0 swap_land=12 swap_disp=3 swap_held=0 rank_hit=0 set_fnv=23cbd1390cf5ffd7 slot_fnv=9d9f629a9f214447 coming_fnv=bce4d78c8d15dc23",
+        "MTRES kind=epoch seq=34 req=2 step=34 pos=16453 rows=5 cached=1792 coming=23 loan=0/0 swap_land=3 swap_disp=23 swap_held=0 rank_hit=0 set_fnv=001f43f252ec0ace slot_fnv=9a2e3506e2e15f86 coming_fnv=561528407e718a91",
+        "MTRES kind=epoch seq=35 req=2 step=35 pos=16457 rows=3 cached=1781 coming=34 loan=0/0 swap_land=23 swap_disp=34 swap_held=0 rank_hit=0 set_fnv=d68249ad93081942 slot_fnv=3d571b8220ed3c62 coming_fnv=8b0ef591529034f3",
+        "MTRES kind=epoch seq=36 req=2 step=36 pos=16460 rows=3 cached=1798 coming=17 loan=0/0 swap_land=34 swap_disp=17 swap_held=0 rank_hit=1 set_fnv=2f2f88a7364fa44b slot_fnv=c0291408c29dcc83 coming_fnv=80ff30eb35d2066f",
+        "MTRES kind=epoch seq=37 req=2 step=37 pos=16463 rows=3 cached=1809 coming=6 loan=0/0 swap_land=17 swap_disp=6 swap_held=0 rank_hit=1 set_fnv=4fc2561ac923be9b slot_fnv=d369e904ed2cee43 coming_fnv=29de84ea4c428947",
+        "MTRES kind=epoch seq=38 req=2 step=38 pos=16465 rows=2 cached=1814 coming=1 loan=0/0 swap_land=6 swap_disp=1 swap_held=0 rank_hit=0 set_fnv=b3c5cd4776af6bde slot_fnv=8f2cadbc84b28f36 coming_fnv=0831ed07b4ea688c",
+        "MTRES kind=epoch seq=39 req=2 step=39 pos=16467 rows=3 cached=1810 coming=5 loan=0/0 swap_land=1 swap_disp=5 swap_held=0 rank_hit=0 set_fnv=72c4be916ce81e9e slot_fnv=833ab1a43766fb16 coming_fnv=5cc8c260bcf32f05",
+        "MTRES kind=epoch seq=40 req=2 step=40 pos=16468 rows=2 cached=1800 coming=15 loan=0/0 swap_land=5 swap_disp=15 swap_held=0 rank_hit=0 set_fnv=c523282586eaffd6 slot_fnv=8e383ec489752dfe coming_fnv=bd6b573bbd31877e",
+        "MTRES kind=epoch seq=41 req=2 step=41 pos=16470 rows=4 cached=1797 coming=18 loan=0/0 swap_land=15 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=f11314dd5a5c9459 slot_fnv=46dc1fd7336ca089 coming_fnv=2c1309484b948500",
+        "MTRES kind=epoch seq=42 req=2 step=42 pos=16474 rows=3 cached=1803 coming=12 loan=0/0 swap_land=18 swap_disp=12 swap_held=0 rank_hit=0 set_fnv=d32e2a3ed5e5ad31 slot_fnv=a343cc82a5cba019 coming_fnv=37cec4d400d8e197",
+        "MTRES kind=epoch seq=43 req=2 step=43 pos=16477 rows=3 cached=1812 coming=3 loan=0/0 swap_land=12 swap_disp=3 swap_held=0 rank_hit=1 set_fnv=c769cc1eb90ff64f slot_fnv=5e42cdded4fb90b7 coming_fnv=5d30b89c3af29b10",
+        "MTRES kind=epoch seq=44 req=2 step=44 pos=16480 rows=8 cached=1812 coming=3 loan=0/0 swap_land=3 swap_disp=3 swap_held=0 rank_hit=0 set_fnv=16a7c4dad49a2a85 slot_fnv=78319ca06fbfd115 coming_fnv=41bfb8954905297e",
+        "MTRES kind=epoch seq=45 req=2 step=45 pos=16488 rows=3 cached=1805 coming=10 loan=0/0 swap_land=3 swap_disp=10 swap_held=0 rank_hit=0 set_fnv=b68748ed915f2b88 slot_fnv=676eff91eadfb8b8 coming_fnv=1bf337a7a5aff90b",
+        "MTRES kind=epoch seq=46 req=2 step=46 pos=16489 rows=5 cached=1811 coming=4 loan=0/0 swap_land=10 swap_disp=4 swap_held=0 rank_hit=0 set_fnv=3a6f16af7704a8a7 slot_fnv=86310bea8e3b2497 coming_fnv=a273c2ba53cf2474",
+        "MTRES kind=epoch seq=47 req=2 step=47 pos=16494 rows=3 cached=1807 coming=8 loan=0/0 swap_land=4 swap_disp=8 swap_held=0 rank_hit=0 set_fnv=a3aee0fbaeffe1ab slot_fnv=e6e0576f5776b62b coming_fnv=c6e1d8ea52fd5c96",
+        "MTRES kind=epoch seq=48 req=2 step=48 pos=16497 rows=4 cached=1813 coming=2 loan=0/0 swap_land=8 swap_disp=2 swap_held=0 rank_hit=0 set_fnv=cd688552d0992843 slot_fnv=3157d4ec8097c2db coming_fnv=1932cc96e246343d",
+        "MTRES kind=epoch seq=49 req=2 step=49 pos=16498 rows=3 cached=1809 coming=6 loan=0/0 swap_land=2 swap_disp=6 swap_held=0 rank_hit=0 set_fnv=3b188299302734a4 slot_fnv=cab9519e06a78ecc coming_fnv=10ff774cc090bc90",
+        "MTRES kind=epoch seq=50 req=2 step=50 pos=16501 rows=3 cached=1805 coming=10 loan=0/0 swap_land=6 swap_disp=10 swap_held=0 rank_hit=1 set_fnv=9b824b28aab6a955 slot_fnv=b75f1715e14c38dd coming_fnv=9cd72cd107b9a7a3",
+        "MTRES kind=epoch seq=51 req=2 step=51 pos=16502 rows=3 cached=1803 coming=12 loan=0/0 swap_land=10 swap_disp=12 swap_held=0 rank_hit=1 set_fnv=128802bf38da6957 slot_fnv=8bdd7c6a7de883af coming_fnv=31456b8dd67b7927",
+        "MTRES kind=epoch seq=52 req=2 step=52 pos=16503 rows=3 cached=1804 coming=11 loan=0/0 swap_land=12 swap_disp=11 swap_held=0 rank_hit=1 set_fnv=95e42d011646903d slot_fnv=a5b669fb9a58b2e5 coming_fnv=ed4bbfff6ecb41d6",
+        "MTRES kind=epoch seq=53 req=2 step=53 pos=16506 rows=4 cached=1808 coming=7 loan=0/0 swap_land=11 swap_disp=7 swap_held=0 rank_hit=0 set_fnv=e225db28115ae9a7 slot_fnv=68137fcd69346117 coming_fnv=02bf89f3793fa67a",
+        "MTRES kind=epoch seq=54 req=2 step=54 pos=16509 rows=4 cached=1808 coming=7 loan=0/0 swap_land=7 swap_disp=7 swap_held=0 rank_hit=1 set_fnv=3a1f6b87fe475ab4 slot_fnv=2a59feeec259ad8c coming_fnv=73828fe63c69a9f8",
+        "MTRES kind=epoch seq=55 req=2 step=55 pos=16513 rows=4 cached=1793 coming=22 loan=0/0 swap_land=7 swap_disp=22 swap_held=0 rank_hit=1 set_fnv=c1f55e254b12de46 slot_fnv=a5498017105e5ffe coming_fnv=a5903315bad251c7",
+        "MTRES kind=epoch seq=56 req=2 step=56 pos=16516 rows=3 cached=1790 coming=25 loan=0/0 swap_land=22 swap_disp=25 swap_held=0 rank_hit=0 set_fnv=aa010e51d00ad3e8 slot_fnv=e3095342e1ba01f8 coming_fnv=b25f9807c985b5be",
+        "MTRES kind=epoch seq=57 req=2 step=57 pos=16519 rows=5 cached=1797 coming=18 loan=0/0 swap_land=25 swap_disp=18 swap_held=0 rank_hit=0 set_fnv=100074ec7d029aff slot_fnv=1e47df3c67aee427 coming_fnv=d0a507d53b4467f7",
+        "MTRES kind=epoch seq=58 req=2 step=58 pos=16524 rows=3 cached=1784 coming=31 loan=0/0 swap_land=18 swap_disp=31 swap_held=0 rank_hit=0 set_fnv=b3e78c22b6048ca7 slot_fnv=d8c7e850bfc3700f coming_fnv=8aa0edf9b72b05c2",
+        "MTRES kind=epoch seq=59 req=2 step=59 pos=16525 rows=3 cached=1792 coming=23 loan=0/0 swap_land=31 swap_disp=23 swap_held=0 rank_hit=1 set_fnv=bda93412d284131b slot_fnv=4394f66e3d1fb5ab coming_fnv=f60b5886c6f11324",
+        "MTRES kind=epoch seq=60 req=2 step=60 pos=16528 rows=3 cached=1798 coming=17 loan=0/0 swap_land=23 swap_disp=17 swap_held=0 rank_hit=1 set_fnv=b91401f870e8d95b slot_fnv=1af31846ecc51ad3 coming_fnv=30b00ca529b2ec93",
+        "MTRES kind=epoch seq=61 req=2 step=61 pos=16530 rows=3 cached=1800 coming=15 loan=0/0 swap_land=17 swap_disp=15 swap_held=0 rank_hit=1 set_fnv=c41e8e5e6099f369 slot_fnv=76ab5d7a9091eb31 coming_fnv=922852eb042c78b3",
+        "MTRES kind=epoch seq=62 req=2 step=62 pos=16531 rows=3 cached=1808 coming=7 loan=0/0 swap_land=15 swap_disp=7 swap_held=0 rank_hit=1 set_fnv=25ccce587e07b62c slot_fnv=d89c90dcc5afdc24 coming_fnv=7104e819208bbbea",
+        "MTRES kind=epoch seq=63 req=2 step=63 pos=16533 rows=4 cached=1801 coming=14 loan=0/0 swap_land=7 swap_disp=14 swap_held=0 rank_hit=0 set_fnv=68b42537de28cb26 slot_fnv=c4e2d3fa8e5f2b4e coming_fnv=7c046457f9ff36f1",
+        "MTRES kind=epoch seq=64 req=2 step=64 pos=16537 rows=4 cached=1802 coming=13 loan=0/0 swap_land=14 swap_disp=13 swap_held=0 rank_hit=1 set_fnv=9b8aeb8e0795a3f7 slot_fnv=5ecc767b3d02683f coming_fnv=824f2ee57b28ff92",
+        "MTRES kind=epoch seq=65 req=2 step=65 pos=16541 rows=4 cached=1803 coming=12 loan=0/0 swap_land=13 swap_disp=12 swap_held=0 rank_hit=1 set_fnv=9a08711b799187fb slot_fnv=c6d307251db0aacb coming_fnv=ac4826c2a342b2d6",
+        "MTRES kind=epoch seq=66 req=2 step=66 pos=16545 rows=6 cached=1794 coming=21 loan=0/0 swap_land=12 swap_disp=21 swap_held=0 rank_hit=0 set_fnv=81c8b06dd6a60f51 slot_fnv=6f7410b29390f611 coming_fnv=255766c6b1984b17",
+        "MTRES kind=epoch seq=67 req=2 step=67 pos=16551 rows=5 cached=1795 coming=20 loan=0/0 swap_land=21 swap_disp=20 swap_held=0 rank_hit=0 set_fnv=7d1122b8763a90a0 slot_fnv=ddc650203d683c40 coming_fnv=be039d915f445e6f",
+        "MTRES kind=epoch seq=68 req=2 step=68 pos=16556 rows=6 cached=1793 coming=22 loan=0/0 swap_land=20 swap_disp=22 swap_held=0 rank_hit=0 set_fnv=f9b618b0b17d1e9f slot_fnv=774fcf67166cae5f coming_fnv=58a0a6002f8b70ab",
+        "MTRES kind=epoch seq=69 req=2 step=69 pos=16557 rows=4 cached=1796 coming=19 loan=0/0 swap_land=22 swap_disp=19 swap_held=0 rank_hit=0 set_fnv=75c1c9fb623dc783 slot_fnv=bb2a5ff008d052db coming_fnv=e7003ea89eea61c0",
+        "MTRES kind=epoch seq=70 req=2 step=70 pos=16561 rows=5 cached=1802 coming=13 loan=0/0 swap_land=19 swap_disp=13 swap_held=0 rank_hit=0 set_fnv=b9da89bfd301fda1 slot_fnv=14fd7f91aa0058f9 coming_fnv=20b3b830690ba20d",
+        "MTRES kind=epoch seq=71 req=2 step=71 pos=16565 rows=6 cached=1793 coming=22 loan=0/0 swap_land=13 swap_disp=22 swap_held=0 rank_hit=0 set_fnv=c87c0754dbcfd24d slot_fnv=45f77d9fcc918fb5 coming_fnv=308f518a4a3f3434",
+        "MTRES kind=epoch seq=72 req=2 step=72 pos=16566 rows=2 cached=1796 coming=19 loan=0/0 swap_land=22 swap_disp=19 swap_held=0 rank_hit=0 set_fnv=18a48b17cc90c3e7 slot_fnv=d37896894e1262c7 coming_fnv=b85b8d01e467afde",
+        "MTRES kind=epoch seq=73 req=2 step=73 pos=16568 rows=5 cached=1807 coming=8 loan=0/0 swap_land=19 swap_disp=8 swap_held=0 rank_hit=0 set_fnv=57e51ffb5ae7a917 slot_fnv=3f51a71fe7b3d83f coming_fnv=ffa70a3b9170684c",
+        "MTRES kind=epoch seq=74 req=2 step=74 pos=16570 rows=3 cached=1802 coming=13 loan=0/0 swap_land=8 swap_disp=13 swap_held=0 rank_hit=0 set_fnv=c3206b678c265bc1 slot_fnv=91d4c676610ae9a1 coming_fnv=b80de7c2c0aa819c",
+        "MTRES kind=epoch seq=75 req=2 step=75 pos=16572 rows=1 cached=1810 coming=5 loan=0/0 swap_land=13 swap_disp=5 swap_held=0 rank_hit=0 set_fnv=3638118256d3935d slot_fnv=db4be46b56c74edd coming_fnv=ff381630770310dc",
+        "MTRES kind=epoch seq=76 req=2 step=76 pos=16573 rows=7 cached=1813 coming=2 loan=0/0 swap_land=5 swap_disp=2 swap_held=0 rank_hit=0 set_fnv=ce22eec25c1ab4e7 slot_fnv=56defa03cea379c7 coming_fnv=90bad9cc247df815",
+        "MTRES kind=summary mode=gated epochs=76 resets=2 shrinks=4 loans=1/1 loan_batches=10 loan_held=19 loan_waits=0 loan_fallback=0 loan_fail=0 swaps_disp=1661 swaps_land=1659 swaps_held=0 swaps_drain=0 init_fallback=0 final_cached=1813 final_set_fnv=ce22eec25c1ab4e7"
+      ]
+    },
+    "epoch13-first": {
+      "trace": [
+        "MTRES kind=init mode=gated loan_batches=1 loan_init=0 swap_lag=1 init_cap=0 pool_cap_mib=0 vpool_mib=4010 arena_mib=4009 cached=2009 set_fnv=d7576d50bbe7cfe2 slot_fnv=9711421476e0d7a2",
+        "MTRES kind=reset seq=0 next_req=1 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=reset seq=0 next_req=2 cached=2009 coming=0 set_fnv=d7576d50bbe7cfe2",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=593494016 cached=2009->1752 set_fnv=ddce96c6c66b2a6b slot_fnv=5d34bbb53b932e33",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=356515840 cached=1752->1598 set_fnv=9f6bd01c9c632cd3 slot_fnv=3133c715171dc1eb",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=67108864 cached=1598->1569 set_fnv=e515b7a5f47b4f74 slot_fnv=9df5a2b57c4b5e5c",
+        "MTRES kind=shrink seq=0 req=2 req_bytes=811597824 cached=1569->1217 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30",
+        "MTRES kind=loan_begin seq=0 req=2 entries=598 batches=10 loan_fnv=025a5d6df16829fb cached=1217 coming=598 set_fnv=a38d677acaa76128",
+        "MTRES kind=epoch seq=1 req=2 step=1 pos=16383 rows=1 cached=1217 coming=598 loan=0/598 swap_land=0 swap_disp=0 swap_held=0 rank_hit=-1 set_fnv=a38d677acaa76128 slot_fnv=edc6050e48240b30 coming_fnv=250ba197ceb5a713",
+        "MTRES kind=summary mode=gated epochs=1 resets=2 shrinks=4 loans=1/1 loan_batches=10 loan_held=0 loan_waits=0 loan_fallback=0 loan_fail=0 swaps_disp=0 swaps_land=0 swaps_held=0 swaps_drain=0 init_fallback=0 final_cached=1815 final_set_fnv=f85de34764d8329e"
+      ]
+    }
+  },
+  "captures": {
+    "res13-fast": {
+      "file": "state-res13-base-res13-fast.json",
+      "result": "pass",
+      "counters": [
+        "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1263)",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=1248 up=1280 mean=1280 fallback=2496 last_bit=1 reason=2",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0"
+      ]
+    },
+    "res13-up": {
+      "file": "state-res13-base-res13-up.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: prefill_residual mask=4 norm=0 quant=0 up=1280 mean=0 fallback=0 last_bit=0 reason=0"
+      ]
+    },
+    "res13-norm": {
+      "file": "state-res13-base-res13-norm.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: prefill_residual mask=1 norm=1248 quant=0 up=0 mean=0 fallback=1248 last_bit=1 reason=2"
+      ]
+    },
+    "res13-mean": {
+      "file": "state-res13-base-res13-mean.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: prefill_residual mask=8 norm=0 quant=0 up=0 mean=1280 fallback=0 last_bit=0 reason=0"
+      ]
+    },
+    "res13-quant": {
+      "file": "state-res13-base-res13-quant.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: prefill_residual mask=2 norm=0 quant=1248 up=0 mean=0 fallback=1248 last_bit=2 reason=2"
+      ]
+    },
+    "res13-all": {
+      "file": "state-res13-base-res13-all.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=1248 up=1280 mean=1280 fallback=2496 last_bit=1 reason=2"
+      ]
+    },
+    "res13-base": {
+      "file": "state-effect13-off-res13-base.json",
+      "result": "pass",
+      "counters": []
+    },
+    "guard13-compact": {
+      "file": "state-guard13-budget-guard13-compact.json",
+      "result": "pass",
+      "counters": [
+        "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1263)",
+        "moe-turbo: cold_wave completed=3036",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=1248 up=1280 mean=1280 fallback=1641 last_bit=8 reason=14",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "guard13-room": {
+      "file": "state-spec13-linear-guard13-room.json",
+      "result": "fail",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=1004675072 margin=201326592"
+      ]
+    },
+    "guard13-bracket": {
+      "file": "state-guard13-room-guard13-bracket.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=1004675072 margin=201326592",
+        "[prefill-gather] fast=1320 (n4_512=1320 generic=0) toks=2803274 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1814)",
+        "moe-turbo: cold_wave completed=2870",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=640 up=1280 mean=1280 fallback=1485 last_bit=1 reason=2",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=360 (single=40 grouped=320) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "guard13-budget": {
+      "file": "state-spec13-linear-guard13-budget.json",
+      "result": "pass",
+      "counters": []
+    },
+    "guard13-static-log": {
+      "file": "state-guard13-static-guard13-static-log.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=0 margin=134217728"
+      ]
+    },
+    "guard13-slim": {
+      "file": "state-spec13-linear-guard13-slim.json",
+      "result": "fail",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=962732032 margin=201326592"
+      ]
+    },
+    "target13-combined": {
+      "file": "state-target13-linear-target13-combined.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=711073792 margin=201326592",
+        "[prefill-gather] fast=1320 (n4_512=1320 generic=0) toks=2803274 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1814)",
+        "moe-turbo: cold_wave completed=2870",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=640 up=1280 mean=1280 fallback=1485 last_bit=1 reason=2",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=360 (single=40 grouped=320) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "target13-extended": {
+      "file": "state-target13-linear-target13-extended.json",
+      "result": "pass",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=711073792 margin=201326592",
+        "[prefill-gather] fast=1320 (n4_512=1320 generic=0) toks=2803274 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1814)",
+        "moe-turbo: cold_wave completed=2870",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=640 up=1280 mean=1280 fallback=1485 last_bit=1 reason=2",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=360 (single=40 grouped=320) down=360 (s1=360 multi=0) fallback_gu=0 fallback_down=0",
+        "moe-turbo: cold-runahead: issued=8617 hit=5446 waste=3171 pending=0 hit_pct=63.2% read_bytes=40351851358 (next=9050914816 same=31300936542) plans=2758 skipped_breaker=0 skipped_busy=0 skipped_hot=0 skipped_invalid=0 skipped_dedup=0 preempt=0 breaker=closed trips=0 probes=0 recov=0"
+      ]
+    },
+    "target13-linear": {
+      "file": "state-spec13-linear-target13-linear.json",
+      "result": "fail",
+      "counters": [
+        "moe-turbo: frozen_prefill declined=811597824 available=711073792 margin=201326592"
+      ]
+    }
+  }
+}

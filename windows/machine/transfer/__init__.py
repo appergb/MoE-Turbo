@@ -1,0 +1,96 @@
+"""Windows CUDA transfer bandwidth calibration vertical slice.
+
+Provides strict parsing/validation for versioned microbenchmark JSON output,
+minimal prefetch-window analysis for Qwen4-35B-A3B expert offloading, and a
+dependency-inverted runner adapter around the native CUDA 12.8 executable.
+"""
+
+from .analyze import (
+    estimate_transfer_us,
+    fit_linear_transfer,
+    matches_machine,
+    physical_vram_bandwidth_gb_s,
+    prefetchable_blocks,
+    summarize_prefetch_paths,
+)
+from .models import (
+    DEFAULT_SAFETY_FACTOR,
+    L2_BYPASS_MULTIPLIER,
+    MIB,
+    QWEN4_CHUNK_BYTES,
+    QWEN4_NOMINAL_EXPERT_BYTES,
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    CalibrationOverhead,
+    DeviceIdentity,
+    LatencySummary,
+    LinearTransferModel,
+    MemoryBudget,
+    PathComparison,
+    PathMeasurement,
+    PrefetchEstimate,
+    SamplingSpec,
+    TransferCalibration,
+)
+from .parse import load_calibration_file, parse_calibration_dict, parse_calibration_json
+from .ports import (
+    CommandResult,
+    CommandRunner,
+    MachineIdentityLike,
+    TransferCalibrator,
+    TransferError,
+    TransferUnavailableError,
+    TransferValidationError,
+)
+from .runner import (
+    EXIT_CUDA_UNAVAILABLE,
+    ExecutableTransferCalibrator,
+    SubprocessRunner,
+    default_cache_path,
+    default_transfer_exe,
+    load_cached_calibration,
+    save_calibration_json,
+)
+
+__all__ = [
+    "DEFAULT_SAFETY_FACTOR",
+    "EXIT_CUDA_UNAVAILABLE",
+    "L2_BYPASS_MULTIPLIER",
+    "MIB",
+    "QWEN4_CHUNK_BYTES",
+    "QWEN4_NOMINAL_EXPERT_BYTES",
+    "SCHEMA_NAME",
+    "SCHEMA_VERSION",
+    "CalibrationOverhead",
+    "CommandResult",
+    "CommandRunner",
+    "DeviceIdentity",
+    "ExecutableTransferCalibrator",
+    "LatencySummary",
+    "LinearTransferModel",
+    "MachineIdentityLike",
+    "MemoryBudget",
+    "PathComparison",
+    "PathMeasurement",
+    "PrefetchEstimate",
+    "SamplingSpec",
+    "SubprocessRunner",
+    "TransferCalibration",
+    "TransferCalibrator",
+    "TransferError",
+    "TransferUnavailableError",
+    "TransferValidationError",
+    "default_cache_path",
+    "default_transfer_exe",
+    "estimate_transfer_us",
+    "fit_linear_transfer",
+    "load_cached_calibration",
+    "load_calibration_file",
+    "matches_machine",
+    "parse_calibration_dict",
+    "parse_calibration_json",
+    "physical_vram_bandwidth_gb_s",
+    "prefetchable_blocks",
+    "save_calibration_json",
+    "summarize_prefetch_paths",
+]

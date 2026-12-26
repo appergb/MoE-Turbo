@@ -1,0 +1,85 @@
+{
+  "effect13-gather-order": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-effect13-off-effect13-gather-order.json",
+    "counters": [
+      "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=926 (toks=4536709 scan=727 radix=199 std=0) last=(mode=256x2 cache=cs order=fwd n_embd=2048 n_tok=1263)"
+    ]
+  },
+  "effect13-gather": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-effect13-off-effect13-gather.json",
+    "counters": [
+      "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=fwd n_embd=2048 n_tok=1263)"
+    ]
+  },
+  "effect13-striped": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-effect13-off-effect13-striped.json",
+    "counters": [
+      "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0"
+    ]
+  },
+  "spec13-branch-probe": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-branch-probe.json",
+    "counters": [
+      "moe-turbo: branch-verify: rounds=72 branched=72 linear=0 t1=0 lookup=0 alt_hits=10 alt_tok=12 spine_tok=106 avg_nodes=4.65 avg_lin=0.00 avg_budget=4.07",
+      "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=72 sel_lin=0 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=0 cost_rate=0 post_elig=0 probe=72 root_p1[avg=0.774 min=0.218] alt_p[n=72 avg=0.186 max=0.473]"
+    ]
+  },
+  "spec13-branch-stress": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-branch-stress.json",
+    "counters": [
+      "moe-turbo: branch-verify: rounds=71 branched=3 linear=68 t1=0 lookup=0 alt_hits=0 alt_tok=0 spine_tok=4 avg_nodes=3.67 avg_lin=3.50 avg_budget=3.52",
+      "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=44 sel_lin=27 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=28 cost_rate=13 post_elig=0 probe=0 root_p1[avg=0.802 min=0.339] alt_p[n=44 avg=0.235 max=0.416]"
+    ]
+  },
+  "spec13-branch-tuned": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-branch-tuned.json",
+    "counters": [
+      "moe-turbo: branch-verify: rounds=65 branched=1 linear=64 t1=9 lookup=0 alt_hits=0 alt_tok=0 spine_tok=1 avg_nodes=6.00 avg_lin=4.75 avg_budget=5.02",
+      "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=45 sel_lin=29 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=28 cost_rate=16 post_elig=0 probe=0 root_p1[avg=0.797 min=0.164] alt_p[n=45 avg=0.224 max=0.477]"
+    ]
+  },
+  "spec13-cold-both": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-cold-both.json",
+    "counters": [
+      "moe-turbo: cold-runahead: issued=9749 hit=6424 waste=3325 pending=0 hit_pct=65.9% read_bytes=44834638750 (next=10239344640 same=34595294110) plans=2914 skipped_breaker=0 skipped_busy=0 skipped_hot=0 skipped_invalid=0 skipped_dedup=0 preempt=0 breaker=closed trips=0 probes=0 recov=0"
+    ]
+  },
+  "spec13-combined": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-combined.json",
+    "counters": [
+      "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=fwd n_embd=2048 n_tok=1263)",
+      "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+      "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0"
+    ]
+  },
+  "spec13-fan": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-fan.json",
+    "counters": []
+  },
+  "spec13-short": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-short.json",
+    "counters": [
+      "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0"
+    ]
+  },
+  "spec13-staged": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-staged.json",
+    "counters": []
+  },
+  "spec13-wave": {
+    "captured_binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+    "pair": "state-spec13-linear-spec13-wave.json",
+    "counters": []
+  }
+}

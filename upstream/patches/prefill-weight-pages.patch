@@ -1,0 +1,60 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -3,6 +3,7 @@
+ #include "engine.hpp"
+ #include "moe_turbo_host_tiles.hpp"
+ #include "moe_turbo_pinning.hpp"
++#include "moe_turbo_standby.hpp"
+ #include "decision.hpp"
+ #include "batch_df2_buckets.hpp"
+ #include "bell_limits.hpp"
+@@ -18134,7 +18135,7 @@
+         parse_cuda_agg_ring_stage_cap_mib(std::getenv("STRATA_POLY_CUDA_AGG_RING_STAGE_CAP_MIB"));
+     cuda_agg_win_outer_cap_ = parse_cuda_agg_win_outer(
+         std::getenv("STRATA_POLY_CUDA_AGG_WIN_OUTER"),
+-        cuda_agg_ring_stage_ > 0 ? kCudaAggWinOuterRingMax : kCudaAggWinOuterMax);
++        cuda_agg_ring_stage_ > 0 ? moe_turbo::prefill::ring_limit : kCudaAggWinOuterMax);
+     cuda_agg_async_return_ = parse_cuda_agg_async_return_env(std::getenv("STRATA_POLY_CUDA_AGG_ASYNC_RETURN"));
+ #endif
+     // STRATA_POLY_BELL_MULTI: multi-row GPU doorbell (up to kBellMaxRows / bell_cap_jobs_); default ON on CUDA.
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -106,6 +106,7 @@
+ #include <unistd.h>
+ #endif
+ #include "ple_warmer_os.hpp"
++#include "moe_turbo_standby.hpp"
+ #include "kv_compact_helper.hpp"
+ #include "kv_restore_clear.hpp"
+ 
+@@ -6953,7 +6954,7 @@
+         const char* agg_on = std::getenv("STRATA_POLY_CUDA_MOE_AGG");
+         cuda_moe_agg_on = (agg_on && agg_on[0] == '1' && agg_on[1] == '\0');
+         if (cuda_moe_agg_on) {
+-            cuda_agg_win_outer = parse_cuda_agg_win_outer_env(std::getenv("STRATA_POLY_CUDA_AGG_WIN_OUTER"));
++            cuda_agg_win_outer = cuda_agg_win_outer_cap_;
+         }
+     }
+ #endif
+@@ -7726,6 +7727,19 @@
+         return;
+     const size_t total = saturating_mul_sz((size_t) ple_table_rows_, ple_row_bytes_);
+     const size_t avail = host_ram_available();
++#if defined(_WIN32)
++    if (const char* budget = std::getenv("MOE_TURBO_PLE_WARM_MIB")) {
++        const size_t requested = moe_turbo::prefill::standby_bytes(budget, total, host_ram_total(), avail);
++        auto release = [](const uint8_t* p, size_t n) { (void) drop_ple_mmap_pages(p, n); };
++        const auto begin = std::chrono::steady_clock::now();
++        const bool done = moe_turbo::prefill::before_ready(
++            ple_warmer_, ple_table_, requested, ple_os_page_bytes(), release);
++        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
++        std::fprintf(stderr, "moe-turbo: PLE before ready: %zu of %zu bytes, %.3f s\n",
++                     done ? requested : size_t(0), total, seconds);
++        return;
++    }
++#endif
+     const size_t pending_cold = pending_cold_expert_ram_bytes();
+     const size_t conv_cache = conversation_cache_ram_bytes();
+     // Only warm once load() has finished sizing VRAM/RAM experts and only when the host comfortably

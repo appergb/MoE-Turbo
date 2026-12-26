@@ -1,0 +1,16 @@
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -18335,8 +18335,11 @@
+         const int next_for_cold = tier->anticipation_active()
+             ? ((layer_final && cold_rows == 0) ? next : -1)
+             : (m == n ? next : -1);
++        // The optional MTP slot follows the last transformer layer in the
++        // schedule. It never consumes this full-layer QSA prefill buffer.
++        const bool body = target >= 0 && slots_[(size_t) target].il < n_layer_;
+         disk = tier->resolver(CS.hk_mirror_slot, next_for_cold, cold_rows, recording_,
+-                              n, next, st_, kv_stream_);
++                              n, body ? next : -1, st_, kv_stream_);
+     }
+ #else
+     (void) disk_next_rows; (void) layer_final;

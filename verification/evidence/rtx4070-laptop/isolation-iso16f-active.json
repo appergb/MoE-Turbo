@@ -1,0 +1,147 @@
+{
+  "reference": {
+    "mode": "original",
+    "stage_lends": 0,
+    "slack_hits": 0,
+    "pool_mib": 4010,
+    "cached": 2009,
+    "arena_mib": 4009,
+    "shrinks": [
+      [
+        0,
+        700448768,
+        "2009->1706"
+      ],
+      [
+        0,
+        356515840,
+        "1706->1551"
+      ],
+      [
+        0,
+        455081984,
+        "1551->1354"
+      ],
+      [
+        0,
+        427819008,
+        "1354->1164"
+      ]
+    ],
+    "loan_sizes": [
+      646
+    ],
+    "raw_bytes": 593004544,
+    "floor": 698648576,
+    "requests": 1,
+    "epochs": 77,
+    "qsa_calls": 150,
+    "qsa_owned": 0,
+    "ask": 1335,
+    "land": 1333,
+    "loan": 646,
+    "upload": 77
+  },
+  "candidate": {
+    "mode": "full",
+    "stage_lends": 1,
+    "slack_hits": 1,
+    "pool_mib": 4010,
+    "cached": 2009,
+    "arena_mib": 4009,
+    "shrinks": [
+      [
+        0,
+        700448768,
+        "2009->1706"
+      ],
+      [
+        0,
+        356515840,
+        "1706->1551"
+      ],
+      [
+        0,
+        455081984,
+        "1551->1354"
+      ],
+      [
+        0,
+        427819008,
+        "1354->1164"
+      ]
+    ],
+    "loan_sizes": [
+      717
+    ],
+    "raw_bytes": 698648576,
+    "floor": 698648576,
+    "requests": 1,
+    "epochs": 77,
+    "qsa_calls": 150,
+    "qsa_owned": 10,
+    "ask": 1375,
+    "land": 1369,
+    "loan": 717,
+    "upload": 77
+  },
+  "first_native_difference": {
+    "index": 8,
+    "reference": {
+      "kind": "loan_begin",
+      "seq": 0,
+      "req": 2,
+      "entries": 646,
+      "batches": 11,
+      "loan_fnv": "b99333ea760b0df3",
+      "cached": 1164,
+      "coming": 646,
+      "set_fnv": "5d552a692a030f35"
+    },
+    "candidate": {
+      "kind": "loan_begin",
+      "seq": 0,
+      "req": 2,
+      "entries": 717,
+      "batches": 12,
+      "loan_fnv": "8c1b94720e8e4efb",
+      "cached": 1164,
+      "coming": 717,
+      "set_fnv": "5d552a692a030f35"
+    }
+  },
+  "first_exact_difference": {
+    "index": 7,
+    "reference": [
+      "loan_begin",
+      0
+    ],
+    "candidate": [
+      "loan_begin",
+      0
+    ],
+    "field": 2331,
+    "left": "6157",
+    "right": "4151"
+  },
+  "first_selector_difference": null,
+  "state_equal": false,
+  "first_state_difference": {
+    "category": "compatibility",
+    "field": "output_sha256",
+    "reference": "5999a3873e87f976baac8fb0a378988524d529a44a4f8df4381cbc79af1a5be7",
+    "candidate": "b1f6386985503dbc682df19c5ce738b0fade77ccffb6c44b3e56af7527b2c8b2",
+    "first_different_output_token_1based": 130
+  },
+  "input": 17408,
+  "limit": 192,
+  "mode": "full",
+  "events": false,
+  "binary": "7afe7ff76f0511b5bc467d523083de50407a4937d845827a3dbf727db0f8ef77",
+  "input_sha256": "6710d9c3c41185abb39875e2309ef65f071a533f54681b2f6cdbb3c4863dd2e1",
+  "output_sha256": [
+    "5999a3873e87f976baac8fb0a378988524d529a44a4f8df4381cbc79af1a5be7",
+    "b1f6386985503dbc682df19c5ce738b0fade77ccffb6c44b3e56af7527b2c8b2"
+  ],
+  "verdict": "placement_or_visibility_drift"
+}

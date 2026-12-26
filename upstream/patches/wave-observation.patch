@@ -1,0 +1,21 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -4,6 +4,7 @@
+ #include "moe_turbo_host_tiles.hpp"
+ #include "moe_turbo_returned.hpp"
+ #include "moe_turbo_cost.hpp"
++#include "moe_turbo_wave.hpp"
+ #include "moe_turbo_pinning.hpp"
+ #include "moe_turbo_standby.hpp"
+ #include "inference/prefill/aggregate/eligibility/headroom.hpp"
+@@ -1853,6 +1854,9 @@
+     step_way_forget(this);
+ #if defined(_WIN32) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     report_bell_return();
++    if (moe_turbo::scheduling::wave_enabled())
++        std::fprintf(stderr, "moe-turbo: cold_wave completed=%llu\n",
++                     moe_turbo::scheduling::wave_dispatches.load(std::memory_order_relaxed));
+     if (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile)
+         moe_turbo::dispatch::report_cpu_costs();
+ #endif

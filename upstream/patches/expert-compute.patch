@@ -1,0 +1,173 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+index 09e0c3f..3734f3a 100644
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -1,5 +1,8 @@
+ // src/poly/cpu_experts.cpp - see the header.
+ #include "cpu_experts.hpp"
++#include "moe_turbo_host_tiles.hpp"
++#include "cpu_q4k_compute.hpp"
++#include "cpu_q6k_compute.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+ #include "cpu_nemo_avx2.hpp"
+ #include "cpu_nvfp4_avx512.hpp"
+@@ -290,6 +293,8 @@ int cpu_iq8_min_m(int type, bool has_dots) noexcept {
+ void products(const Rows& t, int n, int nr, int m, float (*s)[kUses], const uint8_t* w, size_t row_bytes,
+               const void* const* a, const float* const* dy = nullptr, const void* const* qp = nullptr,
+               const void* const* sd = nullptr) {
++    if (moe_turbo_q4k::products_dispatch(t.weight_type, n, nr, m, &s[0][0], kUses, w, row_bytes, a)) return;
++    if (moe_turbo_q6k::products_dispatch(t.weight_type, n, nr, m, &s[0][0], kUses, w, row_bytes, a)) return;
+     if (m >= cpu_iq8_min_m(t.weight_type, t.dots != nullptr) && (n % 256) == 0 && cpu_iq8_enabled() &&
+         cpu_iq8_supported(t.weight_type)) {
+         for (int q = 0; q < nr; ++q) {
+@@ -999,7 +1004,7 @@ double nemo_now_ms_local() {
+ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, int gu_type, int u_type, int d_type,
+                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
+                  const std::function<void()>* meanwhile, const uint8_t* late, const std::function<void(int)>* wait,
+-                 float situ_beta, float situ_lb, bool ungated_sqrelu) {
++                 float situ_beta, float situ_lb, bool ungated_sqrelu, bool warm_next) {
+     const Rows tg = rows_of(gu_type), tu = rows_of(u_type), td = rows_of(d_type);
+     const size_t gu_row = Q::row_bytes(gu_type, n_embd);
+     const size_t u_row = Q::row_bytes(u_type, n_embd);
+@@ -1198,6 +1203,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         const int max_per = (ungated_sqrelu && n_embd <= 1024) ? 128 : kRowsPerTask;
+         per = (n_run * n_ff) / (4 * threads);
+         per = std::clamp(per - per % kRowsStep, kRowsStep, max_per);
++        if (moe_turbo_q4k::q4k_type_supported(gu_type) && moe_turbo_q4k::q4k_type_supported(u_type) &&
++            moe_turbo_q4k::q4k_type_supported(d_type)) {
++            const int ov = moe_turbo_q4k::task_rows_override();
++            if (ov > 0) per = std::clamp(ov, kRowsStep, max_per);
++        }
+     }
+     const int gu_tasks = (n_ff + per - 1) / per;
+     // The task that finishes an expert's run quantizes its uses' rows (or builds down LUTs) for the down products:
+@@ -1223,6 +1233,10 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         if (late && late[byp[i0]]) (*wait)(byp[i0]);
+         const CpuExpert& e = experts[byp[i0]];
+         const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
++        if (warm_next && !ungated_sqrelu && t / gu_tasks + 1 < n_run) {
++            const int j = byp[runp[orderp[t / gu_tasks + 1]]];
++            if (!late || !late[j]) moe_turbo::warm_pair(experts[j], r0, r1 - r0, gu_row, u_row);
++        }
+         if (!ungated_sqrelu && e.tmac_gate && e.tmac_up) {
+             const size_t g_tile_b = Q::tmac_tile_bytes(n_embd, e.tmac_gu_fmt);
+             const size_t u_tile_b = Q::tmac_tile_bytes(n_embd, e.tmac_u_fmt);
+@@ -1392,7 +1406,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         const char* v = std::getenv("STRATA_EXPERIMENT_DOWN_MULTIROW");
+         return !(v && v[0] == '0');
+     }();
+-    const int d_per = any_lut_d ? Q::kTmacTileM : kRowsPerDownTask;
++    int d_per = any_lut_d ? Q::kTmacTileM : kRowsPerDownTask;
++    if (!any_lut_d && moe_turbo_q4k::q4k_type_supported(d_type)) {
++        const int ov = moe_turbo_q4k::down_task_rows_override();
++        if (ov > 0) d_per = std::min(ov, n_embd);
++    }
+     const int d_tasks = (n_embd + d_per - 1) / d_per;
+     workers.run(d_tasks, [&](int t) {
+         const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
+@@ -1490,8 +1508,69 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         // Stream all `span` contiguous weight rows of one expert u before moving to expert u + 1, keeping u's
+         // quantized hidden vector(s) hot in L1d and avoiding cross-expert DRAM page thrashing when td.x4 is null.
+         for (int u = 0; u < n_run; ++u) {
++            if (warm_next && u + 1 < n_run) {
++                const auto* next = experts[byp[runp[u + 1]]].down;
++                if (next) moe_turbo::warm_lines(next + (size_t) r0 * d_row, (size_t) span * d_row);
++            }
+             const uint8_t* down_base = experts[byp[runp[u]]].down;
+             const int i0 = runp[u], i1 = runp[u + 1];
++            const int d_blck = moe_turbo_q4k::q4k_block_elems(d_type);
++            bool q4k_down = d_blck > 0 && !any_lut_d && hqp != nullptr && (n_ff % d_blck) == 0 &&
++                            d_row == static_cast<size_t>(n_ff / d_blck) * moe_turbo_q4k::q4k_block_bytes(d_type) &&
++                            moe_turbo_q4k::active_for(i1 - i0 > 1);
++            bool q5k_rowdot_min = false;
++            if (q4k_down && d_type == 13) {
++                // Baseline down uses the 8-row min-lane style for the whole run when
++                // (i1 - i0) reaches min_m, else the one-row opt style per token.  Our
++                // multi-token Q5_K kernel implements the 8-row style; fall back when
++                // the baseline would use the opt style for more than one token.
++                const bool rowdot = moe_turbo_q4k::q5k_rowdot_baseline(n_ff, i1 - i0);
++                if (rowdot)
++                    q5k_rowdot_min = true;
++                else if (i1 - i0 > 1)
++                    q4k_down = false;
++            }
++            if (q4k_down) {
++                for (int r = r0; r < r1; r += 4) {
++                    const int nr = std::min(4, r1 - r);
++                    const int q0 = r - r0;
++                    const uint8_t* down = down_base + (size_t) r * d_row;
++                    for (int i = i0; i < i1;) {
++                        const int m = std::min(kUses, i1 - i);
++                        const void* a[kUses];
++                        for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
++                        float o[4][kUses];
++                        moe_turbo_q4k::run_q4k(d_type, n_ff, nr, m, &o[0][0], kUses, down, d_row, a,
++                                               q5k_rowdot_min && m == 1);
++                        for (int q = 0; q < nr; ++q)
++                            for (int k = 0; k < m; ++k)
++                                one[(size_t) (q0 + q) * n + (size_t) byp[i + k]] = o[q][k];
++                        i += m;
++                    }
++                }
++                continue;
++            }
++            if (d_type == 14 && !any_lut_d && hqp != nullptr &&
++                moe_turbo_q6k::q6k_shape_ok(d_type, n_ff, d_row) &&
++                moe_turbo_q6k::active_for(i1 - i0 > 1)) {
++                for (int r = r0; r < r1; r += 4) {
++                    const int nr = std::min(4, r1 - r);
++                    const int q0 = r - r0;
++                    const uint8_t* down = down_base + (size_t) r * d_row;
++                    for (int i = i0; i < i1;) {
++                        const int m = std::min(kUses, i1 - i);
++                        const void* a[kUses];
++                        for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
++                        float o[4][kUses];
++                        moe_turbo_q6k::run_q6k(d_type, n_ff, nr, m, &o[0][0], kUses, down, d_row, a);
++                        for (int q = 0; q < nr; ++q)
++                            for (int k = 0; k < m; ++k)
++                                one[(size_t) (q0 + q) * n + (size_t) byp[i + k]] = o[q][k];
++                        i += m;
++                    }
++                }
++                continue;
++            }
+             if (nvfp4_down) {
+                 nvfp4_down_run(n_ff, n, r0, r1, i0, i1, down_base, d_row, hqp, h_bytes, byp, one.data());
+                 continue;
+diff --git a/engine/src/poly/cpu_iq_avx2_8row.cpp b/engine/src/poly/cpu_iq_avx2_8row.cpp
+index 8b68c55..b8b84ae 100644
+--- a/engine/src/poly/cpu_iq_avx2_8row.cpp
++++ b/engine/src/poly/cpu_iq_avx2_8row.cpp
+@@ -5,3 +5,13 @@
+ #define STRATA_POLY_IQ8_VNNI 0
+ #define STRATA_POLY_IQ8_FN cpu_iq8_dot_rows_avx2
+ #include "cpu_iq_avx2_8row.inc"
++
++// MoE Turbo Q4_K cold-expert compute kernels (AVX2+FMA+F16C variant).
++#define MOE_TURBO_Q4K_VNNI 0
++#define MOE_TURBO_Q4K_NAME(name) name##_avx2
++#include "cpu_q4k_compute.inc"
++
++// MoE Turbo Q6_K cold-expert compute kernels (AVX2+FMA+F16C variant).
++#define MOE_TURBO_Q6K_VNNI 0
++#define MOE_TURBO_Q6K_NAME(name) name##_avx2
++#include "cpu_q6k_compute.inc"
+diff --git a/engine/src/poly/cpu_iq_avxvnni_8row.cpp b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+index 2ef372a..1811184 100644
+--- a/engine/src/poly/cpu_iq_avxvnni_8row.cpp
++++ b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+@@ -8,3 +8,13 @@
+ #define STRATA_POLY_IQ8_VNNI 1
+ #define STRATA_POLY_IQ8_FN cpu_iq8_dot_rows_avxvnni
+ #include "cpu_iq_avx2_8row.inc"
++
++// MoE Turbo Q4_K cold-expert compute kernels (AVX-VNNI variant).
++#define MOE_TURBO_Q4K_VNNI 1
++#define MOE_TURBO_Q4K_NAME(name) name##_avxvnni
++#include "cpu_q4k_compute.inc"
++
++// MoE Turbo Q6_K cold-expert compute kernels (AVX-VNNI variant).
++#define MOE_TURBO_Q6K_VNNI 1
++#define MOE_TURBO_Q6K_NAME(name) name##_avxvnni
++#include "cpu_q6k_compute.inc"

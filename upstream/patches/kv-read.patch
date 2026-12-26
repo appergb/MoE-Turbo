@@ -1,0 +1,19 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -19588,6 +19588,15 @@
+     const size_t read_cap = kReadBytes;
+ #endif
+     read_rows_ = compute_read_rows(rows_, opt_.max_context, r_bytes, read_cap);
++    if (const char* setting = std::getenv("MOE_TURBO_KV_READ_ROWS"); setting && *setting) {
++        char* end = nullptr;
++        const long long limit = std::strtoll(setting, &end, 10);
++        if (*end || limit < rows_ || limit > 1048576 || limit % rows_ != 0)
++            throw std::invalid_argument("KV read window must cover whole native prompt batches");
++        read_rows_ = std::min(read_rows_, static_cast<int>(limit));
++        std::fprintf(stderr, "moe-turbo: kv_read rows=%d batch=%d context=%d\n",
++                     read_rows_, rows_, opt_.max_context);
++    }
+     init_state_layout();
+     rec_n_ = recurrent_floats();
+     rec_dev_n_ = recurrent_device_floats();

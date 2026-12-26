@@ -1,0 +1,245 @@
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 2f70c1b..224f543 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -10579,18 +10579,61 @@ void Qwen4::attn_run_stream(Block& B, CacheSlot& S, int slot_idx, int64_t pos, i
+     } else
+ #endif
+     {
+-        lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
+-        head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, first, n,
+-                       rms_eps_, st_, nullptr, axes, sections_, nullptr);
+-        attn_store(B, S, pos, n);
++        bool qkv_pre_scored = false;
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (batch_hostkv_on() && B.idx_block > 0 &&
++            !(pos + n <= kv_ring() && pos + n <= qsa_dense_limit(B.idx_block))) {
++            if (auto* tier = tier_for(bound_);
++                tier && tier->should_pre_anticipate(n) && S.hk_ent && S.hk_mirror_slot >= 0 &&
++                idx_pool_ptr(S) != nullptr && kv_stream_ && hk_scratch_.miss_blk) {
++                const int top_blocks = qsa_top_blocks(B.idx_block);
++                const int max_blocks = (int) ((pos + n) / B.idx_block);
++                const int m0 = std::max(
++                    1, std::min({n, buf_rows_, (int) (score_floats_ / (size_t) std::max(1, max_blocks))}));
++                const int hint_cap = std::min(tier->anticipation_hint_cap(), hk_scratch_.miss_cap - 1);
++                if (max_blocks > 0 && hint_cap > 0) {
++                    head_norm_rope(idx_qraw_, idx_dim_, fp(B.idx_q_norm), idx_q_, idx_dim_, idx_heads_,
++                                   n_rot_, theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_,
++                                   nullptr);
++                    qsa_score_pool(idx_q_, idx_pool_ptr(S), score_, std::max(1, max_blocks), max_blocks,
++                                   B.idx_block, pos, m0, nullptr);
++                    q4_qsa_topk(score_, std::max(1, max_blocks), qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
++                                top_blocks, B.idx_block, pos, m0, st_, nullptr);
++                    Q4HkSharedLayer L;
++                    hk_shared_planes(S, bound_, L);
++                    auto* ev = static_cast<cudaEvent_t>(tier->pre_anticipate_event());
++                    ck(cudaEventRecord(ev, cs(st_)), "kv anticipate fork");
++                    ck(cudaStreamWaitEvent(cs(kv_stream_), ev, 0), "kv anticipate wait");
++                    moe_hk_probe_cold_hints(qsa_sel_ids_, qsa_sel_count_, qsa_sel_cap_, m0,
++                                            std::max<int64_t>(0, pos + n - kv_ring() + kHkSlack),
++                                            hk_cache(), d_seq_epoch_ + bound_, L, hint_cap,
++                                            hk_scratch_.miss_blk, kv_stream_);
++                    lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
++                    head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_,
++                                   theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_, nullptr);
++                    attn_store(B, S, pos, n);
++                    tier->pre_anticipate(S.hk_mirror_slot, hk_scratch_.miss_blk, hint_cap, kv_stream_);
++                    qkv_pre_scored = true;
++                }
++            }
++        }
++#endif
++        if (!qkv_pre_scored) {
++            lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
++            head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, first, n,
++                           rms_eps_, st_, nullptr, axes, sections_, nullptr);
++            attn_store(B, S, pos, n);
++        }
+         if (batch_hostkv_on()) {
+             if (B.idx_block > 0) {
+                 if (pos + n <= kv_ring() && pos + n <= qsa_dense_limit(B.idx_block)) {
+                     attn_stream_dense(S, slot_idx, pos, n, q_, att_, bound_);
+                 } else {
+-                    head_norm_rope(idx_qraw_, idx_dim_, fp(B.idx_q_norm), idx_q_, idx_dim_, idx_heads_, n_rot_,
+-                                   theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_, nullptr);
+-                    attn_stream_qsa_batch(B, S, bound_, pos, n, q_, att_);
++                    if (!qkv_pre_scored) {
++                        head_norm_rope(idx_qraw_, idx_dim_, fp(B.idx_q_norm), idx_q_, idx_dim_, idx_heads_, n_rot_,
++                                       theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_, nullptr);
++                    }
++                    attn_stream_qsa_batch(B, S, bound_, pos, n, q_, att_, nullptr, nullptr, qkv_pre_scored);
+                 }
+             } else {
+                 attn_stream_dense(S, slot_idx, pos, n, q_, att_, bound_);
+@@ -18006,6 +18049,9 @@ void Qwen4::bump_hk_epoch(int seq) {
+     } else {
+         q4_hk_set_epoch(d_seq_epoch_ + seq, res.new_epoch, st_);
+     }
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(seq)) tier->on_vram_epoch_bump();
++#endif
+ #else
+     (void) seq;
+ #endif
+@@ -18183,7 +18229,8 @@ void Qwen4::store_hk_seq(CacheSlot& S, int seq, const long long* at, int64_t pos
+ }
+ 
+ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, int m, int64_t pos, int n,
+-                          const long long* at, const int32_t* sel_ids, const int32_t* sel_count, int next_rows) {
++                          const long long* at, const int32_t* sel_ids, const int32_t* sel_count,
++                          int next_rows, int disk_next_rows, bool layer_final) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int32_t* ids_in = sel_ids ? sel_ids : qsa_sel_ids_;
+     const int32_t* cnt_in = sel_count ? sel_count : qsa_sel_count_;
+@@ -18197,9 +18244,15 @@ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, in
+     if (auto* tier = tier_for(seq)) {
+         const int target = CS.next_attn_slot;
+         const int next = target >= 0 && slots_[(size_t) target].hk_ent ? slots_[(size_t) target].hk_mirror_slot : -1;
+-        disk = tier->resolver(CS.hk_mirror_slot, m == n ? next : -1, next_rows, recording_,
++        const int cold_rows = disk_next_rows >= 0 ? disk_next_rows : next_rows;
++        const int next_for_cold = tier->anticipation_active()
++            ? ((layer_final && cold_rows == 0) ? next : -1)
++            : (m == n ? next : -1);
++        disk = tier->resolver(CS.hk_mirror_slot, next_for_cold, cold_rows, recording_,
+                               n, next, st_, kv_stream_);
+     }
++#else
++    (void) disk_next_rows; (void) layer_final;
+ #endif
+     moe_hk_translate(ids_in, qsa_sel_cap_, cnt_in, m, hk_ids_,
+                            std::max<int64_t>(0, pos + n - ring + kHkSlack), at, n, kHkSlack, ring, ring_base,
+@@ -18244,7 +18297,7 @@ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, in
+ #endif
+ #else
+     (void) CS; (void) seq; (void) q; (void) out; (void) m; (void) pos; (void) n; (void) at;
+-    (void) sel_ids; (void) sel_count;
++    (void) sel_ids; (void) sel_count; (void) next_rows; (void) disk_next_rows; (void) layer_final;
+ #endif
+ }
+ 
+@@ -18300,7 +18353,7 @@ void Qwen4::start_kv_stage_dma_seq(const CacheSlot& B, int seq, int buf, int64_t
+ }
+ 
+ void Qwen4::attn_stream_qsa_batch(Block& B, CacheSlot& CS, int seq, int64_t pos, int n, const float* q, float* out,
+-                                  const float* idx_q, const void* idx_pool) {
++                                  const float* idx_q, const void* idx_pool, bool pre_scored) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int top_blocks = qsa_top_blocks(B.idx_block);
+     const int max_blocks = (int) ((pos + n) / B.idx_block);
+@@ -18311,21 +18364,32 @@ void Qwen4::attn_stream_qsa_batch(Block& B, CacheSlot& CS, int seq, int64_t pos,
+     const int score_chunk = std::max(
+         1, std::min({n, buf_rows_, (int) (score_floats_ / (size_t) std::max(1, max_blocks))}));
+     const int hk_step = hk_rows_per_call();
++    bool wide_future = false;
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(seq); tier && tier->anticipation_active()) wide_future = true;
++#endif
+     for (int off = 0; off < n; off += score_chunk) {
+         const int m = std::min(score_chunk, n - off);
+-        qsa_score_pool(iq_base + (size_t) off * iq, pool_base, score_, std::max(1, max_blocks), max_blocks,
+-                       B.idx_block, pos + off, m, nullptr);
+-        q4_qsa_topk(score_, std::max(1, max_blocks), qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_, top_blocks,
+-                    B.idx_block, pos + off, m, st_, nullptr);
++        if (!(pre_scored && off == 0)) {
++            qsa_score_pool(iq_base + (size_t) off * iq, pool_base, score_, std::max(1, max_blocks), max_blocks,
++                           B.idx_block, pos + off, m, nullptr);
++            q4_qsa_topk(score_, std::max(1, max_blocks), qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_, top_blocks,
++                        B.idx_block, pos + off, m, st_, nullptr);
++        }
+         for (int sub = 0; sub < m; sub += hk_step) {
+             const int sm = std::min(hk_step, m - sub);
++            const int rem_future = m - sub - sm;
++            const int vram_next = std::min(hk_step, rem_future);
++            const int disk_next = wide_future ? rem_future : vram_next;
++            const bool layer_final = (rem_future == 0) && (off + m >= n);
+             hk_attend_seq(CS, seq, q + (size_t) (off + sub) * hq, out + (size_t) (off + sub) * hq, sm, pos, n, nullptr,
+                           qsa_sel_ids_ + (size_t) sub * (size_t) qsa_sel_cap_, qsa_sel_count_ + sub,
+-                          std::min(hk_step, m - sub - sm));
++                          vram_next, disk_next, layer_final);
+         }
+     }
+ #else
+     (void) B; (void) CS; (void) seq; (void) pos; (void) n; (void) q; (void) out; (void) idx_q; (void) idx_pool;
++    (void) pre_scored;
+ #endif
+ }
+ 
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index 26f43cb..fd40ae9 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -572,10 +572,12 @@ private:
+     void bump_hk_epoch(int seq);
+     void store_hk_seq(CacheSlot& S, int seq, const long long* at, int64_t pos, int n, const float* ks, const float* vs);
+     void hk_attend_seq(CacheSlot& S, int seq, const float* q, float* out, int m, int64_t pos, int n,
+-                       const long long* at, const int32_t* sel_ids = nullptr, const int32_t* sel_count = nullptr, int next_rows = 0);
++                       const long long* at, const int32_t* sel_ids = nullptr, const int32_t* sel_count = nullptr,
++                       int next_rows = 0, int disk_next_rows = -1, bool layer_final = true);
+     void start_kv_stage_dma_seq(const CacheSlot& S, int seq, int buf, int64_t row0, int m, bool wait_store);
+     void attn_stream_qsa_batch(Block& B, CacheSlot& S, int seq, int64_t pos, int n, const float* q, float* out,
+-                               const float* idx_q = nullptr, const void* idx_pool = nullptr);
++                               const float* idx_q = nullptr, const void* idx_pool = nullptr,
++                               bool pre_scored = false);
+     void restore_ring_range_batch(const CacheSlot& S, int seq, int64_t r_lo, int64_t r_hi, bool sync_q4 = true);
+     /// the rows a translate call can take: each may miss every block it selects
+     int hk_rows_per_call() const {
+diff --git a/engine/src/poly/qwen4_hostkv.cu b/engine/src/poly/qwen4_hostkv.cu
+index 759c1c8..c655144 100644
+--- a/engine/src/poly/qwen4_hostkv.cu
++++ b/engine/src/poly/qwen4_hostkv.cu
+@@ -694,6 +694,22 @@ void moe_hk_prefetch(const int32_t* ids, int cap, const int32_t* count, int rows
+         slack, ring, cache_base, slots / kWays, epoch, layer, scratch.counters, ahead);
+     checked("moe_hk_ahead");
+ }
++
++void moe_hk_probe_cold_hints(const int32_t* ids, const int32_t* count, int cap, int rows,
++                             long long ring_lo, int slots, const uint32_t* epoch,
++                             const Q4HkSharedLayer& layer, int max_hints, int32_t* out,
++                             void* stream) {
++    if (!ids || !count || !out || !layer.ent || !layer.plane[0].host_chunks ||
++        rows <= 0 || cap <= 0 || slots < kWays || max_hints <= 0) {
++        return;
++    }
++    moe_hk_disk_hints_wide<<<1, 256, 0, cs(stream)>>>(ids, count, cap, rows, ring_lo,
++        slots / kWays, epoch, layer, nullptr, max_hints, out);
++    checked("moe_hk_probe_cold_hints");
++}
++#else
++void moe_hk_probe_cold_hints(const int32_t*, const int32_t*, int, int, long long, int,
++                             const uint32_t*, const Q4HkSharedLayer&, int, int32_t*, void*) {}
+ #endif
+ 
+ void moe_hk_translate(const int32_t* sel_ids, int sel_cap, const int32_t* sel_count, int rows, int32_t* out_ids,
+@@ -722,11 +738,19 @@ void moe_hk_translate(const int32_t* sel_ids, int sel_cap, const int32_t* sel_co
+     if (disk.read) {
+         int32_t* hints = nullptr;
+ #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+-        if (disk.next_rows > 0 && S.miss_cap - max_miss >= 33) {
++        const int want_cap = disk.wide_hints ? disk.hint_cap : 32;
++        if (disk.next_rows > 0 && want_cap > 0 && S.miss_cap - max_miss >= want_cap + 1) {
+             hints = S.miss_blk + max_miss;
+-            moe_hk_disk_hints<<<1, 256, 0, st>>>(sel_ids + (size_t) rows * sel_cap, sel_count + rows, sel_cap,
+-                disk.next_rows, sets, d_epoch, L, S.mark, hints);
+-            checked("moe_hk_disk_hints");
++            if (disk.wide_hints) {
++                moe_hk_disk_hints_wide<<<1, 256, 0, st>>>(sel_ids + (size_t) rows * sel_cap,
++                    sel_count + rows, sel_cap, disk.next_rows, ring_lo, sets, d_epoch, L, S.mark,
++                    want_cap, hints);
++                checked("moe_hk_disk_hints_wide");
++            } else {
++                moe_hk_disk_hints<<<1, 256, 0, st>>>(sel_ids + (size_t) rows * sel_cap, sel_count + rows, sel_cap,
++                    disk.next_rows, sets, d_epoch, L, S.mark, hints);
++                checked("moe_hk_disk_hints");
++            }
+         }
+ #endif
+         cold = disk.read(disk.state, disk.layer, disk.next, S.miss_blk, S.counters, max_miss, hints, stream);
+@@ -828,6 +852,8 @@ void q4_hk_k8v4_store_chunked(const float*, const float*, const long long*, long
+ void q4_hk_set_epoch(uint32_t*, uint32_t, void*) {
+     throw std::runtime_error("--kv-block-cache is supported on CUDA and HIP builds only");
+ }
++void moe_hk_probe_cold_hints(const int32_t*, const int32_t*, int, int, long long, int,
++                             const uint32_t*, const Q4HkSharedLayer&, int, int32_t*, void*) {}
+ bool q4_hk_supported() { return false; }
+ 
+ #endif

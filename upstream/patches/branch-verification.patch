@@ -1,0 +1,1079 @@
+diff --git a/engine/src/poly/dflash2_poly.cu b/engine/src/poly/dflash2_poly.cu
+index 4ef5b64..df68125 100644
+--- a/engine/src/poly/dflash2_poly.cu
++++ b/engine/src/poly/dflash2_poly.cu
+@@ -7,6 +7,7 @@
+ #include "dflash2_poly.hpp"
+ #include "draft_head_q4.hpp"
+ #include "draft_head_screen.hpp"
++#include "inference/speculation/branches/domain/types.hpp"
+ #include "inference/speculation/vocabulary/runtime.hpp"
+ #include "poly_pdl.hpp"
+ #include "wide_mmvq.hpp"
+@@ -3260,7 +3261,8 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+     int rank, int rows, int64_t vocab_size, float out_mult, float softcap,
+     const int32_t* anchor_tok, int32_t* out_tok, float* out_prob,
+     const int32_t* draw_meta, int32_t* out_q_ids, float* out_q_p,
+-    PolyTreeSpec* out_tree, float tree_temp, float depth_decay, int max_width) {
++    PolyTreeSpec* out_tree, float tree_temp, float depth_decay, int max_width,
++    moe_turbo::speculation::branches::BranchSelectParams bp) {
+     poly_pdl_trigger();
+     poly_pdl_wait();
+     __shared__ float vp[256];
+@@ -3271,10 +3273,12 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+     __shared__ int8_t raw_par[8];
+     __shared__ int8_t raw_dep[8];
+     __shared__ int8_t raw_nch[8];
++    __shared__ uint8_t on_branch[8];
+     __shared__ float raw_prob[8];
+     __shared__ float raw_cond[8];
+     __shared__ float top1_p[8];
+     __shared__ int total_forks;
++    __shared__ int branch_nodes;
+     __shared__ int expand_u;
+     __shared__ int ch[8][8];
+     __shared__ int ch_cnt[8];
+@@ -3397,10 +3401,12 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+         raw_par[0] = (int8_t) -1;
+         raw_dep[0] = (int8_t) 0;
+         raw_nch[0] = (int8_t) 0;
++        on_branch[0] = 0;
+         raw_prob[0] = 1.0f;
+         raw_cond[0] = 1.0f;
+         top1_p[0] = 1.0f;
+         total_forks = 0;
++        branch_nodes = 0;
+         expand_u = 0;
+     }
+     __syncthreads();
+@@ -3471,25 +3477,32 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+             // MoE-Coherent Entropy-Gated Tree Growth:
+             // Primary path extensions (raw_nch == 0) score at full probability.
+             // Sibling forks (raw_nch >= 1) expand the MoE unique-expert union, so they are gated on genuine
+-            // parent uncertainty (top1_p < 0.78), minimum conditional prob (>= 0.14), max 2 forks total, and
+-            // scored with a 0.65x MoE divergence factor. Confident rounds collapse cleanly to is_linear=1.
+-            constexpr float kForkParentCap = 0.78f;
+-            constexpr float kForkMinCond = 0.14f;
+-            constexpr float kForkPenalty = 0.65f;
+-            constexpr int kMaxForks = 2;
++            // parent uncertainty (top1_p < fork_parent_cap), minimum conditional prob (>= fork_min_cond),
++            // max_forks / max_fork_depth / max_branch_nodes limits, and scored with fork_penalty.
++            // Stock BranchSelectParams defaults preserve upstream constants bit-for-bit.
++            const float fork_parent_cap = bp.fork_parent_cap;
++            const float fork_min_cond = bp.fork_min_cond;
++            const float fork_penalty = bp.fork_penalty;
++            const int max_forks = bp.max_forks;
++            const int max_fork_depth = bp.max_fork_depth;
++            const int max_branch_nodes = bp.max_branch_nodes;
+             int best_u = 0, best_c = 0;
+             float best_score = -2.0f;
+             float best_p = 0.0f;
+             for (int ui = 0; ui <= step; ++ui) {
+                 if ((int) raw_dep[ui] >= rows || (int) raw_nch[ui] >= max_width) continue;
+                 const bool is_fork = (raw_nch[ui] > 0);
+-                if (is_fork && (total_forks >= kMaxForks || top1_p[ui] >= kForkParentCap)) continue;
+-                const float min_p = is_fork ? (kForkMinCond * raw_prob[ui] * depth_decay) : -1.0f;
++                const bool child_on_branch = (on_branch[ui] != 0) || is_fork;
++                if (child_on_branch && branch_nodes >= max_branch_nodes) continue;
++                if (is_fork && (total_forks >= max_forks || (int) raw_dep[ui] > max_fork_depth ||
++                                top1_p[ui] >= fork_parent_cap))
++                    continue;
++                const float min_p = is_fork ? (fork_min_cond * raw_prob[ui] * depth_decay) : -1.0f;
+                 for (int j = 0; j < kTopK; ++j) {
+                     if (cand_used[ui][j]) continue;
+                     const float p = cand_prob[ui][j];
+                     if (is_fork && p < min_p) continue;
+-                    const float sc_rank = is_fork ? (p * kForkPenalty) : p;
++                    const float sc_rank = is_fork ? (p * fork_penalty) : p;
+                     if (sc_rank > best_score) {
+                         best_score = sc_rank;
+                         best_p = p;
+@@ -3502,6 +3515,7 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+             if (best_score < -1.5f) {
+                 for (int ui = 0; ui <= step; ++ui) {
+                     if ((int) raw_dep[ui] >= rows || (int) raw_nch[ui] >= max_width) continue;
++                    if (raw_nch[ui] > 0 && total_forks >= max_forks) continue;
+                     for (int j = 0; j < kTopK; ++j) {
+                         if (cand_used[ui][j]) continue;
+                         const float p = cand_prob[ui][j];
+@@ -3517,7 +3531,11 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+             const int v = step + 1;
+             const int s_par = (int) raw_dep[best_u];
+             cand_used[best_u][best_c] = 1;
+-            if (raw_nch[best_u] > 0) ++total_forks;
++            const bool opened_fork = (raw_nch[best_u] > 0);
++            if (opened_fork) ++total_forks;
++            const bool v_on_branch = (on_branch[best_u] != 0) || opened_fork;
++            on_branch[v] = v_on_branch ? 1 : 0;
++            if (v_on_branch) ++branch_nodes;
+             raw_nch[best_u]++;
+             int32_t tk = tok[s_par * kTopK + best_c];
+             if (tk < 0 || (int64_t) tk >= vocab_size) tk = 0;
+@@ -3570,7 +3588,7 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+                 const int r = dfs_to_raw[b];
+                 if (b > 0) {
+                     out_tok[b - 1] = raw_tok[r];
+-                    out_prob[b - 1] = raw_prob[r];
++                    out_prob[b - 1] = bp.emit_cond_prob ? raw_cond[r] : raw_prob[r];
+                 }
+                 const int8_t par = (b == 0) ? (int8_t) -1 : (int8_t) raw_to_dfs[(int) raw_par[r]];
+                 const int8_t dep = raw_dep[r];
+@@ -3596,7 +3614,7 @@ __global__ void __launch_bounds__(256) select_tree_kernel(
+                 out_tree->ple_anc[b][2] = (dep >= 3) ? out_tree->anc[b][dep - 3] : (int8_t) (dep - 3);
+             }
+             out_tree->is_linear = (int8_t) is_lin;
+-            if (is_lin) {
++            if (is_lin || bp.emit_cond_prob) {
+                 for (int b = 1; b < n_nodes; ++b) out_prob[b - 1] = raw_cond[dfs_to_raw[b]];
+             }
+         } else {
+@@ -4238,6 +4256,7 @@ struct DFlash2Drafter::Impl {
+     float tree_temp = 1.0f;
+     float tree_decay = 0.96f;
+     int tree_width = 4;
++    moe_turbo::speculation::branches::BranchSelectParams branch_params{};
+ 
+     float* landing = nullptr;    // [kLandingRows][n_taps * N]
+     float* kring[8] = {};
+@@ -5395,12 +5414,12 @@ struct DFlash2Drafter::Impl {
+                     poly_launch_pdl(select_tree_kernel<true>, dim3(1), dim3(256), 0, st, hsel, topval, toptok, pred_cb,
+                                     succ_cb, cfg.selector_rank, ndraft, cfg.vocab_size, cfg.output_multiplier,
+                                     cfg.logit_softcap, d_meta + 16, out_tok, out_prob, d_meta + 19, out_q_ids, out_q_p,
+-                                    d_tree, tree_temp, tree_decay, tree_width);
++                                    d_tree, tree_temp, tree_decay, tree_width, branch_params);
+                 } else {
+                     poly_launch_pdl(select_tree_kernel<false>, dim3(1), dim3(256), 0, st, hsel, topval, toptok, pred_cb,
+                                     succ_cb, cfg.selector_rank, ndraft, cfg.vocab_size, cfg.output_multiplier,
+                                     cfg.logit_softcap, d_meta + 16, out_tok, out_prob, d_meta + 19, out_q_ids, out_q_p,
+-                                    d_tree, tree_temp, tree_decay, tree_width);
++                                    d_tree, tree_temp, tree_decay, tree_width, branch_params);
+                 }
+             } else if (cb_q4) {
+                 poly_launch_pdl(select_kernel<true>, dim3(1), dim3(256), 0, st, hsel, topval, toptok, pred_cb, succ_cb,
+@@ -7413,9 +7432,28 @@ void DFlash2Drafter::set_max_drafts(int n) {
+ int DFlash2Drafter::max_drafts() const { return impl_->ndraft; }
+ 
+ void DFlash2Drafter::set_tree_mode(bool on, float temp, float depth_decay, int max_width) {
++    const moe_turbo::speculation::branches::BranchSelectParams stock{};
++    set_branch_tree_mode(on, temp, depth_decay, max_width, stock.max_forks, stock.max_fork_depth,
++                         stock.max_branch_nodes, stock.fork_parent_cap, stock.fork_min_cond,
++                         stock.fork_penalty, stock.emit_cond_prob != 0);
++}
++
++void DFlash2Drafter::set_branch_tree_mode(bool on, float temp, float depth_decay, int max_width,
++                                          int max_forks, int max_fork_depth, int max_branch_nodes,
++                                          float fork_parent_cap, float fork_min_cond, float fork_penalty,
++                                          bool emit_cond_prob) {
+     max_width = std::max(1, std::min(max_width, 16));
++    max_forks = std::max(0, std::min(max_forks, 3));
++    max_fork_depth = std::max(0, std::min(max_fork_depth, 7));
++    max_branch_nodes = std::max(0, std::min(max_branch_nodes, 7));
++    const int emit_cond = emit_cond_prob ? 1 : 0;
++    const auto& cur = impl_->branch_params;
+     const bool changed = (impl_->tree_on != on) || (impl_->tree_temp != temp) ||
+-                         (impl_->tree_decay != depth_decay) || (impl_->tree_width != max_width);
++                         (impl_->tree_decay != depth_decay) || (impl_->tree_width != max_width) ||
++                         (cur.max_forks != max_forks) || (cur.max_fork_depth != max_fork_depth) ||
++                         (cur.max_branch_nodes != max_branch_nodes) || (cur.fork_parent_cap != fork_parent_cap) ||
++                         (cur.fork_min_cond != fork_min_cond) || (cur.fork_penalty != fork_penalty) ||
++                         (cur.emit_cond_prob != emit_cond);
+     if (!changed) return;
+     if (impl_->device >= 0) {
+         const OnDevice on_dev(impl_->device);
+@@ -7426,6 +7464,13 @@ void DFlash2Drafter::set_tree_mode(bool on, float temp, float depth_decay, int m
+     impl_->tree_temp = temp;
+     impl_->tree_decay = depth_decay;
+     impl_->tree_width = max_width;
++    impl_->branch_params.max_forks = max_forks;
++    impl_->branch_params.max_fork_depth = max_fork_depth;
++    impl_->branch_params.max_branch_nodes = max_branch_nodes;
++    impl_->branch_params.fork_parent_cap = fork_parent_cap;
++    impl_->branch_params.fork_min_cond = fork_min_cond;
++    impl_->branch_params.fork_penalty = fork_penalty;
++    impl_->branch_params.emit_cond_prob = emit_cond;
+ }
+ 
+ bool DFlash2Drafter::tree_mode() const { return impl_ && impl_->tree_on && impl_->h_tree != nullptr; }
+diff --git a/engine/src/poly/dflash2_poly.hpp b/engine/src/poly/dflash2_poly.hpp
+index 98d4e62..1aadb9b 100644
+--- a/engine/src/poly/dflash2_poly.hpp
++++ b/engine/src/poly/dflash2_poly.hpp
+@@ -487,11 +487,21 @@ public:
+ #if !defined(STRATA_GPU_SYCL)
+     /// Opt-in B<=8 Lattice-DDTree best-first speculative tree selector (STRATA_POLY_TREE=1; greedy T=0).
+     void set_tree_mode(bool on, float temp = 1.0f, float depth_decay = 0.96f, int max_width = 4);
++#if !defined(STRATA_GPU_METAL)
++    /// Opt-in single-branch high-entropy tree selector (MOE_TURBO_BRANCH_VERIFY=1; greedy T=0).
++    void set_branch_tree_mode(bool on, float temp, float depth_decay, int max_width,
++                              int max_forks, int max_fork_depth, int max_branch_nodes,
++                              float fork_parent_cap, float fork_min_cond, float fork_penalty,
++                              bool emit_cond_prob);
++#else
++    void set_branch_tree_mode(bool, float, float, int, int, int, int, float, float, float, bool) {}
++#endif
+     bool tree_mode() const;
+     /// Mapped pinned PolyTreeSpec populated by the last completed draft() / draft_finish() when tree_mode() is on.
+     const PolyTreeSpec* last_tree() const;
+ #else
+     void set_tree_mode(bool, float = 1.0f, float = 0.96f, int = 4) {}
++    void set_branch_tree_mode(bool, float, float, int, int, int, int, float, float, float, bool) {}
+     bool tree_mode() const { return false; }
+     const PolyTreeSpec* last_tree() const { return nullptr; }
+ #endif
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index c7e21e4..799f95f 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -25,6 +25,7 @@
+ #include "sampler.hpp"
+ #include "think_budget.hpp"
+ #include "guesses.hpp"
++#include "inference/speculation/branches/runtime.hpp"
+ #include "inference/speculation/policy/history.hpp"
+ #include "host_ram_guard_policy.hpp"
+ #include "suffix_tree.hpp"
+@@ -2143,6 +2144,8 @@ struct Session {
+             strata::poly::PolyTreeSpec pruned_tree{};
+             strata::poly::PolyTreeSpec omni_tree{};
+             strata::poly::PolyTreeSpec16 pruned_tree16{};
++            moe_turbo::speculation::branches::Runtime branch_rt{};
++            branch_rt.reset_request();
+             const int block_window = engine.guesses_at_once() ? most : mtp_window;
+             const bool use_leviathan = leviathan && s.temperature > 0.f && !follow;
+             const bool use_dcut = engine.guesses_at_once() && !engine.is_dmtp_active() && !use_leviathan &&
+@@ -2511,6 +2514,9 @@ struct Session {
+                 const strata::poly::PolyTreeSpec16* active_tree16 = nullptr;
+                 int dcut_sent = 0;
+                 int before_extension = 0;
++                bool branch_spine_saturated = false;
++                moe_turbo::speculation::branches::BranchPlan branch_round_plan{};
++                bool has_branch_round_plan = false;
+                 const int64_t cold0 = wide.active() ? engine.stats().cpu_experts : 0;   // --partial-window only
+                 int drafts_called = 0;
+                 engine.set_tree16_request_allowed(
+@@ -2580,13 +2586,48 @@ struct Session {
+                                 dp[i] = engine.block_prob(i);
+                             }
+                         }
+-                        n_d = guesses.choose_block(dp, avail, ask_ms, df2_conf_cut);
++                        const strata::poly::PolyTreeSpec* raw_bt =
++                            (branch_rt.active() && !use_leviathan && s.temperature <= 0.0f && !follow &&
++                             !(grammar && grammar->active()))
++                                ? engine.block_tree()
++                                : nullptr;
++                        if (raw_bt && !raw_bt->is_linear && raw_bt->n >= 3) {
++                            int spine_len = 0;
++                            float spine_p[8] = {};
++                            for (int b = 1; b < (int) raw_bt->n && (b - 1) < avail; ++b) {
++                                if ((int) raw_bt->parent[b] != b - 1) break;
++                                spine_p[spine_len++] = dp[b - 1];
++                            }
++                            if (spine_len > 0) {
++                                n_d = guesses.choose_block(spine_p, spine_len, ask_ms, df2_conf_cut);
++                                branch_spine_saturated = (n_d == spine_len && spine_len < avail);
++                            } else {
++                                n_d = 0;
++                            }
++                        } else {
++                            n_d = guesses.choose_block(dp, avail, ask_ms, df2_conf_cut);
++                        }
+                         dcut_sent = n_d;
+                     } else if (use_prefetched) {
+                         engine.finish_fused_draft();
+                         const int avail = std::min(max_d, engine.block_drafts());
++                        int spine_cap = avail;
++                        bool saw_branch_tree = false;
++                        if (branch_rt.active() && !use_leviathan && s.temperature <= 0.0f && !follow &&
++                            !(grammar && grammar->active()) && engine.guesses_at_once()) {
++                            const strata::poly::PolyTreeSpec* raw_bt = engine.block_tree();
++                            if (raw_bt && !raw_bt->is_linear && raw_bt->n >= 3) {
++                                int sl = 0;
++                                for (int b = 1; b < (int) raw_bt->n && sl < avail; ++b) {
++                                    if ((int) raw_bt->parent[b] != b - 1) break;
++                                    ++sl;
++                                }
++                                spine_cap = sl;
++                                saw_branch_tree = (sl > 0 && sl < avail);
++                            }
++                        }
+                         double df2_chain = 1.0;
+-                        for (int i = 0; i < avail && guesses.wants(n_d); ++i) {
++                        for (int i = 0; i < spine_cap && guesses.wants(n_d); ++i) {
+                             const float p = engine.block_prob(i);
+                             if (df2_conf_cut > 0.f) {
+                                 if (!std::isfinite(p) || p <= 0.f) break;
+@@ -2598,6 +2639,7 @@ struct Session {
+                             if (!guesses.takes(n_d, p, 0.0)) break;
+                             ++n_d;
+                         }
++                        if (saw_branch_tree && n_d == spine_cap) branch_spine_saturated = true;
+                     } else if (use_mtp_cum) {
+                         // Separate MTP cumulative confidence bins (Basalt c30aefe1) + measured cost-aware rate gate:
+                         // extends up to window 8 on high-confidence chains while trimming tail drafts that fail either
+@@ -2612,12 +2654,27 @@ struct Session {
+                         }
+                     } else {
+                         double df2_chain = 1.0;
+-                        for (int32_t from = t; n_d < max_d && guesses.wants(n_d); from = d[n_d++]) {
++                        int spine_cap = max_d;
++                        bool saw_branch_tree = false;
++                        for (int32_t from = t; n_d < spine_cap && guesses.wants(n_d); from = d[n_d++]) {
+                             float p = 0.f;
+                             const Clock::time_point asked_at = Clock::now();
+                             d[n_d] = engine.draft(from, n_d, &p);
+                             dp[n_d] = p;
+                             ++drafts_called;
++                            if (n_d == 0 && branch_rt.active() && !use_leviathan && s.temperature <= 0.0f &&
++                                !follow && !(grammar && grammar->active()) && engine.guesses_at_once()) {
++                                const strata::poly::PolyTreeSpec* raw_bt = engine.block_tree();
++                                if (raw_bt && !raw_bt->is_linear && raw_bt->n >= 3) {
++                                    int sl = 0;
++                                    for (int b = 1; b < (int) raw_bt->n && sl < max_d; ++b) {
++                                        if ((int) raw_bt->parent[b] != b - 1) break;
++                                        ++sl;
++                                    }
++                                    spine_cap = sl;
++                                    saw_branch_tree = (sl > 0 && sl < std::min(max_d, engine.block_drafts()));
++                                }
++                            }
+                             if (!guesses.takes(n_d, p, ms_since(asked_at))) break;
+                             if (df2_conf_cut > 0.f) {
+                                 if (!std::isfinite(p) || p <= 0.f) break;
+@@ -2625,6 +2682,7 @@ struct Session {
+                                 if (df2_chain < (double) df2_conf_cut) break;
+                             }
+                         }
++                        if (saw_branch_tree && n_d == spine_cap) branch_spine_saturated = true;
+                     }
+                     use = policy.choose(1 + n_d, k, match);
+                     if (!use_leviathan && s.temperature <= 0.0f && engine.guesses_at_once() &&
+@@ -2679,6 +2737,78 @@ struct Session {
+                             use.t = tn;
+                             active_tree16 = bt16;
+                             dcut_sent = 0;
++                        } else if (branch_rt.active() && !follow && tb_max_win >= 3) {
++                            const strata::poly::PolyTreeSpec* bt = engine.block_tree();
++                            if (bt && !bt->is_linear && bt->n >= 3 && bt->n <= most &&
++                                bt->n - 1 <= engine.block_drafts() && !use.lookup) {
++                                const int tn = (int) bt->n;
++                                moe_turbo::speculation::branches::CandidateTree cand{};
++                                cand.n = tn;
++                                cand.is_linear = (bt->is_linear != 0);
++                                cand.parent[0] = -1;
++                                cand.depth[0] = 0;
++                                cand.branch_slot[0] = bt->branch_slot[0];
++                                cand.token[0] = t;
++                                cand.cond_prob[0] = 1.0f;
++                                for (int b = 1; b < tn; ++b) {
++                                    cand.parent[(size_t) b] = bt->parent[b];
++                                    cand.depth[(size_t) b] = bt->depth[b];
++                                    cand.branch_slot[(size_t) b] = bt->branch_slot[b];
++                                    cand.token[(size_t) b] = engine.block_token(b - 1);
++                                    cand.cond_prob[(size_t) b] = engine.block_prob(b - 1);
++                                }
++                                const int64_t avail_ctx = engine.max_context() - engine.pos();
++                                const int64_t avail_new = (int64_t) max_new - (int64_t) r.produced + 1;
++                                const int max_allowed = (int) std::min<int64_t>(
++                                    {(int64_t) most, (int64_t) tb_max_win, avail_ctx, avail_new});
++                                const int linear_budget =
++                                    Guesses::dcut_force_max()
++                                        ? max_allowed
++                                        : (branch_spine_saturated ? std::min(max_allowed, tn)
++                                                                  : std::min(max_allowed, use.t));
++                                branch_round_plan = branch_rt.plan(
++                                    cand, linear_budget, max_allowed, all_cached_now,
++                                    [&](int sz) { return guesses.estimate_window_ms(sz); },
++                                    [&](int dep) { return guesses.depth_cal(dep); });
++                                has_branch_round_plan = true;
++                                if (branch_round_plan.use_branch && branch_round_plan.selected_nodes >= 3 &&
++                                    engine.can_tree_verify(branch_round_plan.selected_nodes)) {
++                                    pruned_tree = strata::poly::PolyTreeSpec{};
++                                    pruned_tree.n = (int8_t) branch_round_plan.selected_nodes;
++                                    pruned_tree.is_linear = 0;
++                                    for (int b = 0; b < 8; ++b) {
++                                        pruned_tree.parent[b] = branch_round_plan.out_parent[(size_t) b];
++                                        pruned_tree.depth[b] = branch_round_plan.out_depth[(size_t) b];
++                                        pruned_tree.branch_slot[b] = branch_round_plan.out_branch_slot[(size_t) b];
++                                        pruned_tree.mask[b] = branch_round_plan.out_mask[(size_t) b];
++                                        for (int dd = 0; dd < 8; ++dd) {
++                                            pruned_tree.anc[b][dd] = branch_round_plan.out_anc[(size_t) b][(size_t) dd];
++                                        }
++                                        for (int kk = 0; kk < 3; ++kk) {
++                                            pruned_tree.gdn_anc[b][kk] =
++                                                branch_round_plan.out_gdn_anc[(size_t) b][(size_t) kk];
++                                            pruned_tree.ple_anc[b][kk] =
++                                                branch_round_plan.out_ple_anc[(size_t) b][(size_t) kk];
++                                        }
++                                    }
++                                    for (int i = 0; i < branch_round_plan.selected_nodes - 1; ++i) {
++                                        d[i] = branch_round_plan.out_draft_tokens[(size_t) i];
++                                        dp[i] = branch_round_plan.out_draft_probs[(size_t) i];
++                                    }
++                                    use.lookup = false;
++                                    use.t = branch_round_plan.selected_nodes;
++                                    active_tree = &pruned_tree;
++                                    dcut_sent = 0;
++                                } else {
++                                    for (int i = 0; i < branch_round_plan.selected_nodes - 1; ++i) {
++                                        d[i] = branch_round_plan.out_draft_tokens[(size_t) i];
++                                        dp[i] = branch_round_plan.out_draft_probs[(size_t) i];
++                                    }
++                                    active_tree = nullptr;
++                                    use.t = std::max(1, branch_round_plan.selected_nodes);
++                                    dcut_sent = use_dcut ? (use.t - 1) : 0;
++                                }
++                            }
+                         } else if (tb_max_win >= most) {
+                             const strata::poly::PolyTreeSpec* bt = engine.block_tree();
+                             if (bt && !bt->is_linear && bt->n >= 3 && bt->n <= most &&
+@@ -3215,9 +3345,31 @@ struct Session {
+                         t = step_card_picks ? pick_picked_row(cur, any_override) : pick_row(cur);
+                     }
+                     right = n_acc - 1;
++                    if (branch_rt.active() && has_branch_round_plan && active_tree != nullptr) {
++                        moe_turbo::speculation::branches::BranchStepOutcome bout{};
++                        bout.branched = true;
++                        bout.took_alt_branch =
++                            (n_acc >= 2 && (int) cpath.idx[n_acc - 1] > branch_round_plan.spine_len);
++                        bout.window_nodes = use.t;
++                        bout.linear_budget_nodes = branch_round_plan.linear_budget_nodes;
++                        bout.committed_tokens = n_acc;
++                        bout.fork_depth = branch_round_plan.fork_node;
++                        branch_rt.observe_outcome(bout);
++                    }
+                     engine.keep(n_acc, &cpath);
+                     kept.read(acc_toks, n_acc);
+                 } else {
++                    if (branch_rt.active() && !use.lookup) {
++                        moe_turbo::speculation::branches::BranchStepOutcome bout{};
++                        bout.branched = false;
++                        bout.window_nodes = use.t;
++                        bout.linear_budget_nodes =
++                            has_branch_round_plan ? branch_round_plan.linear_budget_nodes : use.t;
++                        bout.fallback = has_branch_round_plan
++                                            ? branch_round_plan.fallback
++                                            : moe_turbo::speculation::branches::FallbackReason::LinearCandidateFromDrafter;
++                        branch_rt.observe_outcome(bout);
++                    }
+                     bool any_override = false;
+                     t = step_card_picks ? pick_picked_row(0, any_override) : pick_row(0);
+                     while (right < use.t - 1 && t == w[right + 1] && (more = show(t, /*flush=*/false)))
+@@ -3260,7 +3412,9 @@ struct Session {
+                 }
+                 policy.observe(use.lookup, use.t, right, match,
+                                guesses.end(use.t, right + 1, win_round_ms, win_recorded, engine.fused_draft_ready(),
+-                                           win_warmup, use.lookup || before_extension != 0));
++                                           win_warmup,
++                                           use.lookup || before_extension != 0 ||
++                                               (branch_rt.active() && active_tree != nullptr)));
+                 if (omni_tree_on && most > 1 && aimd_cap > most) {
+                     if (sam_match >= 6 && right >= most - 1 && more) {
+                         ++sam_streak;
+@@ -3298,6 +3452,7 @@ struct Session {
+                 }
+             }
++            if (branch_rt.trace_enabled()) branch_rt.emit_trace_summary(stderr);
+         }
+         flush_decode_window(true);
+         r.decode_ms = ms_since(t0);
+         const strata::poly::Stats st_post = engine.stats();
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 7b88a95..1d99b20 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -15,6 +15,7 @@
+ #include "gr_q8_pair_policy.hpp"
+ #include "guesses.hpp"
+ #include "hybrid_df2_policy.hpp"
++#include "inference/speculation/branches/runtime.hpp"
+ #include "phase_prof.hpp"
+ #include "mmq.hpp"
+ #if defined(STRATA_POLY_HIP_K128)
+@@ -3051,6 +3052,18 @@ void Qwen4::load_block_drafter() {
+     const int max_d = std::max(1, std::min(d->block_size() - 1, opt_.window - 1));
+     d->set_max_drafts(max_d);
+ #if !defined(STRATA_GPU_SYCL)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::branches::branch_verify_enabled() &&
++        opt_.batch == 0 && !split_ && ro_verify_supported() && !basinkv_on() && kv_ring() == 0 &&
++        d->block_size() >= 3 && opt_.window >= 3 && opt_.window <= 8) {
++        const auto& bcfg = moe_turbo::speculation::branches::active_branch_config();
++        const auto bp = moe_turbo::speculation::branches::make_select_params(bcfg);
++        d->set_branch_tree_mode(true, bcfg.tree_temp, bcfg.tree_decay, bcfg.max_width,
++                                bp.max_forks, bp.max_fork_depth, bp.max_branch_nodes,
++                                bp.fork_parent_cap, bp.fork_min_cond, bp.fork_penalty,
++                                bp.emit_cond_prob != 0);
++    } else
++#endif
+     if (tree_force_ && ro_verify_supported() && !basinkv_on() && kv_ring() == 0 && d->block_size() >= 3 &&
+         opt_.window >= 3 && opt_.window <= 8) {
+         d->set_tree_mode(true, tree_temp_, tree_decay_, tree_width_);
+@@ -7705,7 +7718,14 @@ void Qwen4::on_loaded() {
+ #endif
+ #if !defined(STRATA_GPU_SYCL)
+     if ((df2_ && df2_->tree_mode()) || (dmtp_ && dmtp_->tree_mode())) {
+-        if (!tree_verify_supported() || (!tree_force_ && !all_cached())) {
++        const bool branch_opt_in =
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++            moe_turbo::speculation::branches::branch_verify_enabled() && opt_.batch == 0 && !split_ &&
++            df2_ != nullptr && !dmtp_;
++#else
++            false;
++#endif
++        if (!tree_verify_supported() || (!tree_force_ && !branch_opt_in && !all_cached())) {
+             std::string err;
+             if (df2_ && df2_->tree_mode()) {
+                 df2_->set_tree_mode(false, tree_temp_, tree_decay_, tree_width_);
+@@ -10587,7 +10607,9 @@ int Qwen4::head_key(int il, int n) const {
+             const bool use_qsa = B.idx_block > 0 && (room(n) > idx_top_k_);
+             base = (use_qsa ? 128 : 64) + room_key(n);
+         } else if (tree_verify_) {
+-            base = 32 + room_key(n);
++            const Block& B = blocks_[(size_t) il];
++            const bool use_qsa = B.idx_block > 0 && (room(n) > idx_top_k_);
++            base = (use_qsa ? 96 : 32) + room_key(n);
+         } else if (basinkv_on()) {
+             const BasinKvPool* pool = basinkv_cur();
+             base = (pool && pos_ + n > pool->resident_tokens()) ? 30 : room_key(n);
+@@ -11698,8 +11720,15 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
+ #if !defined(STRATA_GPU_SYCL)
+         if (tree_verify_ && qsa_ro_kraw_ && S.qsa_ro_idx >= 0) {
+             float* dst = qsa_ro_kraw_ + (size_t) S.qsa_ro_idx * (size_t) qsa_ro_max_rows_ * (size_t) idx_dim_;
+-            ck(cudaMemcpyAsync(dst, idx_kraw_, (size_t) n * (size_t) idx_dim_ * sizeof(float),
+-                               cudaMemcpyDeviceToDevice, cs(st_)), "qsa tree kraw stash");
++            if (use_qsa && qsa_tree_spec_pool_ && d_tree_ && d_tree_at_) {
++                q4_tree_idx_stash_pool(idx_kraw_, fp(B.idx_k_norm), S.idx_raw_ring, dst,
++                                       qsa_tree_spec_pool_, d_tree_, d_tree_at_,
++                                       idx_dim_, B.idx_block, n_rot_, theta_scale_,
++                                       pos, first, n, rms_eps_, idx_pool_fp16(), st_, at);
++            } else {
++                ck(cudaMemcpyAsync(dst, idx_kraw_, (size_t) n * (size_t) idx_dim_ * sizeof(float),
++                                   cudaMemcpyDeviceToDevice, cs(st_)), "qsa tree kraw stash");
++            }
+         } else
+ #endif
+         idx_store_pool(B, S, pos, n);
+@@ -12135,6 +12164,25 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
+             bool use_sel_mask = false;
+             uint32_t* sel_mask_ptr = nullptr;
+             int sel_mask_words = 0;
++#if !defined(STRATA_GPU_SYCL)
++            if (tree_verify_) {
++                if (off != 0 || !d_tree_ || !qsa_tree_spec_pool_ || !d_tree_at_) {
++                    throw std::logic_error("Qwen4::attn CUDA tree sparse QSA: invalid chunk or missing buffers");
++                }
++                qsa_score_pool(idx_q_, idx_pool_ptr(S), score_, max_blocks, max_blocks,
++                               B.idx_block, pos, m, at_c
++#if defined(STRATA_POLY_HAS_KV_COW)
++                               , pfx_p
++#endif
++                               );
++                q4_tree_qsa_score_spec(idx_q_, qsa_tree_spec_pool_, score_, d_tree_,
++                                       max_blocks, max_blocks, idx_heads_, idx_dim_, B.idx_block,
++                                       pos, m, st_, at_c);
++                q4_qsa_topk_seg(score_, max_blocks, qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
++                                top_blocks, B.idx_block, d_tree_at_, m, st_);
++                q4_tree_remap_sel_ids(qsa_sel_ids_, qsa_sel_count_, d_tree_, qsa_sel_cap_, pos, m, st_, at_c);
++            } else
++#endif
+             {
+                 qsa_score_pool(idx_q_ + (size_t) off * iq, idx_pool_ptr(S), score_, max_blocks, max_blocks,
+                                B.idx_block, pos + off, m, at_c
+@@ -16099,6 +16147,9 @@ bool Qwen4::can_fuse_draft() const {
+ #else
+     return mega_graph_ && full_graph_enabled() && df2_ != nullptr && df2_early_commit_ && df2_->uses_device_embed() &&
+            ev_mega_verify_ != nullptr && (full_snaps_ || d_gdn_ro_ != nullptr) && !win_tree_verify_ &&
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++           !moe_turbo::speculation::branches::branch_verify_enabled() &&
++#endif
+            all_cached() && !in_read_ && !split_ && opt_.batch == 0 && !basinkv_on() && !loop_on() &&
+ #if defined(STRATA_POLY_HAS_KV_COW)
+            seq_kv_cow_pfx_len(bound_) == 0 &&
+@@ -18836,6 +18887,11 @@ void Qwen4::alloc_ro_verify() {
+         if (qsa_cnt > 0 && idx_dim_ > 0) {
+             tree_bytes += qsa_cnt * 8u * (size_t) idx_dim_ * sizeof(float);
+         }
++#if !defined(STRATA_USE_HIP)
++        if (moe_turbo::speculation::branches::branch_verify_enabled() && opt_.batch == 0 && qsa_cnt > 0 && idx_dim_ > 0) {
++            tree_bytes += 8u * (size_t) idx_dim_ * sizeof(float) + 8u * 2u * sizeof(long long);
++        }
++#endif
+     }
+ #elif !defined(STRATA_GPU_METAL)
+     const size_t tree_bytes = 0;
+@@ -18944,6 +19000,10 @@ void Qwen4::alloc_ro_verify() {
+ 
+         std::vector<Q4KvCompactLayer> kv_layers;
+         tree_dense_limit_ = INT64_MAX;
++        tree_sparse_qsa_ready_ = false;
++        tree_has_dense_only_attn_ = false;
++        tree_min_idx_block_ = 0;
++        bool sparse_qsa_layers_ok = (idx_dim_ > 0 && idx_dim_ <= 256 && (idx_dim_ & 31) == 0);
+         int qsa_idx = 0;
+         for (CacheSlot& S : slots_) {
+             if (!runs(S.il) || S.il >= n_layer_) continue;
+@@ -18973,6 +19033,14 @@ void Qwen4::alloc_ro_verify() {
+             if (B.idx_block > 0) {
+                 S.qsa_ro_idx = qsa_idx++;
+                 tree_dense_limit_ = std::min<int64_t>(tree_dense_limit_, qsa_dense_limit(B.idx_block));
++                if (B.idx_block > moe_turbo::speculation::branches::kMaxQsaIdxBlock || !S.idx_raw_ring) {
++                    sparse_qsa_layers_ok = false;
++                }
++                if (tree_min_idx_block_ == 0 || B.idx_block < tree_min_idx_block_) {
++                    tree_min_idx_block_ = B.idx_block;
++                }
++            } else {
++                tree_has_dense_only_attn_ = true;
+             }
+         }
+         kv_compact_count_ = (int) kv_layers.size();
+@@ -19000,10 +19068,35 @@ void Qwen4::alloc_ro_verify() {
+         if (qsa_ro_count_ > 0 && idx_dim_ > 0) {
+             qsa_ro_kraw_ = (float*) dmalloc((size_t) qsa_ro_count_ * (size_t) qsa_ro_max_rows_ * (size_t) idx_dim_ * sizeof(float),
+                                             "QSA tree idx_kraw stash");
++#if !defined(STRATA_USE_HIP)
++            if (moe_turbo::speculation::branches::branch_verify_enabled() && opt_.batch == 0 && sparse_qsa_layers_ok) {
++                qsa_tree_spec_pool_ = (float*) dmalloc(
++                    (size_t) qsa_ro_max_rows_ * (size_t) idx_dim_ * sizeof(float),
++                    "QSA CUDA tree spec pool");
++                d_tree_at_ = (long long*) dmalloc(
++                    (size_t) qsa_ro_max_rows_ * 2u * sizeof(long long),
++                    "QSA CUDA tree logical pos table");
++                tree_sparse_qsa_ready_ =
++                    (qsa_ro_kraw_ != nullptr && qsa_tree_spec_pool_ != nullptr && d_tree_at_ != nullptr &&
++                     d_kv_compact_ != nullptr && kv_compact_count_ > 0 && tree_min_idx_block_ > 0);
++            }
++#endif
+         }
+         if ((df2_ && df2_->tree_mode()) || (dmtp_ && dmtp_->tree_mode())) {
+             int64_t show_lim = std::min<int64_t>(tree_dense_limit_, qsa_sel_cap_);
+             if (idx_top_k_ > 0) show_lim = std::min<int64_t>(show_lim, idx_top_k_);
++#if !defined(STRATA_USE_HIP)
++            if (moe_turbo::speculation::branches::branch_verify_enabled() && tree_sparse_qsa_ready_) {
++                const auto& bcfg = moe_turbo::speculation::branches::active_branch_config();
++                std::fprintf(stderr,
++                             "moe-turbo: qwen4: CUDA sparse single-branch verify ready "
++                             "(max_w=%d, max_depth=%d, max_branch=%d, parent_cap=%.2f, min_alt=%.2f, "
++                             "replace_only=%d, %d QSA layers, max_ctx=%lld)\n",
++                             std::min(opt_.window, bcfg.max_window), bcfg.max_fork_depth, bcfg.max_branch_nodes,
++                             bcfg.parent_top1_cap, bcfg.min_alt_prob, bcfg.replace_tail_only ? 1 : 0,
++                             qsa_ro_count_, (long long) opt_.max_context);
++            } else
++#endif
+             std::fprintf(stderr,
+                          "strata-poly: qwen4: Lattice-DDTree B<=%d ready (temp=%.2f, decay=%.2f, width=%d, dense<=%lld%s)\n",
+                          opt_.window, tree_temp_, tree_decay_, tree_width_, (long long) show_lim,
+@@ -20249,6 +20342,40 @@ bool Qwen4::tree_verify_active(int t) const {
+     if (bound_ < 0 || bound_ >= sequences()) return false;
+ #if defined(STRATA_POLY_HAS_KV_COW)
+     if (seq_kv_cow_pfx_len(bound_) > 0) return false;
++#endif
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::branches::branch_verify_enabled()) {
++        int64_t dense_lim = std::min<int64_t>(tree_dense_limit_, qsa_sel_cap_);
++        if (idx_top_k_ > 0) dense_lim = std::min<int64_t>(dense_lim, idx_top_k_);
++        moe_turbo::speculation::branches::EligibilityInputs in{};
++        in.is_cuda = true;
++        in.is_single_request =
++            (opt_.batch == 0 && !rows_of_ && !split_ && !next_ && !pass_ && !loop_on() && !opt_.dump);
++        in.is_decode_step = (!in_read_ && !in_keep_replay_ && images_.empty());
++        in.is_greedy_t0 = (dflash2_draw_context().temperature <= 0.0f);
++        in.has_dflash2_drafter = (df2_ != nullptr && df2_->block_size() >= 3 && dmtp_ == nullptr);
++        in.has_ro_verify =
++            (tree_en_ && ro_verify_supported() && d_gdn_ro_ != nullptr && d_tree_ != nullptr &&
++             d_kv_compact_ != nullptr && kv_compact_count_ > 0);
++        in.has_gpu_kv_only = (!basinkv_on() && kv_ring() == 0);
++        in.all_cached = all_cached();
++        in.tree_sparse_qsa_ready = (tree_sparse_qsa_ready_ && score_ != nullptr);
++        in.has_dense_only_attn = tree_has_dense_only_attn_;
++        in.window_t = t;
++        in.opt_window = opt_.window;
++        in.max_ro_rows = std::min({gdn_ro_max_rows_, rows_, buf_rows_, wlogits_rows_});
++        if (d_picks_rows_ > 0) in.max_ro_rows = std::min(in.max_ro_rows, d_picks_rows_);
++        in.qsa_sel_cap = qsa_sel_cap_;
++        in.idx_top_k = idx_top_k_;
++        in.min_idx_block = tree_min_idx_block_;
++        in.pos = pos_;
++        in.max_context = opt_.max_context;
++        in.dense_limit = dense_lim;
++        in.room_t = (t >= 1) ? room(t) : 0;
++        in.score_floats = score_floats_;
++        const moe_turbo::speculation::branches::EligibilityGate gate{};
++        return gate.evaluate(moe_turbo::speculation::branches::active_branch_config(), in).eligible;
++    }
+ #endif
+     if (!tree_verify_supported() || t < 2 || t > 8 || rows_of_ || in_read_ || in_keep_replay_ || !images_.empty())
+         return false;
+@@ -21026,7 +21153,17 @@ void Qwen4::guess_block(int32_t token) {
+         return;
+     }
+ #endif
+-    if (nd != df2_->max_drafts()) df2_->set_max_drafts(nd);
++    int eff_nd = nd;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::speculation::branches::branch_verify_enabled()) {
++        const auto& bcfg = moe_turbo::speculation::branches::active_branch_config();
++        const int capped_nd = std::min(nd, bcfg.max_window - 1);
++        if (capped_nd >= 2 && tree_verify_active(capped_nd + 1) && dflash2_draw_context().temperature <= 0.0f) {
++            eff_nd = capped_nd;
++        }
++    }
++#endif
++    if (eff_nd != df2_->max_drafts()) df2_->set_max_drafts(eff_nd);
+ #if defined(STRATA_GPU_METAL)
+     const bool eff_tree16 = want_tree16 && nd >= 2;
+     if (eff_tree16) {
+@@ -21041,13 +21178,31 @@ void Qwen4::guess_block(int32_t token) {
+ #endif
+ #if !defined(STRATA_GPU_SYCL)
+     {
+-        const bool want_tree =
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++        if (moe_turbo::speculation::branches::branch_verify_enabled()) {
++            const auto& bcfg = moe_turbo::speculation::branches::active_branch_config();
++            const bool want_branch_tree =
++                (eff_nd >= 2) && tree_verify_active(eff_nd + 1) && dflash2_draw_context().temperature <= 0.0f;
++            if (want_branch_tree) {
++                const auto bp = moe_turbo::speculation::branches::make_select_params(bcfg);
++                df2_->set_branch_tree_mode(true, bcfg.tree_temp, bcfg.tree_decay, bcfg.max_width,
++                                           bp.max_forks, bp.max_fork_depth, bp.max_branch_nodes,
++                                           bp.fork_parent_cap, bp.fork_min_cond, bp.fork_penalty,
++                                           bp.emit_cond_prob != 0);
++            } else if (df2_->tree_mode()) {
++                df2_->set_tree_mode(false, tree_temp_, tree_decay_, tree_width_);
++            }
++        } else
++#endif
++        {
++            const bool want_tree =
+ #if defined(STRATA_GPU_METAL)
+-            !eff_tree16 &&
++                !eff_tree16 &&
+ #endif
+-            tree_force_ && tree_verify_active(nd + 1) && dflash2_draw_context().temperature <= 0.0f;
+-        if (want_tree != df2_->tree_mode()) {
+-            df2_->set_tree_mode(want_tree, tree_temp_, tree_decay_, tree_width_);
++                tree_force_ && tree_verify_active(nd + 1) && dflash2_draw_context().temperature <= 0.0f;
++            if (want_tree != df2_->tree_mode()) {
++                df2_->set_tree_mode(want_tree, tree_temp_, tree_decay_, tree_width_);
++            }
+         }
+     }
+ #endif
+@@ -21082,7 +21237,7 @@ void Qwen4::guess_block(int32_t token) {
+     const PolyTreeSpec16* ts16 = eff_tree16 ? df2_->last_tree16() : nullptr;
+     const int out_n = ts16 ? std::clamp((int) ts16->n - 1, 0, max_win - 1) : nd;
+ #else
+-    const int out_n = nd;
++    const int out_n = eff_nd;
+ #endif
+     for (int i = 0; i < out_n; ++i) {
+         h_block_[i].token = toks[i];
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+index 73e3b9d..de709bb 100644
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -1474,6 +1474,185 @@ q4_tree_build_dense_sel_kernel(const PolyTreeSpec* __restrict__ d_tree, int32_t*
+     if (tid == 0) sel_count[b] = p0 + dep + 1;
+ }
+ 
++// Clamped FP32 -> IEEE FP16 round-to-nearest-even matching q4_f32_to_idx_f16 in qwen4_qsa_idx_f16.cu.
++__device__ __forceinline__ float q4_tree_round_f16(float x) {
++    if (isnan(x)) return x;
++    constexpr float kF16Max = 65504.0f;
++    const float clamped = x < -kF16Max ? -kF16Max : (x > kF16Max ? kF16Max : x);
++    return __half2float(__float2half_rn(clamped));
++}
++
++// Single-seq B<=8 sparse QSA indexer stash & speculative block pooling (mirrors Metal Tree16 stash).
++__global__ void __launch_bounds__(256)
++q4_tree_idx_stash_pool_kernel(const float* __restrict__ idx_kraw, const float* __restrict__ w_k_norm,
++                              const float* __restrict__ idx_raw_ring, float* __restrict__ ro_kraw_dst,
++                              float* __restrict__ spec_pool_dst, const PolyTreeSpec* __restrict__ d_tree,
++                              long long* __restrict__ tree_at_out, int idx_dim, int idx_block, int n_rot,
++                              float theta_scale, long long pos, long long turn0, int rows, float eps,
++                              int quant_f16, const long long* __restrict__ at) {
++    pdl_trigger();
++    pdl_wait();
++    __shared__ float s_vec[256];
++    __shared__ float s_part[8];
++    const int u = (int) blockIdx.x;
++    const int d = (int) threadIdx.x;
++    if (u >= rows || d >= idx_dim) return;
++
++    ro_kraw_dst[(size_t) u * (size_t) idx_dim + (size_t) d] =
++        idx_kraw[(size_t) u * (size_t) idx_dim + (size_t) d];
++
++    const long long p0 = at ? at[0] : pos;
++    const long long t0 = at ? at[1] : turn0;
++    const int dep = (int) d_tree->depth[u];
++    if (tree_at_out && d == 0) {
++        tree_at_out[2 * u] = p0 + (long long) dep;
++        tree_at_out[2 * u + 1] = t0 + (long long) dep;
++    }
++    if (!spec_pool_dst) return;
++
++    const long long p_u = p0 + (long long) dep;
++    if (p_u < (long long) (idx_block - 1) || (p_u % (long long) idx_block) != (long long) (idx_block - 1)) return;
++
++    float sum = 0.0f;
++    for (int k = 0; k < idx_block; ++k) {
++        const long long pk = p_u - (long long) (idx_block - 1 - k);
++        const float* src = (pk >= p0)
++            ? (idx_kraw + (size_t) (int) d_tree->anc[u][(int) (pk - p0)] * (size_t) idx_dim)
++            : (idx_raw_ring + (size_t) (pk & (kIdxRawRing - 1)) * (size_t) idx_dim);
++        sum += src[d];
++    }
++    const float m = sum * (1.0f / float(idx_block));
++    float ss = warp_sum(m * m);
++    const int lane = d & 31, warp = d >> 5;
++    if (lane == 0) s_part[warp] = ss;
++    __syncthreads();
++    const int n_warps = idx_dim >> 5;
++    float total_ss = 0.0f;
++    for (int w = 0; w < n_warps; ++w) total_ss += s_part[w];
++    const float inv = rsqrtf(total_ss / float(idx_dim) + eps);
++    s_vec[d] = m * inv * w_k_norm[d];
++    __syncthreads();
++
++    float* dst = spec_pool_dst + (size_t) u * (size_t) idx_dim;
++    const int half = n_rot >> 1;
++    if (d < half) {
++        const long long turn_first = t0 + (long long) dep - (long long) (idx_block - 1);
++        const float theta = float(turn_first) * powf(theta_scale, float(d));
++        const float c = cosf(theta), s = sinf(theta);
++        const float x0 = s_vec[d], x1 = s_vec[d + half];
++        float v0 = x0 * c - x1 * s;
++        float v1 = x0 * s + x1 * c;
++        if (quant_f16) {
++            v0 = q4_tree_round_f16(v0);
++            v1 = q4_tree_round_f16(v1);
++        }
++        dst[d] = v0;
++        dst[d + half] = v1;
++    } else if (d >= n_rot) {
++        dst[d] = quant_f16 ? q4_tree_round_f16(s_vec[d]) : s_vec[d];
++    }
++}
++
++// Single-seq B<=8 speculative QSA block scorer for blocks [n_comm, nv_cap) along each node's ancestor path.
++__global__ void __launch_bounds__(128)
++q4_tree_qsa_score_spec_kernel(const float* __restrict__ idx_q, const float* __restrict__ spec_pool,
++                              float* __restrict__ score, const PolyTreeSpec* __restrict__ d_tree,
++                              int score_stride, int max_blocks, int idx_heads, int idx_dim,
++                              int idx_block, long long pos, int rows, int aligned16,
++                              const long long* __restrict__ at) {
++    pdl_trigger();
++    pdl_wait();
++    const int u = (int) blockIdx.x;
++    if (u >= rows) return;
++
++    const long long p0 = at ? at[0] : pos;
++    const int dep = (int) d_tree->depth[u];
++    const long long n_comm = p0 / (long long) idx_block;
++    const long long nv_u = (p0 + (long long) dep + 1LL) / (long long) idx_block;
++    const long long nv_cap_raw = (p0 + (long long) rows) / (long long) idx_block;
++    const long long nv_cap = (nv_cap_raw < (long long) max_blocks) ? nv_cap_raw : (long long) max_blocks;
++    const int n_span = (nv_cap > n_comm) ? (int) (nv_cap - n_comm) : 0;
++    if (n_span <= 0) return;
++
++    const int w = (int) threadIdx.x >> 5;
++    const int lane = (int) threadIdx.x & 31;
++    const float inv_sqrt_d = rsqrtf(float(idx_dim));
++    const float* qt = idx_q + (size_t) u * (size_t) (idx_heads * idx_dim);
++
++    for (int s = w; s < n_span; s += 4) {
++        const long long blk = n_comm + (long long) s;
++        if (blk >= (long long) max_blocks || blk >= (long long) score_stride) break;
++        const int d_end = (int) ((blk + 1LL) * (long long) idx_block - 1LL - p0);
++        if (blk >= nv_u || d_end < 0 || d_end > dep) {
++            if (lane == 0) score[(size_t) u * (size_t) score_stride + (size_t) blk] = -INFINITY;
++            continue;
++        }
++        const int v = (int) d_tree->anc[u][d_end];
++        const float* kb = spec_pool + (size_t) v * (size_t) idx_dim;
++        float total = 0.0f;
++        if (aligned16) {
++            const float4 k4 = *reinterpret_cast<const float4*>(kb + lane * 4);
++            for (int h = 0; h < idx_heads; ++h) {
++                const float4 q4 = *reinterpret_cast<const float4*>(qt + (size_t) h * 128u + lane * 4);
++                float d = k4.x * q4.x + k4.y * q4.y + k4.z * q4.z + k4.w * q4.w;
++                d = warp_sum(d);
++                total += (d > 0.0f ? d : 0.0f);
++            }
++        } else {
++            for (int h = 0; h < idx_heads; ++h) {
++                const float* qh = qt + (size_t) h * (size_t) idx_dim;
++                float d = 0.0f;
++                for (int i = lane; i < idx_dim; i += WARP) d = fmaf(kb[i], qh[i], d);
++                d = warp_sum(d);
++                total += (d > 0.0f ? d : 0.0f);
++            }
++        }
++        if (lane == 0) score[(size_t) u * (size_t) score_stride + (size_t) blk] = total * inv_sqrt_d;
++    }
++}
++
++// Single-seq B<=8 QSA sel_ids remapper: logical p0 + d -> physical KV row p0 + anc[u][d].
++__global__ void __launch_bounds__(256)
++q4_tree_remap_sel_ids_kernel(int32_t* __restrict__ sel_ids, int32_t* __restrict__ sel_count,
++                             const PolyTreeSpec* __restrict__ d_tree, int sel_cap,
++                             long long pos, int rows, const long long* __restrict__ at) {
++    pdl_trigger();
++    pdl_wait();
++    __shared__ int s_has_invalid;
++    const int u = (int) blockIdx.x;
++    const int tid = (int) threadIdx.x;
++    if (u >= rows) return;
++
++    if (tid == 0) s_has_invalid = 0;
++    __syncthreads();
++
++    const long long p0 = at ? at[0] : pos;
++    const int dep = (int) d_tree->depth[u];
++    const int cnt = min(sel_count[u], sel_cap);
++    int32_t* dst = sel_ids + (size_t) u * (size_t) sel_cap;
++    for (int j = tid; j < cnt; j += 256) {
++        const long long c = (long long) dst[j];
++        if (c >= p0) {
++            const long long d = c - p0;
++            if (d <= (long long) dep) {
++                dst[j] = (int32_t) (p0 + (long long) (int) d_tree->anc[u][(int) d]);
++            } else {
++                dst[j] = -1;
++                atomicExch(&s_has_invalid, 1);
++            }
++        }
++    }
++    __syncthreads();
++    if (tid == 0 && s_has_invalid != 0) {
++        int out_cnt = 0;
++        for (int j = 0; j < cnt; ++j) {
++            const int32_t v = dst[j];
++            if (v >= 0) dst[out_cnt++] = v;
++        }
++        sel_count[u] = out_cnt;
++    }
++}
++
+ // Single-launch KV compaction across all attention layers for accepted tree branch path.idx[0..n_keep-1].
+ // Because pre-order DFS guarantees path.idx[step] >= step, forward copy in step = 1..n_keep-1 is race-free in place.
+ __global__ void __launch_bounds__(256)
+@@ -8000,6 +8179,59 @@ void q4_tree_build_dense_sel(const PolyTreeSpec* d_tree, int32_t* sel_ids, int s
+     launched("q4_tree_build_dense_sel");
+ }
+ 
++void q4_tree_idx_stash_pool(const float* idx_kraw, const float* w_k_norm, const float* idx_raw_ring,
++                            float* ro_kraw_dst, float* spec_pool_dst, const PolyTreeSpec* d_tree,
++                            long long* tree_at_out, int idx_dim, int idx_block, int n_rot, float theta_scale,
++                            int64_t pos, int64_t turn0, int rows, float eps, bool quant_f16, void* stream,
++                            const long long* at) {
++    if (rows <= 0) return;
++    if (rows > 8 || !d_tree)
++        throw std::invalid_argument("q4_tree_idx_stash_pool: invalid rows or null d_tree");
++    if (idx_dim <= 0 || idx_dim > 256 || (idx_dim & 31) != 0)
++        throw std::invalid_argument("q4_tree_idx_stash_pool: idx_dim must be a multiple of 32 up to 256");
++    if (idx_block < 1 || idx_block > 16)
++        throw std::invalid_argument("q4_tree_idx_stash_pool: idx_block must be 1..16");
++    if (!idx_kraw || !ro_kraw_dst)
++        throw std::invalid_argument("q4_tree_idx_stash_pool: idx_kraw and ro_kraw_dst must be non-null");
++    if (spec_pool_dst && (!w_k_norm || !idx_raw_ring))
++        throw std::invalid_argument("q4_tree_idx_stash_pool: missing pooling buffers");
++    launch_pdl(q4_tree_idx_stash_pool_kernel, dim3((unsigned) rows), dim3((unsigned) idx_dim), 0, cs(stream),
++               idx_kraw, w_k_norm, idx_raw_ring, ro_kraw_dst, spec_pool_dst, d_tree, tree_at_out,
++               idx_dim, idx_block, n_rot, theta_scale, (long long) pos, (long long) turn0, rows, eps,
++               quant_f16 ? 1 : 0, at);
++    launched("q4_tree_idx_stash_pool");
++}
++
++void q4_tree_qsa_score_spec(const float* idx_q, const float* spec_pool, float* score,
++                            const PolyTreeSpec* d_tree, int score_stride, int max_blocks,
++                            int idx_heads, int idx_dim, int idx_block, int64_t pos, int rows,
++                            void* stream, const long long* at) {
++    if (rows <= 0 || max_blocks <= 0) return;
++    if (rows > 8 || !idx_q || !spec_pool || !score || !d_tree)
++        throw std::invalid_argument("q4_tree_qsa_score_spec: invalid args");
++    if (idx_heads <= 0 || idx_dim <= 0 || idx_dim > 256 || (idx_dim & 31) != 0 || idx_block <= 0 ||
++        score_stride < max_blocks)
++        throw std::invalid_argument("q4_tree_qsa_score_spec: invalid shape");
++    const int aligned16 =
++        (idx_dim == 128 && ((reinterpret_cast<uintptr_t>(idx_q) | reinterpret_cast<uintptr_t>(spec_pool)) & 15u) == 0u)
++            ? 1
++            : 0;
++    launch_pdl(q4_tree_qsa_score_spec_kernel, dim3((unsigned) rows), dim3(128u), 0, cs(stream),
++               idx_q, spec_pool, score, d_tree, score_stride, max_blocks, idx_heads, idx_dim, idx_block,
++               (long long) pos, rows, aligned16, at);
++    launched("q4_tree_qsa_score_spec");
++}
++
++void q4_tree_remap_sel_ids(int32_t* sel_ids, int32_t* sel_count, const PolyTreeSpec* d_tree,
++                           int sel_cap, int64_t pos, int rows, void* stream, const long long* at) {
++    if (rows <= 0) return;
++    if (rows > 8 || !sel_ids || !sel_count || !d_tree || sel_cap <= 0)
++        throw std::invalid_argument("q4_tree_remap_sel_ids: invalid args");
++    launch_pdl(q4_tree_remap_sel_ids_kernel, dim3((unsigned) rows), dim3(256u), 0, cs(stream),
++               sel_ids, sel_count, d_tree, sel_cap, (long long) pos, rows, at);
++    launched("q4_tree_remap_sel_ids");
++}
++
+ void q4_kv_compact_all_layers(const Q4KvCompactLayer* d_layers, int n_layers, int kv_mode,
+                               int n_kv, int head_dim, size_t q8_rs, int64_t pos0, int n_keep,
+                               Q4CommitPath path, void* stream) {
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index c6e75b4..17fc0d8 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -1455,6 +1455,10 @@ private:
+     int kv_compact_count_ = 0;
+     float* qsa_ro_kraw_ = nullptr;
+     float* qsa_tree_spec_pool_ = nullptr;
++    long long* d_tree_at_ = nullptr;
++    bool tree_sparse_qsa_ready_ = false;
++    bool tree_has_dense_only_attn_ = false;
++    int tree_min_idx_block_ = 0;
+     int qsa_max_idx_block_ = 0;
+     int qsa_ro_count_ = 0;
+     int qsa_ro_max_rows_ = 8;
+@@ -1475,7 +1479,6 @@ private:
+     float tree16_decay_ = 0.96f;
+     PolyTreeSpec16* d_tree16_ = nullptr;
+     PolyTreeSpec16* h_tree16_pin_ = nullptr;
+-    long long* d_tree_at_ = nullptr;
+     void stash_tree16_idx_kraw(const Block& B, const CacheSlot& S, bool use_qsa, int64_t pos, int64_t first,
+                                int n, const long long* at);
+ #endif
+diff --git a/engine/src/poly/qwen4_kernels.hpp b/engine/src/poly/qwen4_kernels.hpp
+index 8798b8b..fe8b621 100644
+--- a/engine/src/poly/qwen4_kernels.hpp
++++ b/engine/src/poly/qwen4_kernels.hpp
+@@ -294,6 +294,30 @@ void q4_ple_conv_res_ro_tree(const float* conv_in, const float* gated, const flo
+ void q4_tree_build_dense_sel(const PolyTreeSpec* d_tree, int32_t* sel_ids, int sel_cap, int32_t* sel_count,
+                              int64_t pos, int rows, void* stream, const long long* at = nullptr);
+ 
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++/// Single-seq B<=8 CUDA sparse QSA indexer stash & speculative block pooling:
++/// copies idx_kraw -> ro_kraw_dst without mutating idx_raw_ring, computes speculative pooled block vectors
++/// in spec_pool_dst (when non-null) for tree nodes completing an idx_block along their ancestor path,
++/// and writes per-row logical (pos + depth[u], turn0 + depth[u]) pairs into tree_at_out.
++void q4_tree_idx_stash_pool(const float* idx_kraw, const float* w_k_norm, const float* idx_raw_ring,
++                            float* ro_kraw_dst, float* spec_pool_dst, const PolyTreeSpec* d_tree,
++                            long long* tree_at_out, int idx_dim, int idx_block, int n_rot, float theta_scale,
++                            int64_t pos, int64_t turn0, int rows, float eps, bool quant_f16, void* stream,
++                            const long long* at = nullptr);
++
++/// Single-seq B<=8 CUDA speculative QSA indexer block scoring for blocks >= pos / idx_block.
++/// Masks non-ancestor / out-of-depth speculative blocks to -INFINITY.
++void q4_tree_qsa_score_spec(const float* idx_q, const float* spec_pool, float* score,
++                            const PolyTreeSpec* d_tree, int score_stride, int max_blocks,
++                            int idx_heads, int idx_dim, int idx_block, int64_t pos, int rows,
++                            void* stream, const long long* at = nullptr);
++
++/// Single-seq B<=8 CUDA QSA sel_ids remapper: keeps committed positions (< pos) unchanged, remaps speculative
++/// positions p in [pos, pos + depth[u]] to physical KV row pos + anc[u][p - pos], and compacts invalid slots.
++void q4_tree_remap_sel_ids(int32_t* sel_ids, int32_t* sel_count, const PolyTreeSpec* d_tree,
++                           int sel_cap, int64_t pos, int rows, void* stream, const long long* at = nullptr);
++#endif
++
+ #if defined(STRATA_GPU_METAL)
+ /// Tree16-aware read-only PLE dilated causal conv1d + SiLU + residual add (reads PolyTreeSpec16::ple_anc / anc).
+ void q4_ple_conv_res_ro_tree16(const float* conv_in, const float* gated, const float* w_conv,

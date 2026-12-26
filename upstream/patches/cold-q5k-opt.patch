@@ -1,0 +1,164 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+index e511dbf..7cd4a72 100644
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -11,6 +11,7 @@
+ #include "inference/experts/balance/runtime.hpp"
+ #include "inference/experts/drain/runtime.hpp"
+ #include "inference/experts/compute/pairs/runtime.hpp"
++#include "inference/experts/compute/q5k_opt/runtime.hpp"
+ #include "inference/experts/prefetch/pages/runtime.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+ #include "cpu_nemo_avx2.hpp"
+@@ -304,7 +305,20 @@ int cpu_iq8_min_m(int type, bool has_dots) noexcept {
+ 
+ void products(const Rows& t, int n, int nr, int m, float (*s)[kUses], const uint8_t* w, size_t row_bytes,
+               const void* const* a, const float* const* dy = nullptr, const void* const* qp = nullptr,
+-              const void* const* sd = nullptr) {
++              const void* const* sd = nullptr,
++              const moe_turbo::q5k_opt::LayerPlan* q5k_opt_plan = nullptr) {
++    // Independent opt-in Q5_K multi-token Opt-min kernel: same per-token scalar
++    // min-term order as dot_q5_K_q8_K_opt; m == 1 stays on the existing single-row kernel.
++    if (t.weight_type == 13 && q5k_opt_plan && q5k_opt_plan->valid) {
++        if (moe_turbo::q5k_opt::gu_dispatch(*q5k_opt_plan, n, nr, m, &s[0][0], kUses, w, row_bytes, a))
++            return;
++        if (m == 1 && q5k_opt_plan->on() &&
++            moe_turbo::q5k_opt::shape_ok(n, nr, m, &s[0][0], kUses, w, row_bytes, a) &&
++            moe_turbo::q5k_opt::kernel_isa_available(*q5k_opt_plan)) {
++            moe_turbo_q4k::run_q4k(13, n, nr, 1, &s[0][0], kUses, w, row_bytes, a, /*q5k_rowdot_min=*/false);
++            return;
++        }
++    }
+     const auto q5k_align = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
+     if (t.weight_type == 13 && q5k_align != moe_turbo::speculation::alignment::CpuQ5kMode::Off) {
+         if (q5k_align == moe_turbo::speculation::alignment::CpuQ5kMode::RowDot) {
+@@ -1375,6 +1389,10 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+     const bool nvfp4_down = nvfp4_on && (d_type == 40) && (n_ff > 0) && ((n_ff % 64) == 0);
+     const bool balance_probe = moe_turbo::balance::probe_enabled();
+     const auto balance_q5k_align = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
++    const bool q5k_opt_eligible =
++        balance_q5k_align == moe_turbo::speculation::alignment::CpuQ5kMode::Off &&
++        (gu_type == 13 || u_type == 13 || d_type == 13);
++    const auto q5k_opt_plan = moe_turbo::q5k_opt::make_layer_plan(q5k_opt_eligible);
+     const bool balance_layer_ok =
+         balance_probe && !ungated_sqrelu && !any_lut_gu && !own_act && !use_scales && gu_type == u_type &&
+         (gu_type == 12 || gu_type == 13) && n_embd > 0 && (n_embd % 256) == 0 && gu_row == u_row &&
+@@ -1528,7 +1546,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                             gu_type, n_embd, span, &gs_tile[0][0], &us_tile[0][0], kUses,
+                             e.gate + (size_t) rb * gu_row, e.up + (size_t) rb * u_row, gu_row, as[0]);
+                     const bool pairs_fused =
+-                        pairs_gu_layer_ok && m == 2 && !e.tmac_gate && !e.tmac_up &&
++                        pairs_gu_layer_ok && !(q5k_opt_plan.on() && gu_type == 13) &&
++                        m == 2 && !e.tmac_gate && !e.tmac_up &&
+                         moe_turbo::pairs::gu_m2_batch_dispatch(
+                             gu_type, n_embd, span, &gs_tile[0][0], &us_tile[0][0], kUses,
+                             e.gate + (size_t) rb * gu_row, e.up + (size_t) rb * u_row, gu_row, as[0], as[1]);
+@@ -1542,7 +1561,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                                     const int nr = q + 4 <= span ? 4 : 1;
+                                     products(tg, n_embd, nr, m, gs_tile + q, e.gate + (size_t) (rb + q) * gu_row,
+                                              gu_row, as, use_scales ? dys : nullptr, use_x2_up ? qps : nullptr,
+-                                             use_x2_up ? sds : nullptr);
++                                             use_x2_up ? sds : nullptr, &q5k_opt_plan);
+                                     q += nr;
+                                 }
+                             }
+@@ -1555,7 +1574,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                                 const int nr = q + 4 <= span ? 4 : 1;
+                                 products(tu, n_embd, nr, m, us_tile + q, e.up + (size_t) (rb + q) * u_row, u_row,
+                                          aus, use_scales ? dys : nullptr, use_x2_up ? qps : nullptr,
+-                                         use_x2_up ? sds : nullptr);
++                                         use_x2_up ? sds : nullptr, &q5k_opt_plan);
+                                 q += nr;
+                             }
+                         }
+@@ -1778,6 +1797,60 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+             const uint8_t* down_base = experts[byp[runp[u]]].down;
+             const int i0 = runp[u], i1 = runp[u + 1];
+             const auto q5k_align_d = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
++            // Independent opt-in Q5_K multi-token Opt-min down path.  The whole
++            // expert tile routes only when every chunk is handled; m == 1 uses
++            // the existing single-row Opt kernel, Observe only scans/counts and
++            // then falls through to the unchanged baseline down path.
++            if (q5k_opt_plan.valid && d_type == 13 &&
++                q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::Off) {
++                if (q5k_opt_plan.observing()) {
++                    for (int r = r0; r < r1; r += 4) {
++                        const int nr = std::min(4, r1 - r);
++                        const uint8_t* down = down_base + (size_t) r * d_row;
++                        for (int i = i0; i < i1;) {
++                            const int m = std::min(kUses, i1 - i);
++                            const void* a[kUses];
++                            for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
++                            alignas(32) float shadow[4][kUses];
++                            (void) moe_turbo::q5k_opt::down_dispatch(q5k_opt_plan, n_ff, nr, m, &shadow[0][0],
++                                                                     kUses, down, d_row, a);
++                            i += m;
++                        }
++                    }
++                } else if (q5k_opt_plan.on()) {
++                    bool q5k_opt_done = true;
++                    for (int r = r0; r < r1 && q5k_opt_done; r += 4) {
++                        const int nr = std::min(4, r1 - r);
++                        pace_next_down(r, nr);
++                        const int q0 = r - r0;
++                        const uint8_t* down = down_base + (size_t) r * d_row;
++                        for (int i = i0; i < i1;) {
++                            const int m = std::min(kUses, i1 - i);
++                            const void* a[kUses];
++                            for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
++                            float o[4][kUses];
++                            bool routed = moe_turbo::q5k_opt::down_dispatch(
++                                q5k_opt_plan, n_ff, nr, m, &o[0][0], kUses, down, d_row, a);
++                            if (!routed && m == 1 &&
++                                moe_turbo::q5k_opt::shape_ok(n_ff, nr, m, &o[0][0], kUses, down, d_row, a) &&
++                                moe_turbo::q5k_opt::kernel_isa_available(q5k_opt_plan)) {
++                                moe_turbo_q4k::run_q4k(13, n_ff, nr, 1, &o[0][0], kUses, down, d_row, a,
++                                                       /*q5k_rowdot_min=*/false);
++                                routed = true;
++                            }
++                            if (!routed) {
++                                q5k_opt_done = false;
++                                break;
++                            }
++                            for (int q = 0; q < nr; ++q)
++                                for (int k = 0; k < m; ++k)
++                                    one[(size_t) (q0 + q) * n + (size_t) byp[i + k]] = o[q][k];
++                            i += m;
++                        }
++                    }
++                    if (q5k_opt_done) continue;
++                }
++            }
+             const int d_blck = moe_turbo_q4k::q4k_block_elems(d_type);
+             bool q4k_down = d_blck > 0 && !any_lut_d && hqp != nullptr && (n_ff % d_blck) == 0 &&
+                             d_row == static_cast<size_t>(n_ff / d_blck) * moe_turbo_q4k::q4k_block_bytes(d_type) &&
+diff --git a/engine/src/poly/cpu_iq_avx2_8row.cpp b/engine/src/poly/cpu_iq_avx2_8row.cpp
+index 949458b..a4ad815 100644
+--- a/engine/src/poly/cpu_iq_avx2_8row.cpp
++++ b/engine/src/poly/cpu_iq_avx2_8row.cpp
+@@ -11,6 +11,10 @@
+ #define MOE_TURBO_Q4K_NAME(name) name##_avx2
+ #include "cpu_q4k_compute.inc"
+ 
++// MoE Turbo Q5_K multi-token Opt-min kernel (avx2 variant).
++#define MOE_TURBO_Q5K_OPT_NAME(name) name##_avx2
++#include "inference/experts/compute/q5k_opt/q5k_opt.inc"
++
+ // MoE Turbo cold-expert fused single-token gate+up pair kernel (avx2 variant).
+ #define MOE_TURBO_BALANCE_NAME(name) name##_avx2
+ #include "inference/experts/balance/fused_gu.inc"
+diff --git a/engine/src/poly/cpu_iq_avxvnni_8row.cpp b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+index 7203593..af99f15 100644
+--- a/engine/src/poly/cpu_iq_avxvnni_8row.cpp
++++ b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+@@ -14,6 +14,10 @@
+ #define MOE_TURBO_Q4K_NAME(name) name##_avxvnni
+ #include "cpu_q4k_compute.inc"
+ 
++// MoE Turbo Q5_K multi-token Opt-min kernel (avxvnni variant).
++#define MOE_TURBO_Q5K_OPT_NAME(name) name##_avxvnni
++#include "inference/experts/compute/q5k_opt/q5k_opt.inc"
++
+ // MoE Turbo cold-expert fused single-token gate+up pair kernel (avxvnni variant).
+ #define MOE_TURBO_BALANCE_NAME(name) name##_avxvnni
+ #include "inference/experts/balance/fused_gu.inc"

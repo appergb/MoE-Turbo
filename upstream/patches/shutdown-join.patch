@@ -1,0 +1,44 @@
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -4225,7 +4225,8 @@
+     void* loan_pin_ev_[2] = {nullptr, nullptr};
+     void begin_async_loan_return(std::vector<LoanEntry> entries);
+     void copy_loan_batches();
+-    void finish_async_loan_return(bool wait);
++    enum class LoanCompletion { resume, shutdown };
++    void finish_async_loan_return(bool wait, LoanCompletion completion = LoanCompletion::resume);
+     /// with Options::ram_experts_mib: the CPU's experts read through the mapping, whose pages stay in the working set
+     /// (ram_keep()). On Windows a soft budget lets the mapped pages outside this set go first.
+     std::vector<uint8_t> kept_;
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1936,7 +1936,7 @@
+         lock_thread_.join();
+     }
+     try {
+-        finish_async_loan_return(true);
++        finish_async_loan_return(true, LoanCompletion::shutdown);
+     } catch (...) {
+     }
+     // #419: if a doorbell ring is still queued on st_ (e.g. after an early error/throw), abort it before
+@@ -16319,7 +16319,7 @@
+ #endif
+ }
+ 
+-void Engine::finish_async_loan_return(bool wait) {
++void Engine::finish_async_loan_return(bool wait, LoanCompletion completion) {
+ #if defined(STRATA_GPU_METAL)
+     (void) wait;
+ #else
+@@ -16392,6 +16392,9 @@
+     loan_ret_.published = 0;
+     loan_ret_.recorded.store(0, std::memory_order_relaxed);
+     loan_ret_.copy_error.clear();
++    // A short response can leave a prefill loan in flight. Teardown has already
++    // joined the workers, so starting another ranker here would leave it joinable.
++    if (completion == LoanCompletion::shutdown) return;
+     if (!swap_ && cached_ > 0 && !all_cached() && opt_.expert_swaps > 0) start_swaps();
+     else if (swap_ && cached_ > 0 && !all_cached()) start_async_ranker();
+ #endif

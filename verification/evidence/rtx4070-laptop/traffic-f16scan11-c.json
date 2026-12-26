@@ -1,0 +1,43 @@
+{
+  "scope": "engine_lifetime",
+  "kv_read": [
+    {
+      "rows": 8192,
+      "batch": 1024,
+      "context": 32768
+    }
+  ],
+  "kv_ahead": [
+    {
+      "exact": 614089,
+      "forecast": 0,
+      "used_next": 614089,
+      "misses": 4310104
+    }
+  ],
+  "kv_cold": [
+    {
+      "sealed": 20,
+      "restored": 0,
+      "reads": 20109,
+      "demanded": 928282,
+      "hints": 7874,
+      "used": 7646,
+      "ready": 7566,
+      "joined": 1011,
+      "io_bytes": 173015040,
+      "reused": 907390,
+      "hint_reads": 7631,
+      "overlapped": 6331,
+      "block_bytes": 8192,
+      "peak_live": 503316480,
+      "staging": 8425744,
+      "non_reused_demand": 20892,
+      "late_hint_joins": 80,
+      "on_demand_blocks": 13246,
+      "ready_fraction_of_hints": 0.9608839217678435,
+      "ready_fraction_of_non_reused_demand": 0.36214819069500287,
+      "ready_fraction_of_all_demand": 0.008150540460765155
+    }
+  ]
+}

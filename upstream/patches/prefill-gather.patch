@@ -1,0 +1,103 @@
+diff --git a/engine/src/poly/kernels.cu b/engine/src/poly/kernels.cu
+index ec1ee8d..335bd16 100644
+--- a/engine/src/poly/kernels.cu
++++ b/engine/src/poly/kernels.cu
+@@ -20,6 +20,8 @@
+ #include <cuda_fp16.h>
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+ #include <cuda_bf16.h>
++#include "inference/prefill/gather/runtime.hpp"
++#include "inference/prefill/gather/kernels.cuh"
+ #endif
+ #include <cuda_runtime.h>
+ #if defined(STRATA_USE_HIP)
+@@ -5961,6 +5963,12 @@ void moe_gather_add(const float* dx, const int32_t* tok_ids, const int32_t* tok_
+     if (acc_rows <= 0) throw std::invalid_argument("moe_gather_add: invalid acc_rows");
+     if (!dx || !tok_ids || !tok_off || !row_idx || !row_w || !acc)
+         throw std::invalid_argument("moe_gather_add: null pointer");
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::prefill::gather::try_launch_cuda_moe_gather_add(
++            dx, tok_ids, tok_off, row_idx, row_w, acc, n_embd, n_tok, n_rows, acc_rows, cs(stream))) {
++        return;
++    }
++#endif
+     const int gy = std::min(n_tok, 65535);
+     if ((n_embd & 3) == 0 &&
+         ((reinterpret_cast<uintptr_t>(dx) | reinterpret_cast<uintptr_t>(acc)) & 15u) == 0u) {
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index d2c845b..6141b13 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -19,6 +19,9 @@
+ #include "moe_turbo_q8_projection_policy.hpp"
+ #include "gdn/policy.hpp"
+ #include "striped_gdn/policy.hpp"
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/prefill/gather/runtime.hpp"
++#endif
+ #include "device_pick.hpp"
+ #include "draft_graph_policy.hpp"
+ #include "gr_norm_q8_policy.hpp"
+@@ -34147,14 +34150,21 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
+                 d_gather_w = reinterpret_cast<float*>(d_base + o_gw);
+ 
+                 agg_csr_cur_.resize((size_t) sub_n_tok);
+-                int csr_off = 0;
+-                for (int i = 0; i < sub_n_tok; ++i) {
+-                    h_tok_ids[i] = agg_csr_tok_[(size_t) i];
+-                    h_tok_off[i] = csr_off;
+-                    agg_csr_cur_[(size_t) i] = csr_off;
+-                    csr_off += agg_csr_cnt_[(size_t) i];
++#if !defined(STRATA_USE_HIP)
++                if (!moe_turbo::prefill::gather::process_runtime().try_build_monotonic_csr(
++                        win_tokens, sub_n_tok, epoch, agg_tok_mark_.data(), agg_tok_pos_.data(),
++                        agg_csr_tok_.data(), agg_csr_cnt_.data(), agg_csr_cur_.data(), h_tok_ids, h_tok_off))
++#endif
++                {
++                    int csr_off = 0;
++                    for (int i = 0; i < sub_n_tok; ++i) {
++                        h_tok_ids[i] = agg_csr_tok_[(size_t) i];
++                        h_tok_off[i] = csr_off;
++                        agg_csr_cur_[(size_t) i] = csr_off;
++                        csr_off += agg_csr_cnt_[(size_t) i];
++                    }
++                    h_tok_off[sub_n_tok] = csr_off;
+                 }
+-                h_tok_off[sub_n_tok] = csr_off;
+ 
+                 row = 0;
+                 for (int j = 0; j < m_sub; ++j) {
+@@ -34452,14 +34462,18 @@ void Engine::cuda_moe_rows_agg(Layer& L, int il, int win_tokens, bool all_on_car
+                 d_gather_w = reinterpret_cast<float*>(d_base + o_gw);
+ 
+                 agg_csr_cur_.resize((size_t) sub_n_tok);
+-                int csr_off = 0;
+-                for (int i = 0; i < sub_n_tok; ++i) {
+-                    h_tok_ids[i] = agg_csr_tok_[(size_t) i];
+-                    h_tok_off[i] = csr_off;
+-                    agg_csr_cur_[(size_t) i] = csr_off;
+-                    csr_off += agg_csr_cnt_[(size_t) i];
++                if (!moe_turbo::prefill::gather::process_runtime().try_build_monotonic_csr(
++                        win_tokens, sub_n_tok, epoch, agg_tok_mark_.data(), agg_tok_pos_.data(),
++                        agg_csr_tok_.data(), agg_csr_cnt_.data(), agg_csr_cur_.data(), h_tok_ids, h_tok_off)) {
++                    int csr_off = 0;
++                    for (int i = 0; i < sub_n_tok; ++i) {
++                        h_tok_ids[i] = agg_csr_tok_[(size_t) i];
++                        h_tok_off[i] = csr_off;
++                        agg_csr_cur_[(size_t) i] = csr_off;
++                        csr_off += agg_csr_cnt_[(size_t) i];
++                    }
++                    h_tok_off[sub_n_tok] = csr_off;
+                 }
+-                h_tok_off[sub_n_tok] = csr_off;
+ 
+                 int full_row = 0;
+                 for (int j = 0; j < full_m; ++j) {
+@@ -42650,6 +42664,7 @@ bool Engine::read(const int32_t* tokens, int n, const Mark* marks, int n_marks,
+             }
+ #if !defined(STRATA_USE_HIP)
+             defer_save_flush.flush();
++            moe_turbo::prefill::gather::process_runtime().maybe_emit_trace_stderr();
+ #endif
+         } else
+ #endif

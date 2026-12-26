@@ -1,0 +1,206 @@
+{
+  "scope": "device_contracts_and_state_probes",
+  "native_exe_sha256": "6435d745fc425942610f663ed6224a53fd86f1f540c6718d6429bf92c2bacb2d",
+  "probe_exe_sha256": "e635653baf54336de6c2aad51038483e108597649b3115cf91613b80c0eaed9a",
+  "logits_exe_sha256": "fecc15fa03b5ff628504da1443347e713d3c4814ad952b48c1e94f6697eba8e3",
+  "simd_exe_sha256": "c82d014f29b9b0c81eacb09ad1afba02321cbe17940ef5d10696eed7c71b2d50",
+  "host": {
+    "raw_sha256": "5cf6812f80a60b8767e66a6bb2f295f3984139e691d399bbfe5c7758ef2741d7",
+    "passed": [
+      "kv_archive_contract",
+      "kv_layer_contract",
+      "kv_iocp_contract",
+      "worker_tail_contract",
+      "cold_team_contract",
+      "allocation_contract",
+      "draft_vocabulary_contract",
+      "gpu_timing_contract",
+      "speculation_contract",
+      "branch_contract",
+      "branch_alignment_contract",
+      "gdn_policy_contract",
+      "gdn_striped_contract",
+      "residual_contract",
+      "residency_epoch_contract",
+      "residual_window_contract",
+      "router_lens_contract",
+      "aggregate_transfer_contract",
+      "cold_runahead_contract",
+      "prefill_gather_contract",
+      "kv_ahead_contract",
+      "expert_contract",
+      "short_rows_offline_contract",
+      "tiles_offline_contract",
+      "kv_mirror_contract",
+      "prefill_contract",
+      "kv_lifecycle_contract",
+      "speculation_parity",
+      "expert_parity",
+      "cold_team_parity",
+      "cold_runahead_parity",
+      "stripe_prefetch_parity",
+      "router_lens_native",
+      "transfer_contract",
+      "real_weight_cpu_bench_test",
+      "q4k_parity",
+      "q4k_e2e",
+      "q4k_dispatch_test",
+      "q6k_parity",
+      "q6k_e2e",
+      "q6k_dispatch_test"
+    ],
+    "failed": []
+  },
+  "device_original": {
+    "raw_sha256": "2da438f276269547febb4ce618d9b1aa3d5028a9e20c9a6161a5208e28c91607",
+    "passed": [
+      "gather_check",
+      "gdn_prefill_check",
+      "gdn_striped_check",
+      "residual_check",
+      "dynamic_screen_replay",
+      "expert_handoff",
+      "expert_return",
+      "tiles_check_cuda",
+      "short_rows_check_cuda",
+      "short_rows_check_0",
+      "tiles_check_0",
+      "projection_check_0",
+      "short_rows_check_1",
+      "tiles_check_1",
+      "projection_check_1",
+      "q8_columns_1",
+      "q8_columns_3",
+      "q8_columns_5",
+      "q8_columns_8"
+    ],
+    "failed": [
+      "router_lens_cuda_check"
+    ],
+    "reason": "The fully resident layer cannot have a pending cold prediction. The test required one."
+  },
+  "device": {
+    "raw_sha256": "496a0cc43483b5807dea7ba65a78547650d686c889fa93a4bcb909867618ebc3",
+    "passed": [
+      "router_lens_cuda_check",
+      "gather_check",
+      "gdn_prefill_check",
+      "gdn_striped_check",
+      "residual_check",
+      "dynamic_screen_replay",
+      "expert_handoff",
+      "expert_return",
+      "tiles_check_cuda",
+      "short_rows_check_cuda",
+      "short_rows_check_0",
+      "tiles_check_0",
+      "projection_check_0",
+      "short_rows_check_1",
+      "tiles_check_1",
+      "projection_check_1",
+      "q8_columns_1",
+      "q8_columns_3",
+      "q8_columns_5",
+      "q8_columns_8"
+    ],
+    "failed": [],
+    "correction": "Separate a fully resident layer from a hot route with cold alternatives. Exercise both with and without preemption, checking layer IDs, jobs, activation delivery, prediction counts and accumulator bytes."
+  },
+  "captures": {
+    "v14-linear": {
+      "file": "state-spec13-linear-v14-linear.json",
+      "verdict": "pass",
+      "telemetry": []
+    },
+    "v14-spill": {
+      "file": "state-v14-linear-v14-spill.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: frozen_prefill declined=811597824 available=1004675072 margin=201326592",
+        "moe-turbo: residual_window packs=16 slots=15 written=2850750464 restored=2817196032 pinned=1"
+      ]
+    },
+    "v14-deep": {
+      "file": "state-v14-linear-v14-deep.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: frozen_prefill declined=811597824 available=711073792 margin=201326592",
+        "moe-turbo: residual_window packs=16 slots=7 written=14393475072 restored=14091485184 pinned=1"
+      ]
+    },
+    "v14-br-stress": {
+      "file": "state-v14-linear-v14-br-stress.json",
+      "verdict": "fail",
+      "telemetry": [
+        "moe-turbo: branch-verify: rounds=73 branched=1 linear=72 t1=0 lookup=0 alt_hits=1 alt_tok=1 spine_tok=0 avg_nodes=3.00 avg_lin=3.57 avg_budget=3.58",
+        "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=41 sel_lin=32 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=25 cost_rate=15 post_elig=0 probe=0 root_p1[avg=0.809 min=0.288] alt_p[n=41 avg=0.230 max=0.498]"
+      ]
+    },
+    "v14-br-probe": {
+      "file": "state-v14-linear-v14-br-probe.json",
+      "verdict": "fail",
+      "telemetry": [
+        "moe-turbo: branch-verify: rounds=70 branched=70 linear=0 t1=0 lookup=0 alt_hits=11 alt_tok=11 spine_tok=110 avg_nodes=4.94 avg_lin=0.00 avg_budget=4.34",
+        "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=70 sel_lin=0 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=0 cost_rate=0 post_elig=0 probe=70 root_p1[avg=0.803 min=0.264] alt_p[n=70 avg=0.186 max=0.403]"
+      ]
+    },
+    "v14-br-width": {
+      "file": "state-v14-linear-v14-br-width.json",
+      "verdict": "fail",
+      "telemetry": [
+        "moe-turbo: branch-verify: rounds=80 branched=34 linear=46 t1=2 lookup=0 alt_hits=5 alt_tok=5 spine_tok=50 avg_nodes=3.97 avg_lin=2.70 avg_budget=3.24",
+        "moe-turbo: branch-diag: elig_fail=0(reason=none) sel_tree=82 sel_lin=0 sel_off=0 guard_skip=0 topo_err=0 gate_depth=0 gate_ent=0 budget_small=48 cost_rate=0 post_elig=0 probe=34 root_p1[avg=0.784 min=0.211] alt_p[n=82 avg=0.167 max=0.385]"
+      ]
+    },
+    "v14-lens-diag": {
+      "file": "state-v14-linear-v14-lens-diag.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: router-lens proposed=11611 (route_match=8178 route_miss=3433 70.4%) issued=0 (route_match=0 route_miss=0 0.0%) degraded=42 advisory_bytes=0 [route-match only, NOT LLC hit]",
+        "moe-turbo: router-lens (mode=diag isa=avx-vnni layers=40 wt_kib=25600): proposed=11611 route_match=8178 route_miss=3433 pending=0 (route_match_pct=70.4%, NOT LLC hit) | issued=0 route_match=0 route_miss=0 pending=0 (route_match_pct=0.0%, NOT LLC hit) | advisory_prefetch_bytes=0 plans=0 scored=2923/3039 fallback_hist=0 | degraded=42 [no_wt=0 shape=39 order=0 skip_bell=0 preempt=1 all_hot=2 low_conf=0 breaker=0 val=0 busy=0 cancel=0] breaker=closed trips=0 probes=0 recov=0"
+      ]
+    },
+    "v14-lens-cpu": {
+      "file": "state-v14-linear-v14-lens-cpu.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: router-lens proposed=10946 (route_match=7772 route_miss=3174 71.0%) issued=10946 (route_match=7772 route_miss=3174 71.0%) degraded=41 advisory_bytes=11493702656 [route-match only, NOT LLC hit]",
+        "moe-turbo: router-lens (mode=cpu isa=avx-vnni layers=40 wt_kib=25600): proposed=10946 route_match=7772 route_miss=3174 pending=0 (route_match_pct=71.0%, NOT LLC hit) | issued=10946 route_match=7772 route_miss=3174 pending=0 (route_match_pct=71.0%, NOT LLC hit) | advisory_prefetch_bytes=11493702656 plans=2922 scored=2924/3039 fallback_hist=0 | degraded=41 [no_wt=0 shape=39 order=0 skip_bell=0 preempt=0 all_hot=2 low_conf=0 breaker=0 val=0 busy=0 cancel=0] breaker=closed trips=0 probes=0 recov=0"
+      ]
+    },
+    "v14-lens-mix": {
+      "file": "state-v14-linear-v14-lens-mix.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: router-lens proposed=11096 (route_match=7905 route_miss=3191 71.2%) issued=11096 (route_match=7905 route_miss=3191 71.2%) degraded=42 advisory_bytes=11644191744 [route-match only, NOT LLC hit]",
+        "moe-turbo: router-lens (mode=hybrid isa=avx-vnni layers=40 wt_kib=25600): proposed=11096 route_match=7905 route_miss=3191 pending=0 (route_match_pct=71.2%, NOT LLC hit) | issued=11096 route_match=7905 route_miss=3191 pending=0 (route_match_pct=71.2%, NOT LLC hit) | advisory_prefetch_bytes=11644191744 plans=2960 scored=2923/3039 fallback_hist=39 | degraded=42 [no_wt=0 shape=39 order=0 skip_bell=0 preempt=1 all_hot=2 low_conf=0 breaker=0 val=0 busy=0 cancel=0] breaker=closed trips=0 probes=0 recov=0"
+      ]
+    },
+    "v14-combined": {
+      "file": "state-v14-linear-v14-combined.json",
+      "verdict": "pass",
+      "telemetry": [
+        "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1263)",
+        "moe-turbo: cold_wave completed=3036",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=1248 up=1280 mean=1280 fallback=1641 last_bit=8 reason=14",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "v14-all": {
+      "file": "state-v14-linear-v14-all.json",
+      "verdict": "pass",
+      "telemetry": [
+        "moe-turbo: frozen_prefill declined=811597824 available=711073792 margin=201326592",
+        "moe-turbo: residual_window packs=16 slots=7 written=14393475072 restored=14091485184 pinned=1",
+        "[prefill-gather] fast=926 (n4_512=926 generic=0) toks=4536709 rows=5242560 fallback=0 (disabled=0 malformed=0 dim=0 ptr=0 cc=0 other=0 last=disabled) sort=0 (toks=0 scan=0 radix=0 std=0) last=(mode=256x2 cache=cs order=rev n_embd=2048 n_tok=1263)",
+        "moe-turbo: router-lens proposed=10946 (route_match=7772 route_miss=3174 71.0%) issued=10946 (route_match=7772 route_miss=3174 71.0%) degraded=41 advisory_bytes=11489691648 [route-match only, NOT LLC hit]",
+        "moe-turbo: cold_wave completed=3036",
+        "moe-turbo: prefill_residual mask=15 norm=0 quant=1248 up=1280 mean=1280 fallback=1641 last_bit=8 reason=14",
+        "moe-turbo: gdn_striped fused=480 fallback=0 last_rows=1023 last_heads=32 dv=32 launches=3 reason=0",
+        "moe-turbo: short_rows gu=400 (single=80 grouped=320) down=400 (s1=400 multi=0) fallback_gu=0 fallback_down=0",
+        "moe-turbo: router-lens (mode=cpu isa=avx-vnni layers=40 wt_kib=25600): proposed=10946 route_match=7772 route_miss=3174 pending=0 (route_match_pct=71.0%, NOT LLC hit) | issued=10946 route_match=7772 route_miss=3174 pending=0 (route_match_pct=71.0%, NOT LLC hit) | advisory_prefetch_bytes=11489691648 plans=2922 scored=2924/3039 fallback_hist=0 | degraded=41 [no_wt=0 shape=39 order=0 skip_bell=0 preempt=0 all_hot=2 low_conf=0 breaker=0 val=0 busy=0 cancel=0] breaker=closed trips=0 probes=0 recov=0"
+      ]
+    }
+  }
+}

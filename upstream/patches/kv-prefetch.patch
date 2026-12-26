@@ -1,0 +1,491 @@
+diff --git a/engine/cmake/strata_poly.cmake b/engine/cmake/strata_poly.cmake
+index f9fe15c..fc47d2f 100644
+--- a/engine/cmake/strata_poly.cmake
++++ b/engine/cmake/strata_poly.cmake
+@@ -1640,4 +1640,14 @@ foreach(_t IN LISTS _strata_poly_gpu_targets)
+     set_target_properties(${_t} PROPERTIES JOB_POOL_COMPILE strata_poly_gpu)
+   endif()
+ endforeach()
++if(WIN32 AND TARGET strata_poly_kernels AND STRATA_ENABLE_CUDA)
++  target_sources(strata_poly_kernels PRIVATE
++      src/poly/inference/kv/cold/aligned_buffer.cpp
++      src/poly/inference/kv/cold/cold_file.cpp
++      src/poly/inference/kv/spill/archive.cpp)
++  foreach(_kv_src IN ITEMS cold/aligned_buffer.cpp cold/cold_file.cpp spill/archive.cpp)
++    set_property(SOURCE src/poly/inference/kv/${_kv_src} APPEND PROPERTY
++                 INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/src/poly")
++  endforeach()
++endif()
+ endmacro()
+diff --git a/engine/src/poly/hk_chunked_mirror.hpp b/engine/src/poly/hk_chunked_mirror.hpp
+index 26c3c9a..f669757 100644
+--- a/engine/src/poly/hk_chunked_mirror.hpp
++++ b/engine/src/poly/hk_chunked_mirror.hpp
+@@ -399,6 +399,8 @@ public:
+         return freed_bytes;
+     }
+ 
++#include "inference/kv/spill/chunks.inc"
++
+     uint8_t* const* device_chunk_table(int seq, int slot, int plane) const {
+         return table(seq, slot, plane).d_table;
+     }
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 5c68f80..9ec598d 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -27,6 +27,11 @@
+ #include "qwen4_compact_idx.hpp"
+ #include "gdn_state_bf16.hpp"
+ #include "qwen4_kernels.hpp"
++#include "moe_turbo_kv_launch.hpp"
++#if defined(_WIN32) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#define MOE_TURBO_WINDOWS_KV 1
++#include "inference/kv/spill/bridge.hpp"
++#endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+ #include "canon_wkey.hpp"
+ #include "dense_tc.hpp"
+@@ -945,6 +950,12 @@ Qwen4::~Qwen4() {
+         try {
+             if (st_) cudaStreamSynchronize(cs(st_));
+             q4_hk_totals(hk_scratch_, &missed, &bypassed, &calls);
++            if (hk_totals_) {
++                unsigned long long stats[3] = {};
++                if (cudaMemcpy(stats, hk_totals_, sizeof(stats), cudaMemcpyDeviceToHost) == cudaSuccess)
++                    std::fprintf(stderr, "moe-turbo: kv_ahead exact=%llu forecast=%llu used_next=%llu misses=%llu\n",
++                                 stats[0], stats[1], stats[2], missed);
++            }
+         } catch (...) {}
+ #endif
+         if (calls > 0)
+@@ -975,6 +986,7 @@ Qwen4::~Qwen4() {
+         d_gdn_mma_f32_s_elems_ = 0;
+     }
+ #endif
++    hk_tiers_.clear();
+     hk_mirror_.clear();
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     drop_draft_graphs();
+@@ -1087,6 +1099,8 @@ Qwen4::~Qwen4() {
+         if (kv_ev_[i]) cudaEventDestroy((cudaEvent_t) kv_ev_[i]);
+         if (kv_use_ev_[i]) cudaEventDestroy((cudaEvent_t) kv_use_ev_[i]);
+     }
++    if (hk_fork_) cudaEventDestroy((cudaEvent_t) hk_fork_);
++    if (hk_ready_) cudaEventDestroy((cudaEvent_t) hk_ready_);
+     if (kv_store_ev_) cudaEventDestroy((cudaEvent_t) kv_store_ev_);
+     if (kv_stream_) cudaStreamDestroy(cs(kv_stream_));
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+@@ -3998,6 +4012,27 @@ void Qwen4::alloc_caches() {
+         };
+         const int n_seq = hk_n_seq();
+         hk_mirror_.init(n_seq, hk_mirror_slot_idx, host_rb, opt_.max_context, std::move(ops));
++#if defined(MOE_TURBO_WINDOWS_KV)
++        if (const char* raw = std::getenv("MOE_TURBO_KV_WARM_MIB"); raw && std::atoi(raw) > 0) {
++            if (split_ || opt_.graphs || (opt_.kv_format != KvFmt::kQ8_0 &&
++                opt_.kv_format != KvFmt::kFp16) || opt_.batch != 1)
++                throw std::invalid_argument("Cold KV requires one unrecorded Q8 or FP16 sequence");
++            std::vector<int> layers;
++            for (auto& slot : slots_) if (slot.hk_ent) layers.push_back(slot.hk_mirror_slot);
++            const char* hints = std::getenv("MOE_TURBO_KV_IO_HINTS");
++            const char* id = std::getenv("MOE_TURBO_KV_SESSION");
++            const std::string name = id ? id : "";
++            if (name.size() != 32 || name.find_first_not_of("0123456789abcdef") != std::string::npos)
++                throw std::invalid_argument("Missing private KV session ID");
++            const auto dir = std::filesystem::current_path() / ".work" / "kv";
++            std::filesystem::create_directories(dir);
++            for (int seq = 0; seq < n_seq; ++seq) {
++                auto file = dir / (name + "-" + std::to_string(seq) + ".bin");
++                hk_tiers_.push_back(std::make_shared<moe_turbo::kv::HostTier>(hk_mirror_, seq, layers,
++                    std::atoi(raw), ring, hints ? std::atoi(hints) : 0, file));
++            }
++        }
++#endif
+         d_seq_epoch_ = (uint32_t*) dmalloc((size_t) n_seq * sizeof(uint32_t), "host-KV sequence epochs");
+         hk_epochs_.init(n_seq);
+         h2d(d_seq_epoch_, hk_epochs_.all().data(), (size_t) n_seq * sizeof(uint32_t));
+@@ -4617,6 +4652,28 @@ void Qwen4::assign_scratch() {
+         hk_scratch_.counters = (int32_t*) dmalloc(16 * sizeof(int32_t), "host-KV counters");
+         zero_dev(hk_scratch_.counters, 16 * sizeof(int32_t), "host-KV counters");
+         hk_scratch_.miss_cap = (int) miss_cap;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++        if (batch_hostkv_on() && kv_stream_) {
++            const char* budget = std::getenv("MOE_TURBO_KV_AHEAD");
++            hk_advance_ = budget ? std::clamp(std::atoi(budget), 0, 512) : 0;
++            hk_forecast_ = std::getenv("MOE_TURBO_KV_FORECAST") != nullptr;
++            if (hk_advance_) {
++                hk_totals_ = (unsigned long long*) dmalloc(3 * sizeof(unsigned long long), "KV prefetch statistics");
++                zero_dev(hk_totals_, 3 * sizeof(unsigned long long), "KV prefetch statistics");
++                for (CacheSlot& slot : slots_) {
++                    if (!slot.hk_ent) continue;
++                    const size_t bytes = (size_t) hk_cache() * sizeof(uint64_t);
++                    slot.hk_stamps = (uint64_t*) dmalloc(bytes, "KV prefetch epochs");
++                    zero_dev(slot.hk_stamps, bytes, "KV prefetch epochs");
++                }
++                cudaEvent_t event = nullptr;
++                ck(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "KV prefetch fork");
++                hk_fork_ = event;
++                ck(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "KV prefetch completion");
++                hk_ready_ = event;
++            }
++        }
++#endif
+         hk_ids_ = (int32_t*) dmalloc((size_t) kHkRows * (size_t) qsa_sel_cap_ * sizeof(int32_t), "host-KV translated ids");
+         hk_at_off_ = (long long*) dmalloc((size_t) kHkRows * sizeof(long long), "host-KV piece positions");
+         zero_dev(hk_scratch_.mark, blocks * sizeof(int32_t), "host-KV mark");
+@@ -4745,6 +4802,12 @@ void Qwen4::reset_call() {
+ }
+ 
+ void Qwen4::on_copy_seq(int from, int to) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (!hk_tiers_.empty() && from != to) {
++        if (auto* tier = tier_for(from)) tier->rewind(0, st_, kv_stream_);
++        if (auto* tier = tier_for(to)) tier->rewind(0, st_, kv_stream_);
++    }
++#endif
+ #if defined(STRATA_GPU_METAL)
+     if (to == mtp_chain_bound_) {
+         mtp_chain_n_ = 0;
+@@ -4955,6 +5018,12 @@ void Qwen4::on_copy_seq(int from, int to) {
+ }
+ 
+ void Qwen4::on_copy_seq_many(int from, const std::vector<int>& dsts) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (!hk_tiers_.empty()) {
++        if (auto* tier = tier_for(from)) tier->rewind(0, st_, kv_stream_);
++        for (int to : dsts) if (auto* tier = tier_for(to)) tier->rewind(0, st_, kv_stream_);
++    }
++#endif
+     if (dsts.empty()) return;
+ #if defined(STRATA_GPU_METAL)
+     if (df2_ && metal_win_batch_df2_active() && !co_df2_deferred_upload_) {
+@@ -10718,6 +10787,9 @@ void Qwen4::hk_clear_all() {
+ }
+ 
+ void Qwen4::on_keep_truncate(int64_t new_pos, int kept, int win) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) tier->rewind(new_pos - kv_ring() - kHkSlack, st_, kv_stream_);
++#endif
+     if (new_pos < qsa_mc_hi_) qsa_mc_clear();
+     bool hk_cleared = false;
+ #if defined(STRATA_GPU_METAL)
+@@ -16891,6 +16963,9 @@ void Qwen4::on_read_done(int64_t pos0, int n) {
+ }
+ 
+ void Qwen4::on_end_read() {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) tier->trim(pos_, pos_, st_, kv_stream_);
++#endif
+     prompt_end_hint_ = -1;
+     ple_global_reset(/*emit_stats=*/true);
+ #if defined(STRATA_GPU_METAL)
+@@ -17795,6 +17870,12 @@ void Qwen4::store_hk(CacheSlot& S, int n) {
+ }
+ 
+ void Qwen4::on_cover(int64_t end) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) {
++        tier->rewind(std::min(pos_, end), st_, kv_stream_);
++        tier->trim(pos_, end, st_, kv_stream_);
++    }
++#endif
+     if (batch_hostkv_on() && bound_ >= 0 && end > 0) ensure_hk_host_mirror(bound_, end);
+ }
+ 
+@@ -18003,7 +18084,7 @@ void Qwen4::store_hk_seq(CacheSlot& S, int seq, const long long* at, int64_t pos
+ }
+ 
+ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, int m, int64_t pos, int n,
+-                          const long long* at, const int32_t* sel_ids, const int32_t* sel_count) {
++                          const long long* at, const int32_t* sel_ids, const int32_t* sel_count, int next_rows) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int32_t* ids_in = sel_ids ? sel_ids : qsa_sel_ids_;
+     const int32_t* cnt_in = sel_count ? sel_count : qsa_sel_count_;
+@@ -18012,9 +18093,35 @@ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, in
+     const int cache_base = hk_cache_base();
+     Q4HkSharedLayer L;
+     hk_shared_planes(CS, seq, L);
+-    q4_hk_translate_shared(ids_in, qsa_sel_cap_, cnt_in, m, hk_ids_,
++    moe::kv::MissResolver disk{};
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(seq)) {
++        const int target = CS.next_attn_slot;
++        const int next = target >= 0 && slots_[(size_t) target].hk_ent ? slots_[(size_t) target].hk_mirror_slot : -1;
++        disk = tier->resolver(CS.hk_mirror_slot, m == n ? next : -1, next_rows, recording_);
++    }
++#endif
++    moe_hk_translate(ids_in, qsa_sel_cap_, cnt_in, m, hk_ids_,
+                            std::max<int64_t>(0, pos + n - ring + kHkSlack), at, n, kHkSlack, ring, ring_base,
+-                           cache_base, hk_cache(), opt_.kv_block_bypass, d_seq_epoch_ + seq, L, hk_scratch_, st_);
++                           cache_base, hk_cache(), opt_.kv_block_bypass, d_seq_epoch_ + seq, L, hk_scratch_, st_, {CS.hk_stamps, hk_totals_}, disk);
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++    const bool predict = next_rows <= 0 && hk_forecast_ && CS.next_attn_slot >= 0 && m == n;
++    const CacheSlot& target = predict ? slots_[(size_t) CS.next_attn_slot] : CS;
++    const bool issue = hk_advance_ && target.hk_stamps && (next_rows > 0 || predict) &&
++                       (at || pos > ring - kHkSlack) && !(predict && target.hk_ent == CS.hk_ent);
++    if (issue) {
++        Q4HkSharedLayer dest;
++        hk_shared_planes(target, seq, dest);
++        const int skip = predict ? 0 : m;
++        ck(cudaEventRecord((cudaEvent_t) hk_fork_, cs(st_)), "KV prefetch fork");
++        ck(cudaStreamWaitEvent(cs(kv_stream_), (cudaEvent_t) hk_fork_, 0), "KV prefetch input");
++        moe_hk_prefetch(ids_in + (size_t) skip * qsa_sel_cap_, qsa_sel_cap_, cnt_in + skip,
++                        predict ? m : next_rows, pos, at, n, kHkSlack, ring, cache_base, hk_cache(),
++                        d_seq_epoch_ + seq, dest, hk_scratch_, kv_stream_,
++                        {target.hk_stamps, hk_totals_, hk_advance_, predict});
++        ck(cudaEventRecord((cudaEvent_t) hk_ready_, cs(kv_stream_)), "KV prefetch ready");
++    }
++#endif
+     if (nvfp4_kv())
+         q4_qsa_attend_nvfp4(q, CS.k_nvfp4, CS.v_nvfp4, hk_ids_, qsa_sel_cap_, cnt_in, out, score_, score_floats_,
+                             head_dim_, n_head_, n_kv_, m, attn_scale_, 0, st_
+@@ -18032,6 +18139,9 @@ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, in
+     else
+         q4_qsa_attend(q, CS.keys, CS.vals, Kvq8{}, Kvq8{}, hk_ids_, qsa_sel_cap_, cnt_in, out, score_, score_floats_,
+                       head_dim_, n_head_, n_kv_, m, attn_scale_, 0, st_);
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++    if (issue) ck(cudaStreamWaitEvent(cs(st_), (cudaEvent_t) hk_ready_, 0), "KV prefetch join");
++#endif
+ #else
+     (void) CS; (void) seq; (void) q; (void) out; (void) m; (void) pos; (void) n; (void) at;
+     (void) sel_ids; (void) sel_count;
+@@ -18110,7 +18220,8 @@ void Qwen4::attn_stream_qsa_batch(Block& B, CacheSlot& CS, int seq, int64_t pos,
+         for (int sub = 0; sub < m; sub += hk_step) {
+             const int sm = std::min(hk_step, m - sub);
+             hk_attend_seq(CS, seq, q + (size_t) (off + sub) * hq, out + (size_t) (off + sub) * hq, sm, pos, n, nullptr,
+-                          qsa_sel_ids_ + (size_t) sub * (size_t) qsa_sel_cap_, qsa_sel_count_ + sub);
++                          qsa_sel_ids_ + (size_t) sub * (size_t) qsa_sel_cap_, qsa_sel_count_ + sub,
++                          std::min(hk_step, m - sub - sm));
+         }
+     }
+ #else
+@@ -18119,6 +18230,9 @@ void Qwen4::attn_stream_qsa_batch(Block& B, CacheSlot& CS, int seq, int64_t pos,
+ }
+ 
+ void Qwen4::restore_ring_range_batch(const CacheSlot& S, int seq, int64_t r_lo, int64_t r_hi, bool sync_q4) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(seq)) tier->rewind(r_lo, st_, kv_stream_);
++#endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int ring = kv_ring();
+     if (ring <= 0 || r_hi <= r_lo || S.hk_mirror_slot < 0 || !hk_mirror_.initialized()) return;
+@@ -18424,6 +18538,9 @@ void Qwen4::on_eval_abort() {
+ }
+ 
+ void Qwen4::on_reset() {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) tier->reset(st_, kv_stream_);
++#endif
+     const bool reclaiming = in_kv_reclaim_hook();
+     if (kv_stream_) ck(cudaStreamSynchronize(cs(kv_stream_)), "reset kv_stream");
+     if (!reclaiming) {
+@@ -24691,6 +24808,15 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+ #elif !defined(STRATA_GPU_SYCL)
+             if (batch_hostkv_on()) {
+                 if (B.hk_mirror_slot < 0) continue;
++#if defined(MOE_TURBO_WINDOWS_KV)
++                if (auto* tier = tier_for(bound_)) {
++                    const size_t bytes = tier->save_cold(B.hk_mirror_slot, first, n, dst);
++                    if (bytes) {
++                        dst += bytes;
++                        continue;
++                    }
++                }
++#endif
+                 ensure_hk_host_mirror(bound_, first + n);
+                 hk_mirror_.copy_from_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, dst); dst += (size_t) n * crow;
+                 hk_mirror_.copy_from_host_chunks(bound_, B.hk_mirror_slot, 2, first, n, dst); dst += (size_t) n * srow;
+@@ -24726,6 +24852,15 @@ void Qwen4::save_card_rows(int64_t first, int64_t n, uint8_t* dst) {
+ #elif !defined(STRATA_GPU_SYCL)
+                 if (batch_hostkv_on()) {
+                     if (B.hk_mirror_slot < 0) continue;
++#if defined(MOE_TURBO_WINDOWS_KV)
++                    if (auto* tier = tier_for(bound_)) {
++                        const size_t streamed = tier->save_cold(B.hk_mirror_slot, first, n, dst);
++                        if (streamed) {
++                            dst += streamed;
++                            continue;
++                        }
++                    }
++#endif
+                     ensure_hk_host_mirror(bound_, first + n);
+                     hk_mirror_.copy_from_host_chunks(bound_, B.hk_mirror_slot, 0, first, n, dst); dst += bytes;
+                     hk_mirror_.copy_from_host_chunks(bound_, B.hk_mirror_slot, 1, first, n, dst); dst += bytes;
+@@ -25224,6 +25359,9 @@ bool Qwen4::export_kv_cow_row_spans(uint64_t id, int64_t at, size_t piece_rows,
+ #endif
+ 
+ void Qwen4::load_card_rows(const uint8_t* src, int64_t from, int64_t count, int64_t first, int64_t n) {
++#if defined(MOE_TURBO_WINDOWS_KV)
++    if (auto* tier = tier_for(bound_)) tier->rewind(std::min(from, first), st_, kv_stream_);
++#endif
+     if (from < 0 || first < from || n < 0 || first + n > from + count || first + n > opt_.max_context)
+         throw std::logic_error("load_rows: the rows are outside what was saved");
+     qsa_mc_clear();
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index b5d928b..9979514 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -42,6 +42,8 @@
+ #include <unordered_set>
+ #include <vector>
+ 
++namespace moe_turbo::kv { class HostTier; }
++
+ namespace strata::poly {
+ 
+ struct QsaSegSlot;
+@@ -518,6 +520,7 @@ private:
+         uint8_t*    h_k_nvfp4 = nullptr;
+         uint8_t*    h_v_nvfp4 = nullptr;
+         uint64_t* hk_ent = nullptr;   ///< --kv-block-cache: this layer's cache entries (seq_alloc, or shared dmalloc in batch host-KV)
++        uint64_t* hk_stamps = nullptr;
+         int hk_mirror_slot = -1;      ///< --batch > 0 + --kv-block-cache: slot index in hk_mirror_
+ #if defined(STRATA_GPU_METAL)
+         int kv_cold_layer = -1;       ///< index into kv_cold_fd_ (0..n_kv_cold_layers_-1), -1 if none
+@@ -567,7 +570,7 @@ private:
+     void bump_hk_epoch(int seq);
+     void store_hk_seq(CacheSlot& S, int seq, const long long* at, int64_t pos, int n, const float* ks, const float* vs);
+     void hk_attend_seq(CacheSlot& S, int seq, const float* q, float* out, int m, int64_t pos, int n,
+-                       const long long* at, const int32_t* sel_ids = nullptr, const int32_t* sel_count = nullptr);
++                       const long long* at, const int32_t* sel_ids = nullptr, const int32_t* sel_count = nullptr, int next_rows = 0);
+     void start_kv_stage_dma_seq(const CacheSlot& S, int seq, int buf, int64_t row0, int m, bool wait_store);
+     void attn_stream_qsa_batch(Block& B, CacheSlot& S, int seq, int64_t pos, int n, const float* q, float* out,
+                                const float* idx_q = nullptr, const void* idx_pool = nullptr);
+@@ -1091,6 +1094,15 @@ private:
+     int32_t* h_sel_ids_ = nullptr;
+     // --kv-block-cache (hostkv_on()): shared scratch of q4_hk_translate(), the translated ids, and the last call's counters
+     Q4HkScratch hk_scratch_;
++    std::vector<std::shared_ptr<moe_turbo::kv::HostTier>> hk_tiers_;
++    moe_turbo::kv::HostTier* tier_for(int seq) const noexcept {
++        return (size_t) seq < hk_tiers_.size() ? hk_tiers_[(size_t) seq].get() : nullptr;
++    }
++    int hk_advance_ = 0;
++    bool hk_forecast_ = false;
++    unsigned long long* hk_totals_ = nullptr;
++    void* hk_fork_ = nullptr;
++    void* hk_ready_ = nullptr;
+     long long* hk_at_off_ = nullptr;     ///< device positions of the later pieces of a recorded call that the cache takes in pieces
+     int32_t* hk_ids_ = nullptr;          ///< [kHkRows * qsa_sel_cap_]
+     std::vector<uint8_t> hk_ready_seq_;  ///< per-sequence flag: S.hk_ent has been emptied since seq_alloc()
+diff --git a/engine/src/poly/qwen4_hostkv.cu b/engine/src/poly/qwen4_hostkv.cu
+index 6d35502..ed4580b 100644
+--- a/engine/src/poly/qwen4_hostkv.cu
++++ b/engine/src/poly/qwen4_hostkv.cu
+@@ -16,6 +16,7 @@
+ // the age.  CUDA and HIP.  SYCL builds get stubs that throw; Metal builds do not compile this file (the engine does not call it there).
+ #include "hk_chunked_mirror.hpp"
+ #include "qwen4_kernels.hpp"
++#include "moe_turbo_kv_launch.hpp"
+ 
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+ #include <cuda_fp16.h>
+@@ -270,7 +271,7 @@ __global__ void hk_probe_shared_kernel(const int32_t* __restrict__ sel_ids, int
+                                        long long ring_lo_host, const long long* at, int n_call, int slack,
+                                        int ring, int ring_base, int cache_base, int sets, const uint32_t* d_epoch,
+                                        uint64_t* ent, int32_t* mark, int32_t* miss_blk, int32_t* counters_base,
+-                                       int miss_cap) {
++                                       int miss_cap, moe::kv::Ahead ahead) {
+     const uint32_t clk = hk_clock(counters_base);
+     if (blockIdx.x == 0 && blockIdx.y == 0 && threadIdx.x == 0) counters_base[13] = (int32_t) clk;
+     int32_t* counters = counters_base + 4 * (clk & 1u);
+@@ -299,7 +300,10 @@ __global__ void hk_probe_shared_kernel(const int32_t* __restrict__ sel_ids, int
+     for (int w = 0; w < kWays; ++w) {
+         const uint64_t e = base[w];
+         if (ent_tag(e) == want) {
+-            atomicMax((unsigned long long*) &base[w], ((unsigned long long) clk << 32) | want);
++            const auto req = moe::kv::stamp(clk, want);
++            const auto old = atomicMax((unsigned long long*) &base[w], (unsigned long long) req);
++            if (ahead.stamps && moe::kv::consumed(old, ahead.stamps[set * kWays + w], req))
++                atomicAdd(ahead.totals + 2, 1ull);
+             *o = cache_base + (set * kWays + w) * 4 + (cell & 3);
+             return;
+         }
+@@ -314,10 +318,14 @@ __global__ void hk_probe_shared_kernel(const int32_t* __restrict__ sel_ids, int
+     }
+ }
+ 
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++#include "moe_turbo_kv_fill.cuh"
++#endif
++
+ // Multi-sequence shared block-cache insert & fill from 8192-row chunked pinned host mirror.
+ __global__ void hk_insert_fill_shared_kernel(int slots, int sets, int bypass, uint64_t* ent, const int32_t* miss_blk,
+                                              int32_t* miss_slot, int32_t* counters_base, int cache_base,
+-                                             const uint32_t* d_epoch, Q4HkSharedLayer L) {
++                                             const uint32_t* d_epoch, Q4HkSharedLayer L, moe::kv::StagedRows cold) {
+     __shared__ int s_slot;
+     const uint32_t clk = hk_clock(counters_base);
+     int32_t* counters = counters_base + 4 * (clk & 1u);
+@@ -343,6 +351,15 @@ __global__ void hk_insert_fill_shared_kernel(int slots, int sets, int bypass, ui
+     for (int p = 0; p < L.n_planes; ++p) {
+         const int rb = L.plane[p].row_bytes;
+         const uint8_t* chunk_ptr = L.plane[p].host_chunks[chunk_idx];
++        if (!chunk_ptr) {
++            if (!cold.packed || !cold.blocks || cold.blocks[i] != blk) __trap();
++            const bool fp16 = L.n_planes == 2;
++            const int offset = fp16 ? p * 4096 : (p < 2 ? p * 2048 : 4096 + (p - 2) * 128);
++            const int block_bytes = fp16 ? 8192 : 4352;
++            copy_vec16(L.plane[p].dev + dr * rb, cold.packed + (size_t) i * block_bytes + offset,
++                       (size_t) 4 * rb, threadIdx.x, blockDim.x);
++            continue;
++        }
+         if (L.plane[p].conv == 0) {
+             copy_vec16(L.plane[p].dev + dr * rb, chunk_ptr + row_in_chunk * rb, (size_t) 4 * rb, threadIdx.x,
+                        blockDim.x);
+@@ -656,6 +673,30 @@ void q4_hk_translate_shared(const int32_t* sel_ids, int sel_cap, const int32_t*
+                             long long ring_lo, const long long* at, int n_call, int slack, int ring, int ring_base,
+                             int cache_base, int slots, int bypass, const uint32_t* d_epoch, const Q4HkSharedLayer& L,
+                             const Q4HkScratch& S, void* stream) {
++    moe_hk_translate(sel_ids, sel_cap, sel_count, rows, out_ids, ring_lo, at, n_call, slack, ring, ring_base,
++                     cache_base, slots, bypass, d_epoch, L, S, stream, {});
++}
++
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++void moe_hk_prefetch(const int32_t* ids, int cap, const int32_t* count, int rows,
++                     long long position, const long long* at, int n_call, int slack, int ring,
++                     int cache_base, int slots, const uint32_t* epoch, const Q4HkSharedLayer& layer,
++                     const Q4HkScratch& scratch, void* stream, moe::kv::Ahead ahead) {
++    if (!ahead.stamps || !ahead.totals || !layer.ent || rows <= 0 || ahead.budget <= 0) return;
++    for (int p = 0; p < layer.n_planes; ++p) {
++        const auto& plane = layer.plane[p];
++        if (plane.conv || !plane.host_chunks || !plane.dev || plane.row_bytes % 16) return;
++    }
++    moe_hk_ahead_kernel<<<ahead.budget, 128, 0, cs(stream)>>>(ids, cap, count, rows, position, at, n_call,
++        slack, ring, cache_base, slots / kWays, epoch, layer, scratch.counters, ahead);
++    checked("moe_hk_ahead");
++}
++#endif
++
++void moe_hk_translate(const int32_t* sel_ids, int sel_cap, const int32_t* sel_count, int rows, int32_t* out_ids,
++                            long long ring_lo, const long long* at, int n_call, int slack, int ring, int ring_base,
++                            int cache_base, int slots, int bypass, const uint32_t* d_epoch, const Q4HkSharedLayer& L,
++                            const Q4HkScratch& S, void* stream, moe::kv::Ahead ahead, moe::kv::MissResolver disk) {
+     if (rows <= 0) return;
+     bool ok = ring > 0 && ring_base >= 0 && cache_base >= ring_base + ring && slots >= kWays && slots % kWays == 0 &&
+               bypass >= 0 && d_epoch != nullptr && L.ent != nullptr && L.n_planes >= 1 && L.n_planes <= 4;
+@@ -672,10 +713,23 @@ void q4_hk_translate_shared(const int32_t* sel_ids, int sel_cap, const int32_t*
+     const dim3 grid((unsigned) ((sel_cap + 255) / 256), (unsigned) rows);
+     hk_probe_shared_kernel<<<grid, 256, 0, st>>>(sel_ids, sel_cap, sel_count, out_ids, ring_lo, at, n_call, slack, ring,
+                                                  ring_base, cache_base, sets, d_epoch, L.ent, S.mark, S.miss_blk,
+-                                                 S.counters, S.miss_cap);
++                                                 S.counters, S.miss_cap, ahead);
+     checked("hk_probe_shared");
++    moe::kv::StagedRows cold{};
++    if (disk.read) {
++        int32_t* hints = nullptr;
++#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
++        if (disk.next_rows > 0 && S.miss_cap - max_miss >= 33) {
++            hints = S.miss_blk + max_miss;
++            moe_hk_disk_hints<<<1, 256, 0, st>>>(sel_ids + (size_t) rows * sel_cap, sel_count + rows, sel_cap,
++                disk.next_rows, sets, d_epoch, L, S.mark, hints);
++            checked("moe_hk_disk_hints");
++        }
++#endif
++        cold = disk.read(disk.state, disk.layer, disk.next, S.miss_blk, S.counters, max_miss, hints, stream);
++    }
+     hk_insert_fill_shared_kernel<<<max_miss, 128, 0, st>>>(slots, sets, bypass, L.ent, S.miss_blk, S.miss_slot,
+-                                                           S.counters, cache_base, d_epoch, L);
++                                                           S.counters, cache_base, d_epoch, L, cold);
+     checked("hk_insert_fill_shared");
+     hk_resolve_shared_kernel<<<grid, 256, 0, st>>>(sel_ids, sel_cap, sel_count, out_ids, cache_base, S.mark,
+                                                    S.miss_slot);

@@ -1,0 +1,47 @@
+{
+  "source": "state_probe_isolated_engine",
+  "diagnostic_only": true,
+  "path_normalization": [
+    "reference.path",
+    "reference.meta",
+    "candidate.path",
+    "candidate.meta"
+  ],
+  "inputs": {
+    "patch": "0d81f4842379d90f0383d6fccb6d77d3edd0bdaa15243425d06ccf2a76d0074c",
+    "runner": "05a3a97633d33c9e1eb2e52e7c7e4d8a26ba48dc482b0740ed34ac09f0b5246c",
+    "compare": "bf9686e34d7c02647a8eb97674e74e9426bb451cda68a6c14bfc03717505b77b"
+  },
+  "cases": {
+    "isolation-iso16b-scout": {
+      "report_sha256": "414a21759df3857b4c72a531670153a7132531857fa17c36b6aab26c8b634d82",
+      "original_state_sha256": "3bcb13c4147efb82b68ed6c587051ad83a2231871b75eb2c7b402d70368c21ed",
+      "relative_state_sha256": "5e3a9445645c222ad9fe64457d2049e79553161ac035870760863271903076ca"
+    },
+    "isolation-iso16b-equal": {
+      "report_sha256": "97a67c65711fed24e0591a7904de593786f19d459c633742b5223a6db9bc4e6f",
+      "original_state_sha256": "df12c68da82d133cf049c49fdf4dbfd16cdac64029f40faa1820c388f0f3fcf4",
+      "relative_state_sha256": "16ed998febe5fef51cdae0175abddcf0e3bedce5c4c2d27c5769524f07035e2a"
+    },
+    "isolation-iso16b-active": {
+      "report_sha256": "1bad25ce6fbce299d2d9ce5d400d0d9e6330183c7b9ff4da464ad43987661ea3",
+      "original_state_sha256": "6e0363c767bd67488e3ce7485fb10af66ae3ffe1761e977fa14df7552f4b6957",
+      "relative_state_sha256": "fa9d3c643ff90c463bccaec7524d038ac349cc728569b7de9f9c474a44c1a02f"
+    },
+    "isolation-iso16f-scout": {
+      "report_sha256": "0eb6b62388a7fd4d6afd714ffdc049a78aa4df0745c986a1ff450fa34d74cdb4",
+      "original_state_sha256": "dd2d20907d4e36657cf5972bca08978a07ba3b7400dc71b47c891b48dab62921",
+      "relative_state_sha256": "725e51f39bcfe609cdffc7e3ecf221a14d1284f6dcf2965dd0149fc6bd3cdf57"
+    },
+    "isolation-iso16f-equal": {
+      "report_sha256": "7d5e2c9b513e4eb775ec961abf1cda97408e821cc91eef25cefe925f1931bfcb",
+      "original_state_sha256": "94c67d29a2c1a68998899e55f2e1140d7451d08978e1d39042c65888093ae886",
+      "relative_state_sha256": "9dc83a9c72eeee9c051b2b84eb5c6f01aa05d5288aef13437ec2582de749f085"
+    },
+    "isolation-iso16f-active": {
+      "report_sha256": "1c427901a9b39a74bafe01fc82f3ad8fd6263324d3f4b3e07e9ef3811dac3fa3",
+      "original_state_sha256": "6f85088fcf95b13a22bacfbd9db1a55b1c7cfc641d2c3518246b132d71acd8e1",
+      "relative_state_sha256": "53e8f9be8e50600525e9632854d5e39d11929b728ea5b7a5e2692e3dec0e65f5"
+    }
+  }
+}

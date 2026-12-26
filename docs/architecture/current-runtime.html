@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>MoE-Turbo 当前运行架构</title>
+<style>
+:root { --bg:#07090c; --panel:#0d1117; --line:#d8dee9; --muted:#9da7b3; --cyan:#5eead4; --blue:#60a5fa; --purple:#c084fc; --green:#86efac; --orange:#fdba74; --red:#fca5a5; }
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:22px} h1{font-size:22px;margin:0 0 8px;color:#fff} p{color:var(--muted);font-size:12px;margin:0 0 18px}.board{background:var(--panel);border:1px solid #303844;border-radius:12px;padding:18px;overflow:auto}.svg{min-width:1100px}.box{fill:#111827;stroke:#94a3b8;stroke-width:1.4}.blue{fill:#0b1c33;stroke:var(--blue)}.cyan{fill:#092522;stroke:var(--cyan)}.purple{fill:#21122e;stroke:var(--purple)}.green{fill:#10251b;stroke:var(--green)}.orange{fill:#2b1d0d;stroke:var(--orange)}.red{fill:#2a1417;stroke:var(--red)}.label{fill:#f8fafc;font-size:13px;font-weight:700}.sub{fill:#cbd5e1;font-size:10px}.edge{stroke:#d8dee9;stroke-width:1.2;fill:none;marker-end:url(#arrow)}.edge2{stroke:#5eead4;stroke-width:1.2;fill:none;marker-end:url(#arrow2)}.legend{display:flex;gap:16px;flex-wrap:wrap;margin-top:14px;color:var(--muted);font-size:11px}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}.note{margin-top:14px;color:#cbd5e1;font-size:11px;line-height:1.6}.note b{color:#fff}
+</style>
+</head>
+<body>
+<h1>MoE-Turbo 当前实际运行架构</h1>
+<p>Windows 10/11 x64 · RTX 20–50 系适配方向 · 首版 Qwen4-35B-A3B · 当前默认 Heretic-v3 UD-Q4_K_XL</p>
+<div class="board"><svg class="svg" width="1120" height="650" viewBox="0 0 1120 650" role="img" aria-label="MoE-Turbo current runtime architecture">
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#d8dee9"/></marker><marker id="arrow2" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6 z" fill="#5eead4"/></marker></defs>
+<rect class="box blue" x="20" y="48" width="180" height="78" rx="10"/><text class="label" x="34" y="76">客户端 / Agent</text><text class="sub" x="34" y="96">OpenAI · Anthropic · Gemini</text><text class="sub" x="34" y="112">流式 · 取消 · 工具调用</text>
+<rect class="box cyan" x="245" y="36" width="210" height="102" rx="10"/><text class="label" x="260" y="64">协议适配层</text><text class="sub" x="260" y="85">标准本地 API</text><text class="sub" x="260" y="103">共享会话与 ToolOrders</text><text class="sub" x="260" y="121">单一 Composition Root</text>
+<rect class="box purple" x="505" y="36" width="230" height="102" rx="10"/><text class="label" x="520" y="64">Windows Composition Root</text><text class="sub" x="520" y="85">硬件探测 · placement · precision</text><text class="sub" x="520" y="103">执行器 · 编解码 · 视觉 · 监控</text><text class="sub" x="520" y="121">windows/launch/composition.py</text>
+<rect class="box" x="785" y="36" width="300" height="102" rx="10"/><text class="label" x="800" y="64">会话与只读观测</text><text class="sub" x="800" y="85">前缀缓存 / 缓存命中</text><text class="sub" x="800" y="103">纯黑终端面板 · 内网只读</text><text class="sub" x="800" y="121">管理操作保留在 Windows 本机</text>
+<path class="edge" d="M200 87 H245"/><path class="edge" d="M455 87 H505"/><path class="edge" d="M735 87 H785"/>
+<rect class="box blue" x="52" y="212" width="250" height="120" rx="10"/><text class="label" x="68" y="240">Qwen4 Runtime</text><text class="sub" x="68" y="262">冷 Prefill · 单流 Decode</text><text class="sub" x="68" y="280">原生稀疏路由 · GDN 状态</text><text class="sub" x="68" y="298">混合注意力 / 线性状态</text><text class="sub" x="68" y="316">Heretic-v3 UD-Q4_K_XL</text>
+<rect class="box cyan" x="355" y="190" width="250" height="164" rx="10"/><text class="label" x="371" y="218">调度核心</text><text class="sub" x="371" y="240">MoE 专家驻留与预取</text><text class="sub" x="371" y="258">GPU 热专家 / CPU 冷专家</text><text class="sub" x="371" y="276">Early Bell · Doorbell 重叠</text><text class="sub" x="371" y="294">DFlash2 线性投机</text><text class="sub" x="371" y="312">输出与路由逐位核验</text><text class="sub" x="371" y="330">预测只改变到达时刻</text>
+<rect class="box green" x="660" y="190" width="210" height="164" rx="10"/><text class="label" x="676" y="218">KV 分层</text><text class="sub" x="676" y="240">FP16 KV 主线</text><text class="sub" x="676" y="258">显存热点目录</text><text class="sub" x="676" y="276">锁页主机温层</text><text class="sub" x="676" y="294">NVMe 冷层与校验</text><text class="sub" x="676" y="312">1M 容量与前缀重放</text><text class="sub" x="676" y="330">Q8_0 仍需完整能力验收</text>
+<rect class="box orange" x="925" y="190" width="160" height="164" rx="10"/><text class="label" x="941" y="218">模型能力</text><text class="sub" x="941" y="240">视觉编码器</text><text class="sub" x="941" y="258">视觉缓存</text><text class="sub" x="941" y="276">工具调用</text><text class="sub" x="941" y="294">结构化输出</text><text class="sub" x="941" y="312">取消与多轮会话</text>
+<path class="edge" d="M610 138 V170 H177 V212"/><path class="edge" d="M610 138 V170 H480 V190"/><path class="edge" d="M610 138 V170 H765 V190"/><path class="edge" d="M735 138 V170 H1005 V190"/>
+<rect class="box purple" x="52" y="430" width="250" height="132" rx="10"/><text class="label" x="68" y="458">CUDA / Windows 执行适配</text><text class="sub" x="68" y="480">Q4/Q6 短行与量化专家核</text><text class="sub" x="68" y="498">Q8 投影 · GR/GDN 融合</text><text class="sub" x="68" y="516">WDDM 显存预算</text><text class="sub" x="68" y="534">RTX 20–50 系构建分支</text><text class="sub" x="68" y="552">当前正式路径已实测 SM89</text>
+<rect class="box blue" x="355" y="430" width="250" height="132" rx="10"/><text class="label" x="371" y="458">PLE / Windows I/O</text><text class="sub" x="371" y="480">并行行读取 · 映射预热</text><text class="sub" x="371" y="498">IOCP / 非缓冲直读候选</text><text class="sub" x="371" y="516">锁页内存与 PCIe 传输</text><text class="sub" x="371" y="534">NVMe 4 KiB 对齐冷层</text><text class="sub" x="371" y="552">端到端收益仍需 A/B</text>
+<rect class="box green" x="660" y="430" width="210" height="132" rx="10"/><text class="label" x="676" y="458">硬件资源</text><text class="sub" x="676" y="480">RTX 4070 Laptop 8GB 基准</text><text class="sub" x="676" y="498">i9-13900HX / DDR5-5600</text><text class="sub" x="676" y="516">32GB RAM / Kingston NVMe</text><text class="sub" x="676" y="534">CPU 16 线程当前最佳</text><text class="sub" x="676" y="552">主机可用内存动态防护</text>
+<rect class="box red" x="925" y="430" width="160" height="132" rx="10"/><text class="label" x="941" y="458">验收状态</text><text class="sub" x="941" y="480">Prefill 3469.66</text><text class="sub" x="941" y="498">Decode 122.99</text><text class="sub" x="941" y="516">目标 Decode 150</text><text class="sub" x="941" y="534">当前门禁未通过</text><text class="sub" x="941" y="552">质量对照独立列报</text>
+<path class="edge2" d="M177 332 V430"/><path class="edge2" d="M480 354 V430"/><path class="edge2" d="M765 354 V430"/><path class="edge2" d="M1005 354 V430"/>
+</svg>
+<div class="legend"><span><i class="dot" style="background:#60a5fa"></i>入口与运行时</span><span><i class="dot" style="background:#5eead4"></i>调度与缓存</span><span><i class="dot" style="background:#c084fc"></i>组装与执行适配</span><span><i class="dot" style="background:#fdba74"></i>能力层</span><span><i class="dot" style="background:#fca5a5"></i>验收结果</span></div>
+<div class="note"><b>读图要点</b> 预测路径只提前准备数据，最终路由仍由模型决定。当前正式门禁使用 FP16 KV、完整模型路由和零前缀复用。front-L2、EN/CJK 词表筛选、24 线程和 draft-head-q4 仍保持实验关闭。</div>
+</div>
+</body>
+</html>

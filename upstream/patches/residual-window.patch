@@ -1,0 +1,163 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -8,6 +8,7 @@
+ #include "moe_turbo_pinning.hpp"
+ #include "moe_turbo_standby.hpp"
+ #include "inference/prefill/aggregate/eligibility/headroom.hpp"
++#include "inference/prefill/aggregate/pipeline/residual_window.hpp"
+ #include "decision.hpp"
+ #include "batch_df2_buckets.hpp"
+ #include "bell_limits.hpp"
+@@ -33897,6 +33898,7 @@
+ }
+ 
+ bool Engine::cuda_agg_take(size_t bytes, size_t most) {
++    cuda_agg_shortfall_ = 0;
+     if (!vmm_ || split_ || bytes == 0) return false;
+     if (!cuda_agg_map_.base) {
+         try {
+@@ -33928,6 +33930,7 @@
+     // submitting an unbudgeted map. Keep mandatory allocations on their normal path.
+     if (moe_turbo::prefill::aggregate::decline_frozen_loan(
+             freeze_experts_ && expert_cap_ >= 0, pool_on_, free_b, want, quarter)) {
++        cuda_agg_shortfall_ = want > free_b ? (want - free_b) + quarter : quarter - (free_b - want);
+         if (!cuda_agg_declined_frozen_) {
+             cuda_agg_declined_frozen_ = true;
+             std::fprintf(stderr, "moe-turbo: frozen_prefill declined=%zu available=%zu margin=%zu\n",
+@@ -41419,6 +41422,7 @@
+     }
+ #elif !defined(STRATA_GPU_SYCL)
+     bool cuda_agg_ok = cuda_agg_plan_ok;
++    moe_turbo::prefill::aggregate::ResidualWindow residual_window;
+     const int cuda_agg_tail_floats = cuda_agg_ok ? agg_tail_state_floats() : 0;
+     const int cuda_agg_rr_cap = rows_ * n_used_;
+     if (cuda_agg_ok) {
+@@ -41432,15 +41436,36 @@
+                 }
+                 return false;
+             }();
+-            const auto try_alloc_agg = [&]() -> bool {
++            const auto try_alloc_agg = [&](int physical_slots = 0) -> bool {
++                const int slots = physical_slots ? physical_slots : cuda_agg_max_win_packs;
+                 const bool single_win = (cuda_agg_wins.size() == 1);
+                 const bool need_xn =
+                     !cuda_agg_direct_quant && want_win_outer && ((int64_t) cuda_agg_max_win > cuda_agg_dx_cap);
+                 return ensure_cuda_agg_buffers(cuda_agg_max_win, cuda_agg_tail_floats, single_win,
+-                                               cuda_agg_max_win_packs, part, cuda_agg_rr_cap, want_win_outer,
++                                               slots, part, cuda_agg_rr_cap, want_win_outer,
+                                                need_xn, cuda_agg_dx_cap, any_mark_state);
+             };
+-            if (!try_alloc_agg()) {
++            const auto compact_residual = [&]() -> bool {
++                namespace agg = moe_turbo::prefill::aggregate;
++                if (!cuda_agg_shortfall_ || !agg::residual_spill_requested() ||
++                    cuda_agg_max_win_packs != n_packs || streams() != 4 || n_embd_ != 2048) return false;
++                const size_t floor = std::max(size_t(3) << 30, static_cast<size_t>(host_min_free_bytes_));
++                const int reserve_rows = static_cast<int>(std::min<int64_t>(
++                    read_rows_, ((int64_t(all) + 4095) / 4096) * 4096));
++                if (reserve_rows < all || !agg::spill_allowed(
++                        freeze_experts_ && expert_cap_ >= 0, pool_on_, static_cast<int>(cuda_agg_wins.size()),
++                        n_packs, reserve_rows, read_rows_, r_bytes, ram_available_phys(), floor)) return false;
++                int slots = agg::compact_slots(n_packs, part * sizeof(float), cuda_agg_shortfall_);
++                if (!slots) return false;
++                if (!try_alloc_agg(slots)) {
++                    // Mapping granularity or a changing WDDM budget can consume another page.
++                    if (slots == 2 || !try_alloc_agg(2)) return false;
++                    slots = 2;
++                }
++                residual_window.use_slots(slots);
++                return true;
++            };
++            if (!try_alloc_agg() && !compact_residual()) {
+                 if (want_win_outer) {
+                     // Tight VRAM fallback: drop Window-Outer and retry default 4096 / 6-slot ring layout.
+                     want_win_outer = false;
+@@ -41463,7 +41488,7 @@
+     }
+     const bool cuda_agg_win_outer = cuda_agg_ok && (cuda_agg_wins.size() == 1 || want_win_outer);
+     const bool cuda_agg_host_res = cuda_agg_ok && !cuda_agg_win_outer;
+-    if ((!cuda_agg_ok && host) || cuda_agg_host_res) {
++    if ((!cuda_agg_ok && host) || cuda_agg_host_res || residual_window.active()) {
+         if (!h_res_buf_.ptr || h_res_buf_.rows < all) alloc_h_res(all, r_bytes);
+     }
+     float* const d_h_res = nullptr;
+@@ -42230,15 +42255,34 @@
+ 
+             if (cuda_agg_win_outer) {
+                 // Window-Outer (single-window Case A, or multi-window opt-in STRATA_POLY_CUDA_AGG_WIN_OUTER):
+-                // ZERO h_res_buf_ allocation / PCIe traffic + deferred layer_tail across MoE layers.
++                // A compact window spills only residuals and still defers the same layer tails.
+                 const int n_wins = (int) cuda_agg_wins.size();
+                 const int total_steps = n_wins * turns;
+                 for (int wi = 0; wi < n_wins; ++wi) {
+                     const CudaAggWindow& w = cuda_agg_wins[(size_t) wi];
+                     const bool win_is_agg = (w.p1 - w.p0 >= 2 && w.tokens >= kStageRows);
+-                    const auto slot_ptr = [&](int p) -> float* {
++                    const auto device_slot = [&](int lp) -> float* {
++                        return lp < 2 ? (r0 + (size_t) lp * part) : (cuda_agg_r_ + (size_t) (lp - 2) * part);
++                    };
++                    const auto slot_ptr = [&](int p, bool first_write = false) -> float* {
+                         const int lp = p - w.p0;
+-                        return lp < 2 ? (r0 + (size_t) lp * part) : (cuda_agg_r_ + (size_t) (lp - 2) * part);
++                        if (!residual_window.active()) return device_slot(lp);
++                        const int slot = residual_window.visit(lp, first_write,
++                            [&](int old, int scratch) {
++                                const int pack = old + w.p0;
++                                const size_t bytes = (size_t) packs_[(size_t) pack].m * r_bytes;
++                                ck(cudaMemcpyAsync(home(pack), device_slot(scratch), bytes,
++                                                   cudaMemcpyDeviceToHost, cs(st_)), "save prefill residual");
++                                return bytes;
++                            },
++                            [&](int next, int scratch) {
++                                const int pack = next + w.p0;
++                                const size_t bytes = (size_t) packs_[(size_t) pack].m * r_bytes;
++                                ck(cudaMemcpyAsync(device_slot(scratch), home(pack), bytes,
++                                                   cudaMemcpyHostToDevice, cs(st_)), "restore prefill residual");
++                                return bytes;
++                            });
++                        return device_slot(slot);
+                     };
+                     bool win_embed_bcast_ok = cuda_agg_embed_bcast_enabled() && streams() > 1 && cur_ != nullptr &&
+                                               h_r_ != nullptr && rows_ > 0 && buf_rows_ >= rows_ && n_embd_ > 0;
+@@ -42315,7 +42359,7 @@
+                                "embed bcast");
+                             ck(cudaEventRecord(embed_pipe.ev[slot], cs(st_)), "embed bcast");
+                             embed_pipe.recorded[slot] = true;
+-                            broadcast_streams_f32(d_tmp_1s, slot_ptr(p), pk.m, n_embd_, streams(), st_);
++                            broadcast_streams_f32(d_tmp_1s, slot_ptr(p, true), pk.m, n_embd_, streams(), st_);
+                             if (const cudaError_t q = cudaEventQuery(embed_pipe.ev[slot]);
+                                 q != cudaSuccess && q != cudaErrorNotReady) {
+                                 ck(q, "embed bcast");
+@@ -42328,7 +42372,7 @@
+                             const Call& call = calls_[(size_t) pk.first];
+                             if (call.seq != bound_) hold(call.seq);
+                             embed_rows(call.tok, call.pos, call.m, h_r_);
+-                            ck(cudaMemcpyAsync(slot_ptr(p), h_r_, (size_t) pk.m * r_bytes, cudaMemcpyHostToDevice,
++                            ck(cudaMemcpyAsync(slot_ptr(p, true), h_r_, (size_t) pk.m * r_bytes, cudaMemcpyHostToDevice,
+                                                cs(st_)),
+                                "embed");
+                             sync_st("embed");
+@@ -42813,6 +42857,11 @@
+ #if !defined(STRATA_USE_HIP)
+                     if (exact_ring_sched) exact_ring_sched->shutdown();
+                     if (agg::async_ring_enabled()) agg::process_runtime().maybe_emit_trace_stderr();
++                    if (residual_window.active()) {
++                        std::fprintf(stderr, "moe-turbo: residual_window packs=%d slots=%d written=%zu restored=%zu pinned=%d\n",
++                                     n_packs, residual_window.slots(), residual_window.written(),
++                                     residual_window.restored(), static_cast<int>(h_res_buf_.pinned));
++                    }
+ #endif
+                     if (wi + 1 < n_wins) {
+ #if !defined(STRATA_USE_HIP)
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -3983,6 +3983,7 @@
+     Mapped cuda_agg_map_{};                       ///< temporary VMM loan buffer, unmapped by cuda_agg_give() / end_read()
+     bool cuda_agg_lent_ = false;
+     bool cuda_agg_declined_frozen_ = false;
++    size_t cuda_agg_shortfall_ = 0;
+     size_t cuda_agg_cut_ = 0;
+     CudaAggVramLayout cuda_agg_layout_{};
+     float* cuda_agg_r_ = nullptr;

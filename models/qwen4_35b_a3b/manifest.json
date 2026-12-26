@@ -1,0 +1,184 @@
+{
+  "model": "qwen4-35b-a3b-heretic-v3",
+  "references": {
+    "official_bf16": {
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8"
+    },
+    "heretic_bf16": {
+      "repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3",
+      "revision": "f007c8c8a042a62c4e42eeb95e9003f3b560696e"
+    }
+  },
+  "assets": {
+    "encoder": {
+      "repo": "Qwen/Qwen4-35B-A3B",
+      "revision": "c93e56b88723044caa5fb44d752795e41f7a0cc8",
+      "files": [
+        {
+          "rfilename": "encoding_qwen4.py",
+          "size": 32745,
+          "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+        },
+        {
+          "rfilename": "tiktoken.model",
+          "size": 4827458,
+          "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 3831,
+          "sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba"
+        },
+        {
+          "rfilename": "tokenizer_config.json",
+          "size": 7334,
+          "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15"
+        },
+        {
+          "rfilename": "preprocessor_config.json",
+          "size": 476,
+          "sha256": "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b"
+        },
+        {
+          "rfilename": "video_preprocessor_config.json",
+          "size": 471,
+          "sha256": "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a"
+        }
+      ]
+    },
+    "weights": {
+      "repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+      "revision": "a31d2884817f3a887bf3df014d9ac4106a287b18",
+      "files": [
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "527d0266c8b935641a1b0980345493968fd27f6e965b02260b4616108912f702"
+        },
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ]
+    },
+    "vision": {
+      "repo": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+      "revision": "a31d2884817f3a887bf3df014d9ac4106a287b18",
+      "files": [
+        {
+          "rfilename": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+          "size": 902822144,
+          "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"
+        }
+      ]
+    },
+    "draft": {
+      "repo": "RadixArk/Qwen4-35B-A3B-Dflash2",
+      "revision": "162f0a55c9d0649a91eaf7d4514df15f6c5c95c8",
+      "files": [
+        {
+          "rfilename": "model.safetensors",
+          "size": 790326352,
+          "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 2072,
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+        }
+      ]
+    },
+    "dblaze": {
+      "repo": "nxtlvltech/DBlaze-FT-Qwen4-35B-A3B",
+      "revision": "e51eddfdceab82247fa024e14487ce8f47d159cf",
+      "files": [
+        {
+          "rfilename": "model.safetensors",
+          "size": 790326352,
+          "sha256": "cc242be6e4a6933f2c87b6855414304241b413d746ca3d5de9bd111ae1429d2c"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 2109,
+          "sha256": "1a901f78a885734542585aeef95c977b36ea49f3a839a050f7ca061fcd4c6cb5"
+        },
+        {
+          "rfilename": "LICENSE",
+          "size": 10280,
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        },
+        {
+          "rfilename": "NOTICE",
+          "size": 4488,
+          "sha256": "a4db4f9e8bb7b73288710e11ecb736b152c99107e07b28d5eccc3311b9911b7d"
+        }
+      ]
+    },
+    "calibration": {
+      "repo": "local",
+      "revision": "independent-q4-k-pure",
+      "files": [
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Heretic-v3-Q4_K_Pure-00001-of-00002.gguf",
+          "size": 21346885728,
+          "sha256": "46fe29cf0d79d655fd98dd0d2ccf01628969543cc164243c61814fdd5cdb73b3"
+        },
+        {
+          "rfilename": "Qwen4-35B-A3B-Uncensored-Heretic-v3-Q4_K_Pure-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+        }
+      ]
+    },
+    "agent": {
+      "repo": "dari-ai/Qwen4-35B-A3B-DFlash2-Agent",
+      "revision": "3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9",
+      "files": [
+        {
+          "rfilename": "model.safetensors",
+          "size": 790326328,
+          "sha256": "c2f9f5cf51477acd210f79da64de2cba8053b784979bc8e3d4995cefc96e8b39"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 2071,
+          "sha256": "a4c2da2f9d899b8c67761200f10ec2bd51e571e10bd1734207c6fa411cdc1288"
+        }
+      ]
+    },
+    "adapted": {
+      "repo": "quant-mind/Qwen4-35B-A3B-Dflash2-Uncensored-Agent",
+      "revision": "f262c6699cda57acbd9230e90fd079b458ce2e50",
+      "files": [
+        {
+          "rfilename": "model.safetensors",
+          "size": 790326352,
+          "sha256": "8cee149f1f954958cba8750652266c45e9f6e18d73b5f0606b650bde41ac1255"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 2072,
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+        }
+      ]
+    },
+    "tokspur": {
+      "repo": "san-digital/Qwen4-35B-A3B-tokspur-DFlash2",
+      "revision": "7fde7fa213cd2704122912485506f11e4ab00bdb",
+      "files": [
+        {
+          "rfilename": "model.safetensors",
+          "size": 790326320,
+          "sha256": "4e93d283fbfb702637ba32ad0461fafc34c51957245129fe4e2ac9d49640fee2"
+        },
+        {
+          "rfilename": "config.json",
+          "size": 2072,
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+        }
+      ]
+    }
+  }
+}

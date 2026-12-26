@@ -1,0 +1,281 @@
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -3781,6 +3781,19 @@
+     void* d_grp_ = nullptr;                       ///< GPU expert dedup table for multi-token moe_card()
+     int hip_grp_ready_layer_ = -1;                ///< layer whose d_grp_ was already built by fused HIP router
+     int hip_grp_ready_rows_ = 0;                  ///< row count matching hip_grp_ready_layer_
++    int early_dispatched_layer_ = -1;             ///< layer already routed + bell-rung by fused early_dispatch kernel
++    int early_dispatched_rows_ = 0;               ///< row count matching early_dispatched_layer_
++    int early_dispatched_grp_layer_ = -1;         ///< layer whose d_grp_ was built post-ring by early_dispatch
++    int early_dispatched_grp_rows_ = 0;           ///< row count matching early_dispatched_grp_layer_
++    bool early_dispatched_shgate_deferred_ = false;  ///< sh_gate_inp deferred into moe_shared after bell->ring
++    uint32_t* early_dispatch_cnt_ = nullptr;      ///< zero-initialized arrival counter for fused early_dispatch kernel
++    void clear_early_dispatch_state() noexcept {
++        early_dispatched_layer_ = -1;
++        early_dispatched_rows_ = 0;
++        early_dispatched_grp_layer_ = -1;
++        early_dispatched_grp_rows_ = 0;
++        early_dispatched_shgate_deferred_ = false;
++    }
+     int32_t* h_ids_ = nullptr;                    ///< pinned: the experts, back from the card
+     float* h_wts_ = nullptr;                      ///< pinned: their weights, for step()'s and window()'s rows (bells())
+     /// While moe() takes several rows: their picks from the card (h_ids_, h_wts_), as a token alone routes there
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -27,6 +27,8 @@
+ #include "striped_gdn/policy.hpp"
+ #include "inference/prefill/residual/policy.hpp"
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/experts/early_dispatch/cuda/api.hpp"
++#include "inference/experts/early_dispatch/runtime.hpp"
+ #include "inference/prefill/gather/runtime.hpp"
+ #include "inference/speculation/projection/verify_q8_api.hpp"
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
+@@ -1885,6 +1887,16 @@
+     step_way_forget(this);
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+     strata::poly::verify_q8_report_telemetry();
++    {
++        auto& ed_rt = moe_turbo::experts::early_dispatch::process_runtime();
++        if (ed_rt.enabled()) {
++            strata::poly::EarlyDispatchDeviceCounters dev{};
++            const bool dev_ok =
++                ed_rt.trace_enabled() && strata::poly::early_dispatch_read_device_counters(dev);
++            ed_rt.report_to_stderr(dev_ok, dev.bell_execs, dev.bell_rings, dev.bell_empty, dev.bell_aborts,
++                                   dev.bell_groups, dev.return_execs, dev.return_bytes);
++        }
++    }
+ #endif
+ #if defined(_WIN32) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     report_bell_return();
+@@ -20489,6 +20501,14 @@
+             std::memset((void*) h_bell_, 0, sizeof(ExpertBell));
+             d_bell_seq_ = (uint32_t*) dmalloc(4 * sizeof(uint32_t), "scratch");
+             zero_vram(d_bell_seq_, 4 * sizeof(uint32_t));
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            if (moe_turbo::experts::early_dispatch::process_runtime().uses_pre_bell()) {
++                const size_t ed_bytes =
++                    static_cast<size_t>(moe_turbo::experts::early_dispatch::kDoneCounterWords) * sizeof(uint32_t);
++                early_dispatch_cnt_ = (uint32_t*) dmalloc(ed_bytes, "early_dispatch counter");
++                zero_vram(early_dispatch_cnt_, ed_bytes);
++            }
++#endif
+             if (bell_cap_jobs_ > kBellJobs) {
+                 h_bell2_ = (ExpertBell*) hmalloc(sizeof(ExpertBell), "pinned memory", true);
+                 std::memset((void*) h_bell2_, 0, sizeof(ExpertBell));
+@@ -26650,6 +26670,15 @@
+     return false;
+ #else
+     if (!bell_ || n < 1 || L.card == 0) return false;
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (early_dispatched_layer_ == il && early_dispatched_rows_ == n && !defer_active) {
++        early_dispatched_layer_ = -1;
++        early_dispatched_rows_ = 0;
++        L.card = 1;
++        if (!recording_ || direct_) bell_pending_ = true;
++        return true;
++    }
++#endif
+     if (!kernels::native_mmvq_ids_supported((int) L.gu_type) || !kernels::native_mmvq_ids_supported((int) L.u_type) ||
+         !kernels::native_mmvq_ids_supported((int) L.d_type) || !route_card(il, n, d_ids_, d_wts_)) {
+         L.card = 0;
+@@ -26949,9 +26978,13 @@
+         fa.out = d_;
+         fa.grp_buf = d_grp_;
+         fa.grp_bytes = std::max(kernels::kMmvqIdsGroupBytes, kPolyMoeGroupBytes);
+-        fa.grp_ready = (hip_grp_ready_layer_ == il && hip_grp_ready_rows_ == n && d_grp_ != nullptr);
++        fa.grp_ready = ((hip_grp_ready_layer_ == il && hip_grp_ready_rows_ == n) ||
++                        (early_dispatched_grp_layer_ == il && early_dispatched_grp_rows_ == n)) &&
++                       d_grp_ != nullptr;
+         hip_grp_ready_layer_ = -1;
+         hip_grp_ready_rows_ = 0;
++        early_dispatched_grp_layer_ = -1;
++        early_dispatched_grp_rows_ = 0;
+         fa.gate_scale = es.gate;
+         fa.up_scale = es.up;
+         fa.clamp_limit = clamp_exp_[(size_t) il];
+@@ -27118,6 +27151,8 @@
+         } else {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+             namespace vq = moe_turbo::speculation::projection;
++            namespace ed = moe_turbo::experts::early_dispatch;
++            auto& ed_rt = ed::process_runtime();
+             const bool vq_on = vq::enabled();
+             if (vq_on && verify_q8_pending_.valid()) {
+                 const bool original_path =
+@@ -27125,11 +27160,42 @@
+                 if (original_path && strata::poly::verify_q8_bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_,
+                                                                       n * n_embd_, verify_q8_pending_, st_)) {
+                     vq::note_hit(verify_q8_pending_);
++                    if (ed_rt.uses_vec4_return()) {
++                        ed::ReturnGateInput rin{};
++                        rin.verify_q8_taking = true;
++                        rin.elements = n * n_embd_;
++                        ed::ReturnPlan ignored{};
++                        (void) ed_rt.plan_return(rin, ignored);
++                    }
+                 } else {
+                     vq::note_fallback(original_path ? vq::Bypass::LaunchFailed : vq::Bypass::ReturnPath);
+                     bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, n * n_embd_, st_);
+                 }
+                 verify_q8_pending_.clear();
++            } else if (ed_rt.uses_vec4_return()) {
++                ed::ReturnGateInput rin{};
++#if defined(_WIN32)
++                rin.is_profile_mode =
++                    (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile);
++#else
++                rin.is_profile_mode = false;
++#endif
++                rin.verify_q8_taking = false;
++                rin.elements = n * n_embd_;
++                rin.bell_ptr = h_bell_;
++                rin.seq_ptr = d_bell_seq_;
++                rin.hy_ptr = h_cpu_;
++                rin.acc_ptr = fo_;
++                ed::ReturnPlan rplan{};
++                const bool ok =
++                    ed_rt.plan_return(rin, rplan) == ed::BypassReason::None &&
++                    strata::poly::early_bell_return_vec4(h_bell_, d_bell_seq_, h_cpu_, fo_,
++                                                         rplan.elements, rplan.blocks,
++                                                         ed_rt.trace_enabled(), st_);
++                if (!ok) {
++                    if (rplan.valid()) ed_rt.note_return_launch_failed();
++                    bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, n * n_embd_, st_);
++                }
+             } else {
+                 bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, n * n_embd_, st_);
+             }
+@@ -27768,14 +27834,30 @@
+     std::atomic_thread_fence(std::memory_order_release);
+     if (st_) cudaStreamSynchronize(cs(st_));
+     if (ecard_) ecard_->sync();
++    clear_early_dispatch_state();
+     if (d_bell_seq_) {
+         if (st_) {
+             cudaMemsetAsync(d_bell_seq_ + 1, 0, 3 * sizeof(uint32_t), cs(st_));
+             if (d_bell_seq2_) cudaMemsetAsync(d_bell_seq2_ + 1, 0, 3 * sizeof(uint32_t), cs(st_));
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            if (early_dispatch_cnt_) {
++                cudaMemsetAsync(early_dispatch_cnt_, 0,
++                                static_cast<size_t>(moe_turbo::experts::early_dispatch::kDoneCounterWords) *
++                                    sizeof(uint32_t),
++                                cs(st_));
++            }
++#endif
+             cudaStreamSynchronize(cs(st_));
+         } else {
+             cudaMemset(d_bell_seq_ + 1, 0, 3 * sizeof(uint32_t));
+             if (d_bell_seq2_) cudaMemset(d_bell_seq2_ + 1, 0, 3 * sizeof(uint32_t));
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            if (early_dispatch_cnt_) {
++                cudaMemset(early_dispatch_cnt_, 0,
++                           static_cast<size_t>(moe_turbo::experts::early_dispatch::kDoneCounterWords) *
++                               sizeof(uint32_t));
++            }
++#endif
+         }
+     }
+     h_bell_->abort = 0;
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -45,6 +45,11 @@
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
+ #include "qwen4_gr_planes_mma.hpp"
+ #include "strata/kernels/dequant_bf16.hpp"
++#endif
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "bf16_wide_gemv.hpp"
++#include "inference/experts/early_dispatch/cuda/api.hpp"
++#include "inference/experts/early_dispatch/runtime.hpp"
+ #endif
+ #include "runtime.hpp"
+ #include "split_ro_verify.hpp"
+@@ -4803,6 +4808,7 @@
+     hip_routed_rows_ = 0;
+     hip_grp_ready_layer_ = -1;
+     hip_grp_ready_rows_ = 0;
++    clear_early_dispatch_state();
+     gr_deferred_moe_combine_ = false;
+     gr_deferred_inj_ptr_ = nullptr;
+     reset_step_wave_state();
+@@ -14238,6 +14244,7 @@
+     hip_routed_rows_ = 0;
+     hip_grp_ready_layer_ = -1;
+     hip_grp_ready_rows_ = 0;
++        clear_early_dispatch_state();
+         gr_deferred_moe_combine_ = false;
+         gr_deferred_inj_ptr_ = nullptr;
+         gr_part_ss_valid_ = false;
+@@ -14257,6 +14264,7 @@
+     hip_routed_rows_ = 0;
+     hip_grp_ready_layer_ = -1;
+     hip_grp_ready_rows_ = 0;
++    clear_early_dispatch_state();
+     gr_deferred_moe_combine_ = false;
+     gr_deferred_inj_ptr_ = nullptr;
+     gr_part_ss_valid_ = false;
+@@ -14805,6 +14813,7 @@
+     hip_routed_rows_ = 0;
+     hip_grp_ready_layer_ = -1;
+     hip_grp_ready_rows_ = 0;
++        clear_early_dispatch_state();
+         gr_deferred_moe_combine_ = false;
+         gr_deferred_inj_ptr_ = nullptr;
+     }
+@@ -15676,6 +15685,7 @@
+ void Qwen4::layer_tail(Layer&, int il, int n) {
+     ffn_xq_skipped_ = false;
+     ffn_xq_skipped_layer_ = -1;
++    clear_early_dispatch_state();
+     flush_hip_sh_side();
+     bool tap_done = false;
+     const bool allow_df2_tap = !loop_on() || il < loop_core_start_ || il >= loop_core_end_ || pass_ == loop_n_pass_ - 1;
+@@ -21645,6 +21655,10 @@
+     hip_routed_rows_ = 0;
+     hip_grp_ready_layer_ = -1;
+     hip_grp_ready_rows_ = 0;
++    clear_early_dispatch_state();
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/experts/early_dispatch/cuda/router.inc"
++#endif
+ #if defined(STRATA_POLY_HIP_F16_WMMA)
+     if (Q4HipRes16State* st = q4_hip_res16_find(static_cast<const Engine*>(this))) {
+         st->sh_gate_fused_prefill = false;
+@@ -22327,7 +22341,8 @@
+         prefill_q8::mmvq_swiglu_q8_1(L.sh_gate.p, L.sh_gate.scale, L.sh_up.p, L.sh_up.scale,
+                                      xq_, q8_, n_embd_, n_ff_shexp_, n, clamp_shexp_[(size_t) il], st_)) {
+         lin(L.sh_down, h_, fo_, n, q8_);
+-        if (!fuse_sh_gate(L, il, n)) lin(blocks_[(size_t) il].sh_gate_inp, xn_, sg_, n);
++        if (!fuse_sh_gate(L, il, n) || std::exchange(early_dispatched_shgate_deferred_, false))
++            lin(blocks_[(size_t) il].sh_gate_inp, xn_, sg_, n);
+         if (!moe_sum_later(n)) mul_sigmoid(fo_, sg_, n_embd_, n, 1, true, st_);
+         return;
+     }
+@@ -22382,7 +22397,10 @@
+         st->sh_fused_rows = 0;
+     }
+ #endif
+-    if (!fuse_sh_gate(L, il, n) && !sh_gate_prefill_done) lin(blocks_[(size_t) il].sh_gate_inp, xn_, sg_, n);
++    if ((!fuse_sh_gate(L, il, n) && !sh_gate_prefill_done) ||
++        std::exchange(early_dispatched_shgate_deferred_, false)) {
++        lin(blocks_[(size_t) il].sh_gate_inp, xn_, sg_, n);
++    }
+ #if defined(STRATA_POLY_HIP_F16_WMMA)
+     bool hip_sh_deferred = false;
+     if (!moe_sum_later(n) && il < n_layer_ && L.moe && batched(L, n) &&
+diff --git a/engine/src/poly/kernels.cu b/engine/src/poly/kernels.cu
+--- a/engine/src/poly/kernels.cu
++++ b/engine/src/poly/kernels.cu
+@@ -22,6 +22,8 @@
+ #include <cuda_fp16.h>
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+ #include <cuda_bf16.h>
++#include "moe_grouped.hpp"
++#include "inference/experts/early_dispatch/cuda/kernels.cuh"
+ #include "inference/prefill/gather/runtime.hpp"
+ #include "inference/prefill/gather/kernels.cuh"
+ #include "inference/speculation/projection/verify_q8_prefetch.cuh"

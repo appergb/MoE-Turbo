@@ -1,0 +1,136 @@
+diff --git a/engine/src/poly/kernels.cu b/engine/src/poly/kernels.cu
+--- a/engine/src/poly/kernels.cu
++++ b/engine/src/poly/kernels.cu
+@@ -5556,6 +5556,10 @@
+     }
+     return 1.0f;
+ }
++
++#if defined(_WIN32) && !defined(STRATA_USE_HIP)
++#include "moe_turbo_publish.cuh"
++#endif
+ 
+ __global__ void bell_ring_kernel(const void* const* __restrict__ slots, const int32_t* __restrict__ ids,
+                                  float* __restrict__ w, int n_expert, int n_used, int skip_from, int layer,
+@@ -5644,6 +5648,11 @@
+ void bell_ring(const void* const* slots, const int32_t* ids, float* w, int n_expert, int n_used, int skip_from,
+                int layer, const float* x, float* hx, int n, ExpertBell* bell, uint32_t* seq, void* stream, int rows,
+                bool tail_renorm, const float* escale) {
++#if defined(_WIN32) && !defined(STRATA_USE_HIP)
++    if (parallel_bell_enabled() && n_used == 8 && rows > 0 && rows <= kBellJobs / 8 && skip_from >= n_used) {
++        publish_cold_jobs<<<1, 256, 0, cs(stream)>>>(slots, ids, w, n_expert, layer, x, hx, n, rows, bell, seq, nullptr);
++    } else
++#endif
+     bell_ring_kernel<<<1, 256, 0, cs(stream)>>>(slots, ids, w, n_expert, n_used, skip_from, layer, x, hx, n, rows, bell,
+                                                seq, tail_renorm, escale);
+     if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess)
+diff --git a/engine/src/poly/prefill_q8_gemm.cu b/engine/src/poly/prefill_q8_gemm.cu
+--- a/engine/src/poly/prefill_q8_gemm.cu
++++ b/engine/src/poly/prefill_q8_gemm.cu
+@@ -2480,7 +2480,14 @@
+         return;
+     }
+ 
+-    const int rows_per_cta = (ncols <= 3) ? 4 : 32;
++    static const int gemv_max = [] {
++        const char* raw = std::getenv("MOE_TURBO_Q8_GEMV_MAX");
++        const int width = raw ? std::atoi(raw) : 3;
++        return width >= 1 && width <= 8 ? width : 3;
++    }();
++    const bool use_gemv = !sm80 || ncols <= gemv_max ||
++                          (ncols <= 3 && !ensure_q8p_tc_smem(dev, 8));
++    const int rows_per_cta = use_gemv ? 4 : 32;
+     Q8PMats pm{};
+     pm.n = n_mats;
+     int total_cta = 0;
+@@ -2519,7 +2526,7 @@
+         }
+     };
+ 
+-    if (ncols <= 3) {
++    if (use_gemv) {
+         switch (ncols) {
+         case 1:
+             strata::kernels::launch_pdl(q8p_multi_gemv_kernel<1>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
+@@ -2529,8 +2536,28 @@
+             strata::kernels::launch_pdl(q8p_multi_gemv_kernel<2>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
+                                         cs(stream), pm, xb, n_in);
+             break;
+-        default:
++        case 3:
+             strata::kernels::launch_pdl(q8p_multi_gemv_kernel<3>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
++                                        cs(stream), pm, xb, n_in);
++            break;
++        case 4:
++            strata::kernels::launch_pdl(q8p_multi_gemv_kernel<4>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
++                                        cs(stream), pm, xb, n_in);
++            break;
++        case 5:
++            strata::kernels::launch_pdl(q8p_multi_gemv_kernel<5>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
++                                        cs(stream), pm, xb, n_in);
++            break;
++        case 6:
++            strata::kernels::launch_pdl(q8p_multi_gemv_kernel<6>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
++                                        cs(stream), pm, xb, n_in);
++            break;
++        case 7:
++            strata::kernels::launch_pdl(q8p_multi_gemv_kernel<7>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
++                                        cs(stream), pm, xb, n_in);
++            break;
++        case 8:
++            strata::kernels::launch_pdl(q8p_multi_gemv_kernel<8>, dim3(static_cast<unsigned>(total_cta)), dim3(128), 0,
+                                         cs(stream), pm, xb, n_in);
+             break;
+         }
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -13,6 +13,7 @@
+ #include "cuda_hw_topo.hpp"
+ #include "basinkv.hpp"
+ #include "demote_reclaim.hpp"
++#include "moe_turbo_history.hpp"
+ #include "device_pick.hpp"
+ #include "draft_graph_policy.hpp"
+ #include "gr_norm_q8_policy.hpp"
+@@ -13574,6 +13575,11 @@
+ void Engine::start_swaps() {
+     if (swap_ || cached_ == 0 || all_cached() || opt_.expert_swaps <= 0) return;
+     OnCard here(device_, split_);
++    if (n_expert_ == 256 && n_layer_ == 40 && opt_.batch == 0) {
++        const auto& mp = moe_turbo::residency::policy();
++        if (mp.half) warm_half_ = mp.half;
++        if (mp.trades) warm_trades_ = mp.trades;
++    }
+     swap_ = std::make_unique<Swap[]>((size_t) opt_.expert_swaps);
+     cudaStream_t up = nullptr;
+     ck(cudaStreamCreateWithFlags(&up, cudaStreamNonBlocking), "cudaStreamCreate");
+@@ -17392,10 +17398,12 @@
+            "expert uses");
+         sync_st("expert uses");
+         ck(cudaMemsetAsync(d_use_, 0, count * sizeof(int32_t), cs(st_)), "expert uses");
++        const auto& policy = moe_turbo::residency::policy();
++        if (policy.trace) moe_turbo::residency::observe(layers_, h_use_, n_layer_, n_expert_);
+         for (size_t i = 0; i < count; ++i) {
+             if (!h_use_[i]) continue;
+             use_[i] += h_use_[i];
+-            if (n_swap_ > 0 && i < recent_.size()) recent_[i] += (float) h_use_[i];
++            if (n_swap_ > 0 && i < recent_.size()) recent_[i] += policy.credit(h_use_[i]);
+         }
+     }
+ #endif
+@@ -39078,11 +39078,13 @@
+ #if !defined(STRATA_GPU_METAL)
+     if (!queued) return;
+     bell_counts_ = false;
++    const auto& credit = moe_turbo::residency::policy();
++    if (credit.trace) moe_turbo::residency::observe(layers_, h_use_, n_layer_, n_expert_);
+     const size_t count = layers_.size() * (size_t) n_expert_;
+     for (size_t i = 0; i < count; ++i) {
+         if (!h_use_[i]) continue;
+         use_[i] += h_use_[i];
+-        if (n_swap_ > 0 && i < recent_.size()) recent_[i] += (float) h_use_[i];
++        if (n_swap_ > 0 && i < recent_.size()) recent_[i] += credit.credit(h_use_[i]);
+     }
+ #else
+     (void) queued;

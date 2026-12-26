@@ -1,0 +1,126 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -9,6 +9,7 @@
+ #include "cpu_q4k_compute.hpp"
+ #include "cpu_q6k_compute.hpp"
+ #include "inference/experts/balance/runtime.hpp"
++#include "inference/experts/drain/runtime.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+ #include "cpu_nemo_avx2.hpp"
+ #include "cpu_nvfp4_avx512.hpp"
+@@ -1383,21 +1384,30 @@
+         moe_turbo::scheduling::wave_eligible(
+             n_embd, n_ff, rows, n_run, late || wait || meanwhile || any_lut_gu || any_lut_d ||
+             capture_costs || cold_team || ungated_sqrelu || !any_raw_d, gu_type, u_type, d_type);
+-    const auto gu_task = [&](int t) {
+-        if (t < first) return (*meanwhile)();
+-        t -= first;
+-        const int u = orderp[t / gu_tasks], i0 = runp[u], i1 = runp[u + 1];
++    const bool drain_probe = wave && moe_turbo::drain::probe_enabled();
++    const auto drain_cfg = drain_probe ? moe_turbo::drain::active_config() : moe_turbo::drain::Config{};
++    const moe_turbo::drain::Plan drain_plan =
++        drain_probe ? moe_turbo::drain::make_plan(drain_cfg, n_run, n_ff, n_embd, per, d_per, threads)
++                    : moe_turbo::drain::Plan{};
++    const bool drain_active =
++        drain_probe && drain_cfg.mode == moe_turbo::drain::Mode::On && drain_plan.valid && !same_ra && !stripe;
++    if (drain_probe) moe_turbo::drain::note_plan(drain_plan, drain_active);
++    if (drain_active) {
++        for (int u = 0; u < n_run; ++u)
++            leftp[u].store(drain_plan.gu.units_per_run, std::memory_order_relaxed);
++    }
++    const auto gu_rows = [&](int slot, int r0, int r1, int units) {
++        const int u = orderp[slot], i0 = runp[u], i1 = runp[u + 1];
+         if (late && late[byp[i0]]) (*wait)(byp[i0]);
+         const CpuExpert& e = experts[byp[i0]];
+-        const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
+         if (same_ra) {
+             const moe_turbo::runahead::HardwarePrefetchSink sink{};
+             uint64_t ra_bytes = 0, ra_hints = 0;
+             const uint64_t up_b = moe_turbo::runahead::SameLayerHider::warm_gu_up_jump(
+                 e, r0, r1 - r0, u_row, runahead_same->gu_budget_bytes, runahead_same->hint, sink);
+             if (up_b > 0) { ra_bytes += up_b; ++ra_hints; }
+-            if (t / gu_tasks + 1 < n_run) {
+-                const int j = byp[runp[orderp[t / gu_tasks + 1]]];
++            if (slot + 1 < n_run) {
++                const int j = byp[runp[orderp[slot + 1]]];
+                 if (!late || !late[j]) {
+                     const uint64_t nb = moe_turbo::runahead::SameLayerHider::warm_gu_next_expert(
+                         experts[j], r0, r1 - r0, gu_row, u_row, runahead_same->gu_budget_bytes,
+@@ -1406,20 +1416,20 @@
+                 }
+             } else if (!any_lut_d) {
+                 const uint64_t wb = moe_turbo::runahead::SameLayerHider::warm_gu_to_down_wave(
+-                    experts, byp, runp, n_run, late, n_embd, d_row, threads, d_per, t % gu_tasks, gu_tasks,
++                    experts, byp, runp, n_run, late, n_embd, d_row, threads, d_per, r0 / per, gu_tasks,
+                     runahead_same->down_wave_bytes, runahead_same->hint, sink);
+                 if (wb > 0) { ra_bytes += wb; ++ra_hints; }
+             }
+             if (ra_bytes > 0) runahead_same->add_task_stats(ra_bytes, ra_hints);
+-        } else if (warm_next && !ungated_sqrelu && t / gu_tasks + 1 < n_run) {
+-            const int j = byp[runp[orderp[t / gu_tasks + 1]]];
++        } else if (warm_next && !ungated_sqrelu && slot + 1 < n_run) {
++            const int j = byp[runp[orderp[slot + 1]]];
+             if (!late || !late[j])
+                 moe_turbo::warm_pair(experts[j], r0, r1 - r0, gu_row, u_row, stripe ? 2048 : 256);
+         } else if (stripe && !any_lut_d) {
+             const int j = byp[runp[0]];
+             if (!late || !late[j])
+                 moe_turbo::ExpertLookahead::stripe(experts[j].down, (size_t) n_embd * d_row,
+-                    65536, t % gu_tasks, gu_tasks, moe_turbo::ExpertLookahead::read);
++                    65536, r0 / per, gu_tasks, moe_turbo::ExpertLookahead::read);
+         }
+         if (!ungated_sqrelu && e.tmac_gate && e.tmac_up) {
+             const size_t g_tile_b = Q::tmac_tile_bytes(n_embd, e.tmac_gu_fmt);
+@@ -1563,7 +1573,8 @@
+             }
+         }
+         // the last of the run's tasks sees every other one's rows (release by each, acquire by the last)
+-        if (leftp[u].fetch_sub(1, std::memory_order_acq_rel) == 1) {
++        const int prev = leftp[u].fetch_sub(units, std::memory_order_acq_rel);
++        if (prev == units) {
+             for (int i = i0; i < i1; ++i) {
+                 const int j = byp[i];
+                 if (!ungated_sqrelu && e.tmac_down) {
+@@ -1594,6 +1605,13 @@
+             if (wave) moe_turbo::scheduling::publish_hidden(leftp[u]);
+         }
+     };
++    const auto gu_task = [&](int t) {
++        if (t < first) return (*meanwhile)();
++        t -= first;
++        const int slot = t / gu_tasks;
++        const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
++        gu_rows(slot, r0, r1, 1);
++    };
+     double prof_t2 = prof_t1;
+     if (!cold_team && !wave) {
+         workers.run(gu_n, gu_task);
+@@ -1604,9 +1622,7 @@
+         return !(v && v[0] == '0');
+     }();
+     const int d_tasks = (n_embd + d_per - 1) / d_per;
+-    const auto down_task = [&](int t) {
+-        if (stripe && ahead) ahead->next_layer(t, d_tasks);
+-        const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
++    const auto down_rows = [&](int r0, int r1) {
+         const int span = r1 - r0;
+         if (any_lut_d) {
+             static thread_local std::vector<float> tile_one;
+@@ -1918,7 +1934,15 @@
+         }
+         if (same_ra && down_ra_bytes > 0) runahead_same->add_task_stats(down_ra_bytes, down_ra_hints);
+     };
+-    if (wave) {
++    const auto down_task = [&](int t) {
++        if (stripe && ahead) ahead->next_layer(t, d_tasks);
++        const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
++        down_rows(r0, r1);
++    };
++    if (drain_active) {
++        moe_turbo::scheduling::wave_dispatches.fetch_add(1, std::memory_order_relaxed);
++        moe_turbo::drain::run_units(workers, drain_plan, gu_rows, down_rows);
++    } else if (wave) {
+         moe_turbo::scheduling::run_wave(workers, gu_n, d_tasks, gu_task, down_task);
+     } else if (!cold_team) {
+         workers.run(d_tasks, down_task);
