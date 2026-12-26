@@ -2,7 +2,7 @@
 
 Windows 10/11 x64 上的本地 MoE 推理框架。首个适配模型是 Qwen4-35B-A3B，默认使用 OS-Software Heretic-v3 的 UD-Q4_K_XL 权重。可以直接从 Python 加载模型，也可以在本机启动 OpenAI、Anthropic 和 Gemini 三套流式推理接口。
 
-**当前处于实机调优阶段。** RTX 4070 Laptop 8 GB 的目标是单请求 Decode 均值至少 150 tok/s、冷前缀 Prefill 至少 3,000 tok/s。[实测与限制](docs/RESULTS.md)列出已核对的数据、未通过的项目和复算方法。
+**当前处于实机调优阶段。** RTX 4070 Laptop 8 GB 的目标是单请求 Decode 均值至少 150 tok/s、冷前缀 Prefill 至少 3,000 tok/s。[实测与限制](docs/RESULTS.md)列出已核对的数据、未通过的项目和复算方法。 [公开方案与迭代计划](docs/ITERATION_PLAN.md)记录协议边界、研究落点和下一轮实验顺序。
 
 新计划默认采用 FP16 KV，保留 FP32 递推状态。已有配置中显式指定的精度继续生效。Q8_0 KV 仍供质量和容量对照使用。磁盘分层按原精度保存每个块，预测落空时等待真实请求的数据就绪。
 
