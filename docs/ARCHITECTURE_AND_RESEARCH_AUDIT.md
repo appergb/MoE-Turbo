@@ -14,16 +14,19 @@
 
 | 协议 | 公开依据 | 当前实现 | 已验证范围 | 当前边界 |
 | --- | --- | --- | --- | --- |
-| OpenAI | OpenAI OpenAPI、官方 `openai` SDK、Responses 流式事件规范 | `serving/openai/`，使用 SDK 参数类型校验，统一生成用例和事件事实来源 | Chat Completions、Responses、Conversations、工具和并行工具、结构化输出、流式、WebSocket、取消、断开恢复、Responses 事件重放 | 本地不提供云端 web search、音频输出、图像生成、采样 logprobs。多候选 Chat 请求按本地单序列能力拒绝 |
-| Anthropic | 官方 `anthropic` SDK、Messages API 和事件流规范 | `serving/anthropic/`，使用官方 SDK 参数类型，生成结果转换为 `message_start`、内容块事件、`message_delta` 和 `message_stop` | Messages、count_tokens、thinking、工具、部分 JSON、图片、缓存控制、流式、取消、断开恢复和工具结果顺序 | 本地不提供托管容器、服务器 MCP、web search 等外部执行能力。`anthropic-version` 必须存在，版本兼容由锁定 SDK 和回归套件约束 |
-| Gemini | Google Gen AI SDK、GenerateContent API、Interactions API、官方服务定义 | `serving/gemini/`，使用 `google.genai.types` 做请求规范化，分别实现 GenerateContent 和 Interactions 资源生命周期 | `v1`/`v1beta` 模型入口、GenerateContent、streamGenerateContent、countTokens、CachedContent、Files、结构化输出、函数调用、Interactions、有状态续写、后台任务、流式、取消、断开恢复 | 本地只执行声明的函数工具，不代执行 Google Search 等托管工具。当前生成输出为文本和视觉理解，音频或图像生成会明确拒绝 |
+| OpenAI | OpenAI OpenAPI、官方 `openai` SDK、Responses 流式事件规范 | `serving/openai/`，使用 SDK 参数类型校验，统一生成用例和事件事实来源 | Chat Completions、Responses、Conversations、工具和并行工具、结构化输出、流式、WebSocket、取消、断开恢复、Responses 事件重放 | 本地不提供云端 web search、音频输出、图像生成、采样 logprobs。多候选 Chat 请求按本地单序列能力拒绝。Responses 的 reasoning opaque replay 是本地 `strata.r1:` 扩展，不是 OpenAI 加密内容互操作 |
+| Anthropic | 官方 `anthropic` SDK、Messages API 和事件流规范 | `serving/anthropic/`，使用官方 SDK 参数类型，生成结果转换为 `message_start`、内容块事件、`message_delta` 和 `message_stop` | Messages、count_tokens、thinking、工具、部分 JSON、图片、缓存控制、流式、取消、断开恢复和工具结果顺序 | 本地不提供托管容器、服务器 MCP、web search、PDF/document、redacted thinking 或 preserved-thinking signature。`anthropic-version` 必须存在，预算下限和拒绝项由本地校验，版本兼容由锁定 SDK 和回归套件约束 |
+| Gemini | Google Gen AI SDK、GenerateContent API、Interactions API、官方服务定义 | `serving/gemini/`，使用 `google.genai.types` 做请求规范化，分别实现 GenerateContent 和 Interactions 资源生命周期 | `v1`/`v1beta` 模型入口、GenerateContent、streamGenerateContent、countTokens、CachedContent、Files、结构化输出、函数调用、Interactions、有状态续写、后台任务、流式、取消、断开恢复 | 本地只执行声明的函数工具，不代执行 Google Search 等托管工具。`VALIDATED` 工具模式、Gemini thought signatures、音频和 document 输入会明确拒绝，文本、图片和视频输入单独保留 |
 
 ### 证据层级
 
 - `verification/provider/` 使用官方 SDK 连接本地 loopback HTTP 服务，不是只调用内部 Python 函数。
-- 本轮协议回归结果为 **114 passed**。其中包含流式解析、工具参数跨分片、取消、断开、背景资源、终态重放和账户隔离。
+- 当前锁定 SDK 主版本为 `openai 3.76.1`、`anthropic 2.25.0`、`google-genai 3.12.0`，由 `uv.lock` 固定。
+- 本轮协议回归结果为 **114 passed**。其中包含流式解析、工具参数跨分片、取消、断开、背景资源、终态重放和账户隔离。新增边界回归覆盖 Anthropic thinking 预算下限、Gemini `VALIDATED`、opaque signature、音频输入和文件名校验。
 - Windows 实机还保留官方 SDK 冒烟和多轮前缀证据。它们证明了协议链路在真实引擎上可运行，但不能替代每次引擎变更后的全量协议回归。
 - 现有服务用 `FastAPI`、`Starlette`、SSE、WebSocket 和官方 SDK 的公开类型。没有使用私有云端协议，也没有通过正则解析工具 JSON。
+- Gemini resumable upload URL 是本地 900 秒 bearer capability。它不要求后续请求重复携带凭据，因此只能在受控内网传递，文档不能把它描述成跨服务长期凭据。
+- Anthropic 当前只检查 `anthropic-version` 非空，未宣称任意日期版本完全兼容。OpenAI Responses 的本地 reasoning opaque replay 也不接受外部云端 ciphertext。
 
 ### 需要明确的协议承诺
 

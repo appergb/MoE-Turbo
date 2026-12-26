@@ -4,6 +4,7 @@ import asyncio
 import base64
 import datetime as dt
 import hashlib
+import re
 import secrets
 
 from fastapi import Request
@@ -227,11 +228,12 @@ def mount(endpoint, content, interactions):
         if requested_name is not None:
             if (
                 not isinstance(requested_name, str)
-                or not requested_name.startswith("files/")
-                or "/" in requested_name[6:]
-                or not requested_name[6:]
+                or re.fullmatch(r"files/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?", requested_name)
+                is None
             ):
-                raise ValueError("Invalid file resource name")
+                raise ValueError(
+                    "Invalid file resource name. Use files/<1-40 lowercase letters, digits or dashes>"
+                )
             name = requested_name
         else:
             name = "files/" + secrets.token_hex(12)

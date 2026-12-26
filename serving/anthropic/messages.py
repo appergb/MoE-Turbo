@@ -35,6 +35,14 @@ def _check_request(body: dict, *, count: bool) -> None:
             kind = block.get("type")
             if kind not in _ALLOWED_BLOCKS:
                 raise ValueError(f"Unsupported Anthropic content block type: {kind}")
+            if kind == "redacted_thinking":
+                raise ValueError(
+                    "Anthropic redacted_thinking blocks are unavailable on this local backend"
+                )
+            if kind == "thinking" and block.get("signature") not in (None, ""):
+                raise ValueError(
+                    "Anthropic thinking signatures are unavailable on this local backend"
+                )
             if kind == "tool_result" and isinstance(block.get("content"), list):
                 for sub in block["content"]:
                     if isinstance(sub, dict) and sub.get("type") not in _ALLOWED_TOOL_RESULT_BLOCKS:
@@ -44,8 +52,8 @@ def _check_request(body: dict, *, count: bool) -> None:
     thinking = body.get("thinking")
     if isinstance(thinking, dict) and thinking.get("type") == "enabled":
         budget = thinking.get("budget_tokens")
-        if type(budget) is not int or budget < 1:
-            raise ValueError("thinking.budget_tokens must be a positive integer")
+        if type(budget) is not int or budget < 1024:
+            raise ValueError("thinking.budget_tokens must be an integer >= 1024")
         if not count and body.get("max_tokens") is not None and budget >= body["max_tokens"]:
             raise ValueError("thinking.budget_tokens must be less than max_tokens")
 

@@ -25,13 +25,13 @@ PolyStrata 是当前首选执行器，但依赖被隔离在执行端口之后。
 
 ### Anthropic
 
-当前覆盖 Messages、count_tokens、thinking、工具调用、图片输入、缓存控制、流式事件、取消、断开恢复和工具结果顺序。`message_start`、内容块事件、`message_delta` 和 `message_stop` 的生成路径与官方 SDK 的事件模型对齐。
+当前覆盖 Messages、count_tokens、thinking、工具调用、图片输入、缓存控制、流式事件、取消、断开恢复和工具结果顺序。`message_start`、内容块事件、`message_delta` 和 `message_stop` 的生成路径与官方 SDK 的事件模型对齐。thinking 预算下限按官方要求执行为 1024。当前本地引擎不能生成或校验 Anthropic preserved-thinking signature，因此带 signature 的历史块、redacted thinking、PDF/document 和托管工具会明确拒绝。
 
 本地明确拒绝托管容器、服务器 MCP、web search 和超出本地视觉与文本执行能力的输出类型。`anthropic-version` 为必需请求元数据。
 
 ### Gemini
 
-当前覆盖 GenerateContent、streamGenerateContent、countTokens、CachedContent、Files、结构化输出、函数调用和 Interactions 的有状态续写与后台流。请求规范化使用 `google.genai.types`，本地文件和缓存资源由本地资源存储管理。
+当前覆盖 GenerateContent、streamGenerateContent、countTokens、CachedContent、Files、结构化输出、函数调用和 Interactions 的有状态续写与后台流。请求规范化使用 `google.genai.types`，本地文件和缓存资源由本地资源存储管理。`VALIDATED` 工具模式、Gemini opaque thought signature、音频和 document 输入会明确拒绝，避免静默改变工具策略或错误转换 MIME。
 
 本地函数工具只执行调用协议，不代执行 Google Search 等托管工具。音频和图像生成明确返回不支持。这样可以保证客户端看到真实能力边界，而不是得到格式正确但含义虚假的结果。
 
@@ -62,7 +62,7 @@ PolyStrata 是当前首选执行器，但依赖被隔离在执行端口之后。
 - 十轮正式记录的 trace 事件为零。`expert_hit_rate=72.80%` 只表示驻留命中统计，不能解释为预取命中率。
 - 草稿接受率约 **72.57%**。DFlash2 草稿不是唯一瓶颈。
 - 诊断记录显示 192 个输出的目标验证约 27 到 29 ms，草稿轮约 2.1 ms。`bell_add_kernel` 在一组诊断中累计约 310 ms，CPU 回传等待占冷专家回传区间的大部分。内核累计时间存在重叠，不能直接相加作为端到端耗时。
-- 同一最终二进制的 2K 短测中，`compact-index` 为 102.67 tok/s，但两次输出摘要都变化，已拒绝。`full-graph` 为 97.00 tok/s，基线为 97.09 tok/s，输出摘要相同，保留实验开关但没有稳定收益。详见 `verification/evidence/rtx4070-laptop/probe16-candidates.json`。
+- 同一最终二进制的 2K 短测中，`compact-index` 为 102.67 tok/s，但两次输出摘要都变化，已拒绝。`full-graph` 为 97.00 tok/s，基线为 97.09 tok/s，输出摘要相同，保留实验开关但没有稳定收益。详见 `verification/evidence/rtx4070-laptop/probe16-candidates.json`。 `window=4` 与 `window=8, adaptive` 的短测也出现输出摘要变化，`window=12` 被锁定引擎拒绝，详见 `verification/evidence/rtx4070-laptop/probe16-window-candidates.json`。
 
 当前正式数值主线为 Q4_K/Q6_K 权重、FP16 KV、GDN FP32、敏感归约 FP32、线性 DFlash2 逐 token 验证。425 个位置的同权重同配置对照 Top-1 为 425/425，平均 KL 为 0。与同版 Heretic BF16 的对照为 415/425，平均 KL 为 0.012552。量化权重不能因此被表述为与官方 BF16 能力等价。
 

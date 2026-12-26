@@ -80,7 +80,9 @@ def calls(config, declaration):
             raise ValueError("Undeclared function selected")
         tools = [t for t in tools if t["name"] in allowed]
     mode = choice.get("mode") or "AUTO"
-    if mode not in ("AUTO", "NONE", "ANY", "VALIDATED", "MODE_UNSPECIFIED"):
+    if mode == "VALIDATED":
+        raise ValueError("Gemini VALIDATED function calling is unavailable on this local backend")
+    if mode not in ("AUTO", "NONE", "ANY", "MODE_UNSPECIFIED"):
         raise ValueError("Unknown function calling mode")
     return tools, {"NONE": "none", "ANY": "any"}.get(mode, "auto")
 
@@ -90,6 +92,8 @@ def text_part(s):
 
 
 def uri(mime, data):
+    if not isinstance(mime, str) or not mime.startswith(("image/", "video/")):
+        raise ValueError("Only image and video inputs are supported by this local backend")
     if not isinstance(data, str):
         data = base64.b64encode(data).decode("ascii")
     return {
@@ -171,6 +175,10 @@ def chat_messages(contents, resolve):
             elif call := part.function_call:
                 if role != "assistant":
                     raise ValueError("A function call must belong to a model turn")
+                if part.thought_signature is not None:
+                    raise ValueError(
+                        "Gemini thought signatures are not supported by this local backend"
+                    )
                 invocations.append(
                     {
                         "id": call.id,

@@ -221,6 +221,54 @@ def test_gemini_multiturn_tools_caches_files_and_prefix_reuse(service):
                 ),
             )
 
+        with pytest.raises(gerrors.ClientError):
+            api.models.generate_content(
+                model=model.id,
+                contents="validated tool mode",
+                config=types.GenerateContentConfig(
+                    tools=[tool_decl],
+                    tool_config=types.ToolConfig(
+                        function_calling_config=types.FunctionCallingConfig(mode="VALIDATED")
+                    ),
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
+                ),
+            )
+
+        with pytest.raises(gerrors.ClientError):
+            api.models.generate_content(
+                model=model.id,
+                contents=[
+                    types.Content(
+                        role="model",
+                        parts=[
+                            types.Part(
+                                function_call=types.FunctionCall(
+                                    id="call-signed", name="lookup", args={"code": "1"}
+                                ),
+                                thought_signature="opaque-signature",
+                            )
+                        ],
+                    )
+                ],
+                config=types.GenerateContentConfig(
+                    tools=[tool_decl],
+                    thinking_config=types.ThinkingConfig(thinking_budget=0),
+                ),
+            )
+
+        with pytest.raises(gerrors.ClientError):
+            api.models.generate_content(
+                model=model.id,
+                contents=[
+                    types.Part(
+                        inline_data=types.Blob(mime_type="audio/wav", data=b"RIFF")
+                    )
+                ],
+                config=types.GenerateContentConfig(
+                    thinking_config=types.ThinkingConfig(thinking_budget=0)
+                ),
+            )
+
         # CachedContents CRUD + prefix reuse + account isolation + conflict rejection.
         cache = api.caches.create(
             model=model.id,
@@ -286,6 +334,28 @@ def test_gemini_multiturn_tools_caches_files_and_prefix_reuse(service):
         assert uploaded.name.startswith("files/")
         assert api.files.get(name=uploaded.name).display_name == "swatch.png"
         assert any(f.name == uploaded.name for f in api.files.list())
+
+        raw_upload = httpx.post(
+            f"{urls['gemini']}/upload/v1beta/files",
+            headers={
+                "x-goog-api-key": key,
+                "x-goog-upload-header-content-length": str(len(tiny_png_bytes())),
+                "x-goog-upload-header-content-type": "image/png",
+            },
+            json={"file": {"name": "files/A"}},
+            trust_env=False,
+        )
+        assert raw_upload.status_code == 200
+        invalid_name = httpx.post(
+            raw_upload.headers["X-Goog-Upload-URL"],
+            headers={
+                "x-goog-upload-command": "upload, finalize",
+                "x-goog-upload-offset": "0",
+            },
+            content=tiny_png_bytes(),
+            trust_env=False,
+        )
+        assert invalid_name.status_code == 400
 
         engine.output = "green square"
         vis = api.models.generate_content(

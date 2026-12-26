@@ -184,6 +184,49 @@ def test_anthropic_thinking_budget_adaptive_and_prefix_reuse(service):
                 thinking={"type": "enabled", "budget_tokens": 1024},
             )
 
+        with pytest.raises(anthropic.BadRequestError):
+            api.messages.create(
+                model=model.id,
+                max_tokens=2048,
+                messages=[
+                    {"role": "user", "content": "redacted history"},
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "redacted_thinking", "data": "opaque"}],
+                    },
+                ],
+                thinking={"type": "enabled", "budget_tokens": 1024},
+            )
+
+        for budget in (1, 1023):
+            with pytest.raises(anthropic.BadRequestError):
+                api.messages.create(
+                    model=model.id,
+                    max_tokens=2048,
+                    messages=[{"role": "user", "content": "too small"}],
+                    thinking={"type": "enabled", "budget_tokens": budget},
+                )
+
+        with pytest.raises(anthropic.BadRequestError):
+            api.messages.create(
+                model=model.id,
+                max_tokens=2048,
+                messages=[
+                    {"role": "user", "content": "signed history"},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "thinking",
+                                "thinking": "opaque",
+                                "signature": "opaque-signature",
+                            }
+                        ],
+                    },
+                ],
+                thinking={"type": "enabled", "budget_tokens": 1024},
+            )
+
 
 def test_anthropic_multiturn_tools_parallel_images_and_errors(service):
     engine, model, urls, key, _ = service
