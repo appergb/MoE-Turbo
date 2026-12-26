@@ -1,0 +1,132 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -8,6 +8,7 @@
+ #include "moe_turbo_wave.hpp"
+ #include "cpu_q4k_compute.hpp"
+ #include "cpu_q6k_compute.hpp"
++#include "inference/experts/balance/runtime.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+ #include "cpu_nemo_avx2.hpp"
+ #include "cpu_nvfp4_avx512.hpp"
+@@ -1369,6 +1370,13 @@
+     const bool nvfp4_gu = nvfp4_on && (gu_type == 40) && (n_embd > 0) && ((n_embd % 64) == 0);
+     const bool nvfp4_u = nvfp4_on && (u_type == 40) && (n_embd > 0) && ((n_embd % 64) == 0);
+     const bool nvfp4_down = nvfp4_on && (d_type == 40) && (n_ff > 0) && ((n_ff % 64) == 0);
++    const bool balance_probe = moe_turbo::balance::probe_enabled();
++    const auto balance_q5k_align = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
++    const bool balance_layer_ok =
++        balance_probe && !ungated_sqrelu && !any_lut_gu && !own_act && !use_scales && gu_type == u_type &&
++        (gu_type == 12 || gu_type == 13) && n_embd > 0 && (n_embd % 256) == 0 && gu_row == u_row &&
++        (gu_type != 13 || (balance_q5k_align == moe_turbo::speculation::alignment::CpuQ5kMode::Off &&
++                           !moe_turbo_q4k::q5k_rowdot_baseline(n_embd, 1)));
+     const int first = meanwhile ? 1 : 0;   // task 0, so it is taken at once
+     const int gu_n = first + n_run * gu_tasks;
+     const bool wave = moe_turbo::scheduling::wave_enabled() &&
+@@ -1483,29 +1491,37 @@
+                         qps[k] = use_x2_up ? qplp + (size_t) row * (size_t) nb_lat * 32 : nullptr;
+                         sds[k] = use_x2_up ? sdlp + (size_t) row * (size_t) nb_lat * 32 : nullptr;
+                     }
+-                    if (!ungated_sqrelu) {
+-                        if (nvfp4_gu) {
+-                            cpu_nvfp4_avx512_rows(n_embd, span, m, &gs_tile[0][0], kUses,
+-                                                  e.gate + (size_t) rb * gu_row, gu_row, as);
++                    const bool balance_fused =
++                        balance_layer_ok && m == 1 && !e.tmac_gate && !e.tmac_up &&
++                        moe_turbo::balance::gu_pair_dispatch(
++                            gu_type, n_embd, span, &gs_tile[0][0], &us_tile[0][0], kUses,
++                            e.gate + (size_t) rb * gu_row, e.up + (size_t) rb * u_row, gu_row, as[0]);
++                    if (!balance_fused) {
++                        if (!ungated_sqrelu) {
++                            if (nvfp4_gu) {
++                                cpu_nvfp4_avx512_rows(n_embd, span, m, &gs_tile[0][0], kUses,
++                                                      e.gate + (size_t) rb * gu_row, gu_row, as);
++                            } else {
++                                for (int q = 0; q < span;) {
++                                    const int nr = q + 4 <= span ? 4 : 1;
++                                    products(tg, n_embd, nr, m, gs_tile + q, e.gate + (size_t) (rb + q) * gu_row,
++                                             gu_row, as, use_scales ? dys : nullptr, use_x2_up ? qps : nullptr,
++                                             use_x2_up ? sds : nullptr);
++                                    q += nr;
++                                }
++                            }
++                        }
++                        if (nvfp4_u) {
++                            cpu_nvfp4_avx512_rows(n_embd, span, m, &us_tile[0][0], kUses,
++                                                  e.up + (size_t) rb * u_row, u_row, aus);
+                         } else {
+                             for (int q = 0; q < span;) {
+                                 const int nr = q + 4 <= span ? 4 : 1;
+-                                products(tg, n_embd, nr, m, gs_tile + q, e.gate + (size_t) (rb + q) * gu_row, gu_row,
+-                                         as, use_scales ? dys : nullptr, use_x2_up ? qps : nullptr,
++                                products(tu, n_embd, nr, m, us_tile + q, e.up + (size_t) (rb + q) * u_row, u_row,
++                                         aus, use_scales ? dys : nullptr, use_x2_up ? qps : nullptr,
+                                          use_x2_up ? sds : nullptr);
+                                 q += nr;
+                             }
+-                        }
+-                    }
+-                    if (nvfp4_u) {
+-                        cpu_nvfp4_avx512_rows(n_embd, span, m, &us_tile[0][0], kUses, e.up + (size_t) rb * u_row,
+-                                              u_row, aus);
+-                    } else {
+-                        for (int q = 0; q < span;) {
+-                            const int nr = q + 4 <= span ? 4 : 1;
+-                            products(tu, n_embd, nr, m, us_tile + q, e.up + (size_t) (rb + q) * u_row, u_row, aus,
+-                                     use_scales ? dys : nullptr, use_x2_up ? qps : nullptr, use_x2_up ? sds : nullptr);
+-                            q += nr;
+                         }
+                     }
+                     for (int k = 0; k < m; ++k, ++i) {
+@@ -1762,8 +1778,12 @@
+             if (d_type == 14 && !any_lut_d && hqp != nullptr &&
+                 moe_turbo_q6k::q6k_shape_ok(d_type, n_ff, d_row) &&
+                 moe_turbo_q6k::active_for(i1 - i0 > 1)) {
+-                for (int r = r0; r < r1; r += 4) {
+-                    const int nr = std::min(4, r1 - r);
++                const bool balance_row_tile =
++                    balance_probe && (gu_type == 12 || gu_type == 13) && (i1 - i0) == 1 && (r1 - r0) > 4 &&
++                    moe_turbo::balance::down_row_tile_dispatch(gu_type, i1 - i0, r1 - r0);
++                const int row_step = balance_row_tile ? 16 : 4;
++                for (int r = r0; r < r1; r += row_step) {
++                    const int nr = std::min(row_step, r1 - r);
+                     pace_next_down(r, nr);
+                     const int q0 = r - r0;
+                     const uint8_t* down = down_base + (size_t) r * d_row;
+@@ -1771,7 +1791,7 @@
+                         const int m = std::min(kUses, i1 - i);
+                         const void* a[kUses];
+                         for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
+-                        float o[4][kUses];
++                        float o[16][kUses];
+                         moe_turbo_q6k::run_q6k(d_type, n_ff, nr, m, &o[0][0], kUses, down, d_row, a);
+                         for (int q = 0; q < nr; ++q)
+                             for (int k = 0; k < m; ++k)
+diff --git a/engine/src/poly/cpu_iq_avx2_8row.cpp b/engine/src/poly/cpu_iq_avx2_8row.cpp
+--- a/engine/src/poly/cpu_iq_avx2_8row.cpp
++++ b/engine/src/poly/cpu_iq_avx2_8row.cpp
+@@ -11,6 +11,10 @@
+ #define MOE_TURBO_Q4K_NAME(name) name##_avx2
+ #include "cpu_q4k_compute.inc"
+ 
++// MoE Turbo cold-expert fused single-token gate+up pair kernel (avx2 variant).
++#define MOE_TURBO_BALANCE_NAME(name) name##_avx2
++#include "inference/experts/balance/fused_gu.inc"
++
+ // MoE Turbo Q6_K cold-expert compute kernels (AVX2+FMA+F16C variant).
+ #define MOE_TURBO_Q6K_VNNI 0
+ #define MOE_TURBO_Q6K_NAME(name) name##_avx2
+diff --git a/engine/src/poly/cpu_iq_avxvnni_8row.cpp b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+--- a/engine/src/poly/cpu_iq_avxvnni_8row.cpp
++++ b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+@@ -14,6 +14,10 @@
+ #define MOE_TURBO_Q4K_NAME(name) name##_avxvnni
+ #include "cpu_q4k_compute.inc"
+ 
++// MoE Turbo cold-expert fused single-token gate+up pair kernel (avxvnni variant).
++#define MOE_TURBO_BALANCE_NAME(name) name##_avxvnni
++#include "inference/experts/balance/fused_gu.inc"
++
+ // MoE Turbo Q6_K cold-expert compute kernels (AVX-VNNI variant).
+ #define MOE_TURBO_Q6K_VNNI 1
+ #define MOE_TURBO_Q6K_NAME(name) name##_avxvnni

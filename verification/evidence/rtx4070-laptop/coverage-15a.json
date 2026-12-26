@@ -1,0 +1,342 @@
+{
+  "scope": "native_contracts_and_cuda_only",
+  "native_exe_sha256": "2d24e88911aa9c07e99f147130c5c1d4ff91b068184a4f010d496e26949f30c3",
+  "probe_exe_sha256": "f66438d3ea676fc2d28b433332388422086eab18d942cf11df8d56af3f1a38db",
+  "logits_exe_sha256": "82e931018bf288329c30c7cee4c3bcc537e56fa1a8045a47bbffdc6b7e467c69",
+  "cpu_bench_exe_sha256": "9f3c1795588b6b38bfd581e8dc6361acd9c58b5727550b0fe667cf531c4093cc",
+  "vision_exe_sha256": "7ca351f25e312e108c6e08a06faef30afe039c8a792f4db9fae20b1091649ace",
+  "host": {
+    "log_sha256": "5601b98ac9385be458e9142601fdcc5172890799a7fd3551ca31802bc4c3a031",
+    "passed": [
+      "kv_anticipation_integration",
+      "kv_anticipation_contract",
+      "kv_anticipation_stress",
+      "kv_archive_contract",
+      "kv_layer_contract",
+      "kv_iocp_contract",
+      "worker_tail_contract",
+      "cold_team_contract",
+      "allocation_contract",
+      "draft_vocabulary_contract",
+      "gpu_timing_contract",
+      "speculation_contract",
+      "branch_contract",
+      "branch_alignment_contract",
+      "cold_balance_contract",
+      "cold_drain_contract",
+      "active_rows_contract",
+      "early_dispatch_contract",
+      "streaming_contract",
+      "branch_commit_contract",
+      "verify_q8_contract",
+      "gdn_policy_contract",
+      "gdn_striped_contract",
+      "residual_contract",
+      "residency_bootstrap_contract",
+      "residency_epoch_contract",
+      "residual_window_contract",
+      "router_lens_contract",
+      "aggregate_transfer_contract",
+      "cold_runahead_contract",
+      "prefill_gather_contract",
+      "kv_ahead_contract",
+      "expert_contract",
+      "short_rows_offline_contract",
+      "tiles_offline_contract",
+      "kv_mirror_contract",
+      "prefill_contract",
+      "kv_lifecycle_contract",
+      "speculation_parity",
+      "expert_parity",
+      "cold_team_parity",
+      "cold_runahead_parity",
+      "stripe_prefetch_parity",
+      "cold_drain_parity",
+      "balance_native",
+      "balance_team",
+      "router_lens_native",
+      "transfer_contract",
+      "real_weight_cpu_bench_test",
+      "q4k_parity",
+      "q4k_e2e",
+      "q4k_dispatch_test",
+      "q6k_parity",
+      "q6k_e2e",
+      "q6k_dispatch_test"
+    ],
+    "failed": [],
+    "checks": [
+      "drain_parity: PASS (6 bitwise cases)",
+      "balance_native: 2 supported variants",
+      "moe-turbo: cold_balance mode=fused types=q4+q5 down=1 attempts=840 fused_calls=840 fused_rows=26880 would_fuse_calls=0 would_fuse_rows=0 down_calls=5280 down_rows=84480 would_down_calls=0 would_down_rows=0 fallbacks={uses=0 disabled=0 type=0 shape=0 isa=0}"
+    ]
+  },
+  "gpu": {
+    "log_sha256": "379c3e684296f4d1db7b4fba3b54ceacfd5156b11783468b2199bd2b1501fd4c",
+    "passed": [
+      "early_dispatch_cuda_check",
+      "streaming_device_check",
+      "cold_hint_probe",
+      "verify_q8_device_check",
+      "router_lens_cuda_check",
+      "gather_check",
+      "gdn_prefill_check",
+      "gdn_striped_check",
+      "residual_check",
+      "dynamic_screen_replay",
+      "expert_handoff",
+      "expert_return",
+      "tiles_check_cuda",
+      "short_rows_check_cuda",
+      "short_rows_check_0",
+      "tiles_check_0",
+      "projection_check_0",
+      "short_rows_check_1",
+      "tiles_check_1",
+      "projection_check_1",
+      "q8_columns_1",
+      "q8_columns_3",
+      "q8_columns_5",
+      "q8_columns_8"
+    ],
+    "failed": [
+      "active_rows_cuda_check"
+    ],
+    "checks": [
+      "[PASS] pre-bell 0-ULP parity across rows=1..8, all-hot/mixed/all-cold, ties, NaN, wrap, abort",
+      "[PASS] vec4 bell return 0-ULP parity, seq==0 no-op, and live delayed-ack coherence",
+      "[PASS] 40-layer CUDA Graph capture & 3x live doorbell replay (120 rings verified)",
+      "[BENCH synthetic 40L graph rows=8] pre_bell: base=1.539 ms (38.47 us/L) vs fused=0.679 ms (16.97 us/L)",
+      "[BENCH synthetic 40L graph rows=8] ready_return_64KiB: base=0.931 ms (23.26 us/L) vs vec4=0.392 ms (9.79 us/L)",
+      "[PASS] device counters: bell_execs=50 rings=33 empty=16 aborts=1 groups=42 ret_execs=9 ret_bytes=360448",
+      "[PASS] 0-ULP device parity (pin=0%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP device parity (pin=20%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP device parity (pin=100%, overflow+drain, xlayer/kick matrix)",
+      "[PASS] 0-ULP Qwen4-scale parity (6 layers x 192 cold experts, 20% pinned, 192 MiB ring)",
+      "[BENCH] streaming(xl=1,kick=1)   control=219.65 ms  candidate=219.04 ms  speedup=1.003x  delta=+0.61 ms",
+      "[BENCH] streaming(xl=0,kick=1)   control=219.42 ms  candidate=219.60 ms  speedup=0.999x  delta=-0.18 ms",
+      "[BENCH] streaming(xl=1,kick=0)   control=219.70 ms  candidate=219.66 ms  speedup=1.000x  delta=+0.04 ms",
+      "[PASS] streaming_device_check complete",
+      "verify_q8_device_check: 25 delayed-ack and inactive-sequence pairs passed",
+      "active_rows_cuda_check FAIL: 0-ULP mismatch gu=12 dn=14 rows=1 pat=0 mode=compact"
+    ],
+    "activation_failure": {
+      "log_sha256": "2ec5d81a7dd95ebae02dc25837554a0a3e0bf13388db8db7187c16e089c3465a",
+      "lines": [
+        "gate_q8_bytes equal (4608 elements)",
+        "down unequal=4429/16384 first=0 base=c7570de3 active=c7570de4",
+        "merge unequal=613/2048 first=0 base=c73ba870 active=c73ba873",
+        "shape n_ff=512 n_embd=2048 scales=0",
+        "active_rows_cuda_check FAIL: 0-ULP mismatch gu=12 dn=14 rows=1 pat=0 mode=compact"
+      ]
+    }
+  },
+  "state_experiments": {
+    "v15-linear": {
+      "file": "state-v14c-linear-v15-linear.json",
+      "comparison_sha256": "fa79dfbff44bb5d3051bfb9bf25d48270f7729203fc36192647de7ce5b12d91e",
+      "verdict": "pass",
+      "counter_lines": []
+    },
+    "v15-balance-all": {
+      "file": "state-v15-linear-v15-balance-all.json",
+      "comparison_sha256": "49e5c56152379d0d1e18a47dce36e5c97ec9426196d51a4b25b6d08f44d25eca",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_balance mode=fused types=q4+q5 down=1 attempts=392996 fused_calls=392996 fused_rows=12533248 would_fuse_calls=0 would_fuse_rows=0 down_calls=1759744 down_rows=28155904 would_down_calls=0 would_down_rows=0 fallbacks={uses=0 disabled=0 type=0 shape=0 isa=0}"
+      ]
+    },
+    "v15-balance-probe": {
+      "file": "state-v15-linear-v15-balance-probe.json",
+      "comparison_sha256": "b612ba5687c4750e45e6aad88b008c5eb664866a55b3413b9c89e27bb1d336de",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_balance mode=observe types=q4+q5 down=1 attempts=392996 fused_calls=0 fused_rows=0 would_fuse_calls=392996 would_fuse_rows=12533248 down_calls=0 down_rows=0 would_down_calls=1759744 would_down_rows=28155904 fallbacks={uses=0 disabled=0 type=0 shape=0 isa=0}"
+      ]
+    },
+    "v15-cold-drain": {
+      "file": "state-v15-linear-v15-cold-drain.json",
+      "comparison_sha256": "5635b4269e7fdb3c67cff44ca6555045bd58d65b37c5332ace68d48bc3b6576a",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_wave completed=3036",
+        "moe-turbo: cold_drain mode=on fine=8 slow_div=2 tail=1 gu=1 down=1 trace=1 calls=3036 active_calls=3036 invalid=0 gu_units=2343744 down_units=777216 gu_fast=12039 gu_slow=5995 gu_tail_units=192624 down_fast=6072 down_slow=3036 down_tail_units=97152 gu_claims=913292 down_claims=556196 slow_workers=25198 fast_workers=23378 gu_done=2343744 down_done=777216 slow_claims=723786 fast_claims=745702 slow_done=1085841 fast_done=2035119"
+      ]
+    },
+    "v15-drain-fine": {
+      "file": "state-v15-linear-v15-drain-fine.json",
+      "comparison_sha256": "a83f635c564f69bc513d2bac258017dd174c3ee27ee61c5faf071a33d59ed0fd",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: cold_wave completed=3036",
+        "moe-turbo: cold_drain mode=on fine=4 slow_div=2 tail=1 gu=1 down=1 trace=1 calls=3036 active_calls=3036 invalid=0 gu_units=4687488 down_units=1554432 gu_fast=24078 gu_slow=12039 gu_tail_units=385248 down_fast=12144 down_slow=6072 down_tail_units=194304 gu_claims=1106375 down_claims=653327 slow_workers=25587 fast_workers=22989 gu_done=4687488 down_done=1554432 slow_claims=857262 fast_claims=902440 slow_done=2208784 fast_done=4033136"
+      ]
+    },
+    "v15-early-all-defer": {
+      "file": "state-v15-linear-v15-early-all-defer.json",
+      "comparison_sha256": "975e1f600882955e3783518aebcb08e7c1f3b6b1ac0d5b3b6feadd365c520159",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: early_dispatch mode=all_defer_shgate trace=1 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=400 return_fb=0 return_bytes=17039360 dev_bell_execs=3000 dev_rings=2999 dev_empty=1 dev_aborts=0 dev_groups=2920 dev_ret_execs=3039 dev_ret_bytes=90423296 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15-early-bell-defer": {
+      "file": "state-v15-linear-v15-early-bell-defer.json",
+      "comparison_sha256": "24b682b644883c33f3d9c2776ee397ca12843f5c3649ca3c7acf86cb8bb87a4a",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: early_dispatch mode=bell_defer_shgate trace=1 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 dev_bell_execs=3000 dev_rings=2999 dev_empty=1 dev_aborts=0 dev_groups=2920 dev_ret_execs=0 dev_ret_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15-early-bell": {
+      "file": "state-v15-linear-v15-early-bell.json",
+      "comparison_sha256": "810ea76e25e164e0e1d9009fc75d53ab6e2624a82dab68ecac22dcb03b93e9d9",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: early_dispatch mode=bell trace=1 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 dev_bell_execs=3000 dev_rings=2999 dev_empty=1 dev_aborts=0 dev_groups=2920 dev_ret_execs=0 dev_ret_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    },
+    "v15-projection-ctas-4": {
+      "file": "state-v15-linear-v15-projection-ctas-4.json",
+      "comparison_sha256": "b78102afac3d6352357fd28e455688d4a84ed4763141a4b0c7f4de9dd8f0893d",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68626014208 grid=4 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}"
+      ]
+    },
+    "v15-projection-ctas-8": {
+      "file": "state-v15-linear-v15-projection-ctas-8.json",
+      "comparison_sha256": "4c435da06f1a9596a596e65ac7199d42b9a682fc559b9ec185ca8e54b9a82c07",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68515209216 grid=8 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}"
+      ]
+    },
+    "v15-stream-experts": {
+      "file": "state-v15-linear-v15-stream-experts.json",
+      "comparison_sha256": "e91132cf4ed0c0393a5be35ed0ec7bbd60b5d4d759fe0e4393a2f79890382336",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: prefill_streaming wins=1 layers=40 chunks=120(pin=0 mix=0 bnc=120 xlayer=117) exp=9216(pin=0 bnc=9216) htod_mb=18361.0(pin=0.0 bnc=18361.0 h2d=720) kicks=120/120 wait_ms(main=162.40 w_pin=3439.18 w_copy=703.66 w_sub=68.85) cap_saved_mb=0.0 ovf=0 drain=0 fb=0"
+      ]
+    },
+    "ev15-grid8": {
+      "file": "state-ev15-base-ev15-grid8.json",
+      "comparison_sha256": "36b0a634a2aa37383110287975470278d5d5b942821c0bc400dad6902a697260",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=624 bytes=14885584896 slices=1888 fallback=656 device_ok=1 device_execs=618 device_hint_bytes=12629987328 grid=8 rows={1:624/14885584896} fallbacks={no-next-layer:32,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=1 pre_bell_hits=0 pre_bell_fb=1280 shgate_cta=0 shgate_defer=0 grp_fused=0 return_hits=0 return_fb=0 return_bytes=0 dev_bell_execs=0 dev_rings=0 dev_empty=0 dev_aborts=0 dev_groups=0 dev_ret_execs=0 dev_ret_bytes=0 rows={} fallbacks={not_whole_or_direct:1280}"
+      ]
+    },
+    "ev15-stream": {
+      "file": "state-ev15-base-ev15-stream.json",
+      "comparison_sha256": "483aba9454cdd88a43b6125a8a8b47bc10d2477c6593b7f6e7870753bb85b4c8",
+      "verdict": "fail",
+      "counter_lines": [
+        "moe-turbo: prefill_streaming wins=1 layers=40 chunks=120(pin=0 mix=0 bnc=120 xlayer=117) exp=9216(pin=0 bnc=9216) htod_mb=18361.0(pin=0.0 bnc=18361.0 h2d=720) kicks=120/120 wait_ms(main=150.95 w_pin=3439.20 w_copy=704.13 w_sub=55.64) cap_saved_mb=0.0 ovf=0 drain=0 fb=0"
+      ]
+    },
+    "ev15-pin-stream": {
+      "file": "state-ev15-pin-base-ev15-pin-stream.json",
+      "comparison_sha256": "2a9d54d8b366fea6a60b5e10bdce6faafe21c3e59b2828f9c3a6a18a2c308724",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: prefill_streaming wins=1 layers=40 chunks=304(pin=40 mix=40 bnc=224 xlayer=117) exp=9216(pin=2057 bnc=7159) htod_mb=18361.0(pin=4095.0 bnc=14266.0 h2d=688) kicks=304/304 wait_ms(main=8796.50 w_pin=7.78 w_copy=11765.79 w_sub=29.19) cap_saved_mb=0.0 ovf=0 drain=0 fb=0"
+      ]
+    },
+    "v15-grid8-bell": {
+      "file": "state-v15-linear-v15-grid8-bell.json",
+      "comparison_sha256": "2bd5444a49e4f58c214d87578b7fff12ec722ebab291273fde375f8179dcb6ac",
+      "verdict": "pass",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=390 bytes=9303490560 slices=1180 fallback=650 device_ok=1 device_execs=2963 device_hint_bytes=68380635136 grid=8 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,15:39/930349056} fallbacks={no-next-layer:26,no-bell:624}",
+        "moe-turbo: early_dispatch mode=bell trace=1 pre_bell_hits=360 pre_bell_fb=680 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 dev_bell_execs=3000 dev_rings=2999 dev_empty=1 dev_aborts=0 dev_groups=2920 dev_ret_execs=0 dev_ret_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:640,rows_out_of_range:40}"
+      ]
+    }
+  },
+  "speed_experiments": {
+    "fast15-balance": {
+      "report_sha256": "25d537cb22cb9c4dd1228a9d49295c3c42dc0d0322a0255922d39bd3a8f79b32",
+      "counter_lines": [
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-bell-grid4": {
+      "report_sha256": "e54471a46554157012f2abc4e692c0add6f05027ef5118eb2b209eed5597c896",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=975126228992 grid=4 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell_defer_shgate trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-bell-grid8": {
+      "report_sha256": "12060bf79a0889f603938afa225b95b0372ff8b5cfa09bec3a2678b20b614c7c",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=977704169472 grid=8 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-combined": {
+      "report_sha256": "d046fd6d9bb4fa6756be5b31775d898242baccff3b17744d63f1ce60c5f50b90",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=966474825728 grid=4 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: early_dispatch mode=bell_defer_shgate trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-drain": {
+      "report_sha256": "8a586d171f4ab65338aa894f5188fa1a38809ed77ae723fee7cbadf168b28f8b",
+      "counter_lines": [
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0",
+        "moe-turbo: cold_drain mode=on fine=8 slow_div=2 tail=1 gu=1 down=1 trace=0 calls=63359 active_calls=63359 invalid=0 gu_units=33677696 down_units=16219904 gu_fast=236358 gu_slow=115028 gu_tail_units=3781728 down_fast=126718 down_slow=63359 down_tail_units=2027488 gu_claims=0 down_claims=0 slow_workers=0 fast_workers=0 gu_done=0 down_done=0 slow_claims=0 fast_claims=0 slow_done=0 fast_done=0"
+      ]
+    },
+    "fast15-early-return": {
+      "report_sha256": "4739d0ccc47d3f9613fda3704267696c7d75600708da5f579f9a8393cfcb234c",
+      "counter_lines": [
+        "moe-turbo: early_dispatch mode=all_defer_shgate trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=440 return_fb=0 return_bytes=20971520 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-early": {
+      "report_sha256": "27fe05553273dc53a0b706e6a5a59a1b16ba2f3dc28c070bc834c1d9959c1b18",
+      "counter_lines": [
+        "moe-turbo: early_dispatch mode=bell_defer_shgate trace=0 pre_bell_hits=360 pre_bell_fb=3920 shgate_cta=0 shgate_defer=360 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:3840,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-grid4": {
+      "report_sha256": "47b1afb377720e95084c9af259608337e637f2517416fcdffe06f7e78ada5670",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=972939546624 grid=4 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}",
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "fast15-origin": {
+      "report_sha256": "83c8ecaf67da3909c3133810f3e163b6a8730f8d8e86503c62b0736e508ea4c4",
+      "counter_lines": [
+        "moe-turbo: cold_wave completed=63359",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    },
+    "cold15a-grid8": {
+      "report_sha256": "dc75e42b438e7424666d2f227889406b79d29f6c090b31ddbc543736c576c5bd",
+      "counter_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=8331 device_ok=1 device_execs=145066 device_hint_bytes=2154701127680 grid=8 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:219,no-bell:8112}",
+        "moe-turbo: early_dispatch mode=bell trace=0 pre_bell_hits=360 pre_bell_fb=8400 shgate_cta=360 shgate_defer=0 grp_fused=280 return_hits=0 return_fb=0 return_bytes=0 rows={1:80,2:40,3:40,4:40,5:40,6:40,7:40,8:40} fallbacks={not_whole_or_direct:8320,rows_out_of_range:80}",
+        "moe-turbo: cold_wave completed=139966",
+        "moe-turbo: short_rows gu=440 (single=80 grouped=360) down=440 (s1=440 multi=0) fallback_gu=0 fallback_down=0"
+      ]
+    }
+  }
+}

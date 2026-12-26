@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>MoE Turbo / 推理监控</title>
+  <link rel="stylesheet" href="/screen.css">
+  <script defer src="/chart.js"></script>
+  <script defer src="/screen.js"></script>
+</head>
+<body>
+<div class="screen">
+  <header>
+    <div class="brand"><h1>MoE Turbo / <span data-text="推理监控">推理监控</span></h1><span id="connection" role="status">连接中</span></div>
+    <div class="controls">
+      <div role="group" aria-label="时间窗口" class="switch">
+        <button data-span="60" aria-pressed="false">1m</button>
+        <button data-span="300" aria-pressed="true">5m</button>
+        <button data-span="900" aria-pressed="false">15m</button>
+      </div>
+      <div role="group" aria-label="语言" class="switch">
+        <button data-lang="zh" aria-pressed="true">中文</button>
+        <button data-lang="en" aria-pressed="false">EN</button>
+      </div>
+    </div>
+  </header>
+  <div id="alarm" role="status">
+    <span id="alarm-message">等待读数</span><span id="limits"></span>
+  </div>
+  <main>
+    <div id="overview"></div>
+    <section class="history" id="throughput-box">
+      <div class="history-bar">
+        <h2 data-text="实际总吞吐量趋势">实际总吞吐量趋势</h2>
+        <span class="note" data-text="（tok/s 与单步词元量）">（tok/s 与单步词元量）</span>
+        <div class="legend-data" id="flow-values"></div>
+        <div class="legend" id="flow-buttons"></div>
+        <div class="switch" role="group" aria-label="线性或对数刻度">
+          <button data-scale="linear" aria-pressed="true">LIN</button><button data-scale="logarithmic" aria-pressed="false">LOG</button>
+        </div>
+      </div>
+      <div class="explain"><span id="window-total"></span><span id="since-start"></span></div>
+      <div class="plot">
+        <canvas id="traffic" role="img" aria-label="实际吞吐量与解码速度"></canvas>
+        <span class="placeholder" id="traffic-empty">等待推理数据</span>
+      </div>
+    </section>
+    <section class="history" id="system-box">
+      <div class="history-bar">
+        <h2 data-text="GPU / CPU 占用率趋势（%）">GPU / CPU 占用率趋势（%）</h2>
+        <div class="legend-data" id="load-values"></div>
+        <div class="legend" id="load-buttons"></div>
+      </div>
+      <div class="explain"><span id="window-load"></span><span id="hardware-note"></span></div>
+      <div class="plot">
+        <canvas id="hardware" role="img" aria-label="GPU、CPU 与显存占用率"></canvas>
+        <span class="placeholder" id="hardware-empty">等待硬件数据</span>
+      </div>
+    </section>
+    <section class="recent">
+      <div class="history-bar">
+        <h2 data-text="最近请求">最近请求</h2>
+        <span class="note" data-text="仅记录性能数据">仅记录性能数据</span>
+        <div class="legend"><button id="hold" aria-pressed="false">暂停刷新</button></div>
+      </div>
+      <div class="scroll">
+        <table><thead><tr id="headings"></tr></thead><tbody id="rows"></tbody></table>
+        <p id="no-requests"></p>
+      </div>
+    </section>
+  </main>
+  <footer><span id="devices"></span><span id="updated"></span></footer>
+</div>
+</body>
+</html>

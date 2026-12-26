@@ -1,0 +1,146 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1871,6 +1871,9 @@
+     if (moe_turbo::residency::epoch::active_config().enabled()) {
+         residency_epoch_ = std::make_unique<moe_turbo::residency::epoch::ResidencyEpochRuntime>();
+     }
++    if (moe_turbo::residency::bootstrap::active_config().enabled()) {
++        residency_bootstrap_ = std::make_unique<moe_turbo::residency::bootstrap::BootstrapRuntime>();
++    }
+ #if defined(STRATA_GPU_METAL)
+     if (STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled())) {
+         metal_prof_ensure_hooks();
+@@ -1891,6 +1894,7 @@
+     if (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile)
+         moe_turbo::dispatch::report_cpu_costs();
+ #endif
++    if (residency_bootstrap_) residency_bootstrap_->report(stderr);
+     if (moe_turbo::prefill::residual::mode_mask() != 0) {
+         const auto& gr = moe_turbo::prefill::residual::g_telemetry;
+         std::fprintf(stderr, "moe-turbo: prefill_residual mask=%d norm=%llu quant=%llu up=%llu mean=%llu "
+@@ -15628,6 +15632,12 @@
+ }
+ 
+ void Engine::end_read(bool allow_refill) {
++    struct BootstrapEndPromptGuard {
++        moe_turbo::residency::bootstrap::BootstrapRuntime* b;
++        ~BootstrapEndPromptGuard() {
++            if (b) b->end_prompt();
++        }
++    } bootstrap_end_guard{residency_bootstrap_.get()};
+     full_graph_synced_ = false;
+     async_rank_last_written_ = 0;
+     OnCard here(device_, split_);
+@@ -16244,6 +16254,13 @@
+             const bool is_mapped = soft_mmap_ || (mapped_expert(c.il, (size_t) c.e) && !has_cold_lut(c.il, c.e));
+             entries.push_back({c.il, c.e, s, mirror(c.il, c.e), is_mapped});
+         }
++        if (residency_bootstrap_ && !in_read_ && !in_co_read_ && residency_bootstrap_->prompt_open()) {
++            try {
++                (void) residency_bootstrap_->reorder_loan_entries(entries);
++            } catch (...) {
++                residency_bootstrap_->note_failure();
++            }
++        }
+         staged_il_ = -1;
+         ring_il_ = -1;
+         drop_ring_next();
+@@ -20683,6 +20700,7 @@
+         if (router_lens_) router_lens_->reset_sequence();
+         runahead_sync_stats();
+     }
++    if (residency_bootstrap_ && !in_kv_reclaim_hook_) residency_bootstrap_->reset_request();
+     if (residency_epoch_ && !in_kv_reclaim_hook_) {
+         if (residency_epoch_->gate_active() && step_seqs_.empty() && !st_is_capturing() &&
+             std::uncaught_exceptions() == 0) {
+@@ -31094,6 +31112,9 @@
+ #if defined(STRATA_GPU_METAL)
+         if (track_end_read_use) end_read_prompt_use_[(size_t) il * n_expert_ + (size_t) id] += 1.f;
+ #endif
++    }
++    if (residency_bootstrap_ && !block_pass_ && !in_co_read_) {
++        residency_bootstrap_->observe_layer(il, n, ids_.data(), n_used_);
+     }
+     if (pool_ && il == first_moe_layer()) prompt_rows_ += n;
+ #if defined(STRATA_GPU_METAL)
+@@ -32576,6 +32597,9 @@
+         ++rg_all;
+         if (L.slot[(size_t) id]) ++rc_all;
+     }
++    if (residency_bootstrap_ && !block_pass_ && !in_co_read_) {
++        residency_bootstrap_->observe_layer(il, n, agg_ids_.data(), n_used_);
++    }
+     if (pool_ && il == first_moe_layer()) prompt_rows_ += n;
+     if (track_end_read_use && il == first_moe_layer()) end_read_prompt_rows_ += n;
+ 
+@@ -34368,6 +34392,9 @@
+         if (pool_) prompt_use_[(size_t) il * n_expert_ + (size_t) id] += 1.f;
+         ++rg_all;
+         if (L.slot[(size_t) id]) ++rc_all;
++    }
++    if (residency_bootstrap_ && !block_pass_ && !in_co_read_) {
++        residency_bootstrap_->observe_layer(il, win_tokens, cuda_agg_h_ids_, n_used_);
+     }
+     if (pool_ && il == first_moe_layer()) prompt_rows_ += win_tokens;
+     stats_.batch_cached += rc_all;
+@@ -40990,6 +41017,24 @@
+     st_host_srcs_idle_ = false;
+ #endif
+     finish_async_loan_return(true);
++    if (residency_bootstrap_) {
++        if (n_co || step_seqs_.size() > 1) residency_bootstrap_->abort_prompt();
++        else if (!residency_bootstrap_->prompt_open()) {
++            try {
++                residency_bootstrap_->begin_prompt(n_layer_, n_expert_);
++            } catch (const std::bad_alloc&) {
++                residency_bootstrap_->note_failure();
++                residency_bootstrap_->abort_prompt();
++            }
++        }
++    }
++    struct BootstrapReadAbortGuard {
++        moe_turbo::residency::bootstrap::BootstrapRuntime* b;
++        bool completed = false;
++        ~BootstrapReadAbortGuard() {
++            if (b && !completed) b->abort_prompt();
++        }
++    } bootstrap_read_guard{residency_bootstrap_.get()};
+     struct InReadGuard {
+         bool& flag;
+         bool prev;
+@@ -41464,6 +41509,7 @@
+             prof_scope.defer_end_on_stream(cs(st_));
+         }
+ #endif
++        bootstrap_read_guard.completed = true;
+         return true;
+     }
+     // STRATA_POLY_STAGE_NEXT: where a call's row tables go to the card by a kernel (kernel_tables_): a copy of them
+@@ -43621,6 +43667,7 @@
+         prof_scope.defer_end_on_stream(cs(st_));
+     }
+ #endif
++    bootstrap_read_guard.completed = true;
+     return true;
+ }
+ 
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -22,6 +22,7 @@
+ #include "inference/experts/lens/runtime.hpp"
+ #include "inference/experts/runahead/runtime.hpp"
+ #include "inference/experts/residency/epoch/runtime.hpp"
++#include "inference/experts/residency/bootstrap/runtime.hpp"
+ #include "moe_turbo_pipeline.hpp"
+ #include "cuda_agg_defer_save.hpp"
+ #include "cuda_moe_agg.hpp"
+@@ -3171,6 +3172,7 @@
+     std::unique_ptr<moe_turbo::runahead::ColdRunaheadRuntime> cold_runahead_;
+     std::unique_ptr<moe_turbo::lens::RouterLensRuntime> router_lens_;
+     std::unique_ptr<moe_turbo::residency::epoch::ResidencyEpochRuntime> residency_epoch_;
++    std::unique_ptr<moe_turbo::residency::bootstrap::BootstrapRuntime> residency_bootstrap_;
+     struct BellRunaheadSnap {
+         int layer = -1;
+         int n = 0;

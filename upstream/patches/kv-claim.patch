@@ -1,0 +1,146 @@
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -573,11 +573,12 @@
+     void store_hk_seq(CacheSlot& S, int seq, const long long* at, int64_t pos, int n, const float* ks, const float* vs);
+     void hk_attend_seq(CacheSlot& S, int seq, const float* q, float* out, int m, int64_t pos, int n,
+                        const long long* at, const int32_t* sel_ids = nullptr, const int32_t* sel_count = nullptr,
+-                       int next_rows = 0, int disk_next_rows = -1, bool layer_final = true);
++                       int next_rows = 0, int disk_next_rows = -1, bool layer_final = true,
++                       const std::function<void()>* after_probe = nullptr);
+     void start_kv_stage_dma_seq(const CacheSlot& S, int seq, int buf, int64_t row0, int m, bool wait_store);
+     void attn_stream_qsa_batch(Block& B, CacheSlot& S, int seq, int64_t pos, int n, const float* q, float* out,
+                                const float* idx_q = nullptr, const void* idx_pool = nullptr,
+-                               bool pre_scored = false);
++                               bool pre_scored = false, const std::function<void()>* after_probe = nullptr);
+     void restore_ring_range_batch(const CacheSlot& S, int seq, int64_t r_lo, int64_t r_hi, bool sync_q4 = true);
+     /// the rows a translate call can take: each may miss every block it selects
+     int hk_rows_per_call() const {
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -10593,6 +10593,15 @@
+     } else
+ #endif
+     {
++        // The native attention and output projection still run in their original order.
++        // Only the first miss-list read may launch the independent QKV work.
++        const auto project_qkv = [&]() {
++            lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
++            head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, first, n,
++                           rms_eps_, st_, nullptr, axes, sections_, nullptr);
++            attn_store(B, S, pos, n);
++        };
++        std::function<void()> after_probe;
+         bool qkv_pre_scored = false;
+ #if defined(MOE_TURBO_WINDOWS_KV)
+         if (batch_hostkv_on() && B.idx_block > 0 &&
+@@ -10613,31 +10622,27 @@
+                                    B.idx_block, pos, m0, nullptr);
+                     q4_qsa_topk(score_, std::max(1, max_blocks), qsa_sel_ids_, qsa_sel_cap_, qsa_sel_count_,
+                                 top_blocks, B.idx_block, pos, m0, st_, nullptr);
+-                    Q4HkSharedLayer L;
+-                    hk_shared_planes(S, bound_, L);
+-                    auto* ev = static_cast<cudaEvent_t>(tier->pre_anticipate_event());
+-                    ck(cudaEventRecord(ev, cs(st_)), "kv anticipate fork");
+-                    ck(cudaStreamWaitEvent(cs(kv_stream_), ev, 0), "kv anticipate wait");
+-                    moe_hk_probe_cold_hints(qsa_sel_ids_, qsa_sel_count_, qsa_sel_cap_, m0,
+-                                            std::max<int64_t>(0, pos + n - kv_ring() + kHkSlack),
+-                                            hk_cache(), d_seq_epoch_ + bound_, L, hint_cap,
+-                                            hk_scratch_.miss_blk, kv_stream_);
+-                    lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
+-                    head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_,
+-                                   theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_, nullptr);
+-                    attn_store(B, S, pos, n);
+-                    tier->pre_anticipate(S.hk_mirror_slot, hk_scratch_.miss_blk, hint_cap, kv_stream_);
++                    if (tier->overlap_demand()) {
++                        after_probe = project_qkv;
++                    } else {
++                        Q4HkSharedLayer L;
++                        hk_shared_planes(S, bound_, L);
++                        auto* ev = static_cast<cudaEvent_t>(tier->pre_anticipate_event());
++                        ck(cudaEventRecord(ev, cs(st_)), "kv anticipate fork");
++                        ck(cudaStreamWaitEvent(cs(kv_stream_), ev, 0), "kv anticipate wait");
++                        moe_hk_probe_cold_hints(qsa_sel_ids_, qsa_sel_count_, qsa_sel_cap_, m0,
++                                                std::max<int64_t>(0, pos + n - kv_ring() + kHkSlack),
++                                                hk_cache(), d_seq_epoch_ + bound_, L, hint_cap,
++                                                hk_scratch_.miss_blk, kv_stream_);
++                        project_qkv();
++                        tier->pre_anticipate(S.hk_mirror_slot, hk_scratch_.miss_blk, hint_cap, kv_stream_);
++                    }
+                     qkv_pre_scored = true;
+                 }
+             }
+         }
+ #endif
+-        if (!qkv_pre_scored) {
+-            lin(B.wq, xn_, qg_, n, attn_xq_skipped_ ? nullptr : xq_);
+-            head_norm_rope(qg_, 2 * head_dim_, fp(B.q_norm), q_, head_dim_, n_head_, n_rot_, theta_scale_, first, n,
+-                           rms_eps_, st_, nullptr, axes, sections_, nullptr);
+-            attn_store(B, S, pos, n);
+-        }
++        if (!qkv_pre_scored) project_qkv();
+         if (batch_hostkv_on()) {
+             if (B.idx_block > 0) {
+                 if (pos + n <= kv_ring() && pos + n <= qsa_dense_limit(B.idx_block)) {
+@@ -10647,7 +10652,8 @@
+                         head_norm_rope(idx_qraw_, idx_dim_, fp(B.idx_q_norm), idx_q_, idx_dim_, idx_heads_, n_rot_,
+                                        theta_scale_, first, n, rms_eps_, st_, nullptr, axes, sections_, nullptr);
+                     }
+-                    attn_stream_qsa_batch(B, S, bound_, pos, n, q_, att_, nullptr, nullptr, qkv_pre_scored);
++                    attn_stream_qsa_batch(B, S, bound_, pos, n, q_, att_, nullptr, nullptr,
++                                          qkv_pre_scored, after_probe ? &after_probe : nullptr);
+                 }
+             } else {
+                 attn_stream_dense(S, slot_idx, pos, n, q_, att_, bound_);
+@@ -18310,7 +18316,8 @@
+ 
+ void Qwen4::hk_attend_seq(CacheSlot& CS, int seq, const float* q, float* out, int m, int64_t pos, int n,
+                           const long long* at, const int32_t* sel_ids, const int32_t* sel_count,
+-                          int next_rows, int disk_next_rows, bool layer_final) {
++                          int next_rows, int disk_next_rows, bool layer_final,
++                          const std::function<void()>* after_probe) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int32_t* ids_in = sel_ids ? sel_ids : qsa_sel_ids_;
+     const int32_t* cnt_in = sel_count ? sel_count : qsa_sel_count_;
+@@ -18334,6 +18341,7 @@
+ #else
+     (void) disk_next_rows; (void) layer_final;
+ #endif
++    disk.attach_projection(after_probe);
+     moe_hk_translate(ids_in, qsa_sel_cap_, cnt_in, m, hk_ids_,
+                            std::max<int64_t>(0, pos + n - ring + kHkSlack), at, n, kHkSlack, ring, ring_base,
+                            cache_base, hk_cache(), opt_.kv_block_bypass, d_seq_epoch_ + seq, L, hk_scratch_, st_, {CS.hk_stamps, hk_totals_}, disk);
+@@ -18433,7 +18441,8 @@
+ }
+ 
+ void Qwen4::attn_stream_qsa_batch(Block& B, CacheSlot& CS, int seq, int64_t pos, int n, const float* q, float* out,
+-                                  const float* idx_q, const void* idx_pool, bool pre_scored) {
++                                  const float* idx_q, const void* idx_pool, bool pre_scored,
++                                  const std::function<void()>* after_probe) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const int top_blocks = qsa_top_blocks(B.idx_block);
+     const int max_blocks = (int) ((pos + n) / B.idx_block);
+@@ -18464,7 +18473,8 @@
+             const bool layer_final = (rem_future == 0) && (off + m >= n);
+             hk_attend_seq(CS, seq, q + (size_t) (off + sub) * hq, out + (size_t) (off + sub) * hq, sm, pos, n, nullptr,
+                           qsa_sel_ids_ + (size_t) sub * (size_t) qsa_sel_cap_, qsa_sel_count_ + sub,
+-                          vram_next, disk_next, layer_final);
++                          vram_next, disk_next, layer_final,
++                          (off == 0 && sub == 0) ? after_probe : nullptr);
+         }
+     }
+ #else
+diff --git a/engine/src/poly/qwen4_hostkv.cu b/engine/src/poly/qwen4_hostkv.cu
+--- a/engine/src/poly/qwen4_hostkv.cu
++++ b/engine/src/poly/qwen4_hostkv.cu
+@@ -753,7 +753,8 @@
+             }
+         }
+ #endif
+-        cold = disk.read(disk.state, disk.layer, disk.next, S.miss_blk, S.counters, max_miss, hints, stream);
++        cold = disk.read(disk.state, disk.layer, disk.next, S.miss_blk, S.counters,
++                         max_miss, hints, stream, disk.projection);
+     }
+     hk_insert_fill_shared_kernel<<<max_miss, 128, 0, st>>>(slots, sets, bypass, L.ent, S.miss_blk, S.miss_slot,
+                                                            S.counters, cache_base, d_epoch, L, cold);

@@ -1,0 +1,671 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+index 0a6b017..b84f19f 100644
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -1,5 +1,6 @@
+ // src/poly/cpu_experts.cpp - see the header.
+ #include "cpu_experts.hpp"
++#include "inference/experts/runahead/execution/same_layer.hpp"
+ #include "moe_turbo_host_tiles.hpp"
+ #include "cpu_q4k_compute.hpp"
+ #include "cpu_q6k_compute.hpp"
+@@ -810,11 +811,21 @@ std::vector<CpuSlot> cpu_slots() {
+ 
+ Workers::~Workers() {
+     quit_.store(true);
++    runahead_.cancel();
+     posted_.fetch_add(1);
+     posted_.notify_all();
+     for (auto& t : th_) t.join();
+ }
+ 
++bool Workers::publish_runahead(const moe_turbo::runahead::Plan& plan) noexcept {
++    return !th_.empty() && runahead_.publish(plan);
++}
++
++void Workers::cancel_runahead() noexcept { runahead_.cancel(); }
++void Workers::quiesce_runahead() noexcept { runahead_.quiesce(); }
++uint64_t Workers::drain_runahead_bytes() noexcept { return runahead_.drain_bytes_issued(); }
++uint64_t Workers::drain_runahead_preemptions() noexcept { return runahead_.drain_preemptions(); }
++
+ // Whether it ran a task.  next is read before it is counted up, so it stops near n however often a worker comes
+ // back to a batch whose tasks are taken.  The tasks it ran come off left together, once it finds no more.
+ bool Workers::drain(Batch& b, int reserve) {
+@@ -851,6 +862,7 @@ void Workers::loop(int i) {
+     int idle = 0;
+     std::chrono::steady_clock::time_point idle_t0{};
+     uint32_t seen = posted_.load() - 1;   // the count at which this worker last found nothing to do
++    uint64_t runahead_gen = 0;
+     while (!quit_.load(std::memory_order_relaxed)) {
+         const uint32_t now = posted_.load(std::memory_order_acquire);
+         if (now != seen) {
+@@ -882,6 +894,18 @@ void Workers::loop(int i) {
+                 continue;
+             }
+         }
++        if (runahead_.has_work(runahead_gen)) {
++            const bool is_eff = placement.efficient_core();
++            const auto preempt = [&]() noexcept {
++                return quit_.load(std::memory_order_relaxed) ||
++                       posted_.load(std::memory_order_relaxed) != seen;
++            };
++            if (runahead_.worker_help(runahead_gen, is_eff,
++                                      moe_turbo::runahead::HardwarePrefetchSink{}, preempt) > 0) {
++                idle = 0;
++                continue;
++            }
++        }
+         if (spin_us > 0) {
+             if (idle == 0) idle_t0 = std::chrono::steady_clock::now();
+             ++idle;
+@@ -1051,8 +1075,10 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
+                  const std::function<void()>* meanwhile, const uint8_t* late, const std::function<void(int)>* wait,
+                  float situ_beta, float situ_lb, bool ungated_sqrelu, bool warm_next,
+-                 const moe_turbo::ExpertLookahead* ahead) {
+-    const bool stripe = warm_next && !ungated_sqrelu && moe_turbo::stripe_prefetch();
++                 const moe_turbo::ExpertLookahead* ahead,
++                 moe_turbo::runahead::SameLayerContext* runahead_same) {
++    const bool same_ra = runahead_same != nullptr && runahead_same->enabled && !ungated_sqrelu;
++    const bool stripe = !same_ra && warm_next && !ungated_sqrelu && moe_turbo::stripe_prefetch();
+     const Rows tg = rows_of(gu_type), tu = rows_of(u_type), td = rows_of(d_type);
+     const size_t gu_row = Q::row_bytes(gu_type, n_embd);
+     const size_t u_row = Q::row_bytes(u_type, n_embd);
+@@ -1267,6 +1293,11 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         }
+     }
+     const int gu_tasks = (n_ff + per - 1) / per;
++    int d_per = any_lut_d ? Q::kTmacTileM : kRowsPerDownTask;
++    if (!any_lut_d && moe_turbo_q4k::q4k_type_supported(d_type)) {
++        const int ov = moe_turbo_q4k::down_task_rows_override();
++        if (ov > 0) d_per = std::min(ov, n_embd);
++    }
+     // The task that finishes an expert's run quantizes its uses' rows (or builds down LUTs) for the down products:
+     // a round of the workers less than doing it after all of them.
+     uint8_t* hqp = any_raw_d ? hq.data() : nullptr;
+@@ -1291,7 +1322,28 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         if (late && late[byp[i0]]) (*wait)(byp[i0]);
+         const CpuExpert& e = experts[byp[i0]];
+         const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
+-        if (warm_next && !ungated_sqrelu && t / gu_tasks + 1 < n_run) {
++        if (same_ra) {
++            const moe_turbo::runahead::HardwarePrefetchSink sink{};
++            uint64_t ra_bytes = 0, ra_hints = 0;
++            const uint64_t up_b = moe_turbo::runahead::SameLayerHider::warm_gu_up_jump(
++                e, r0, r1 - r0, u_row, runahead_same->gu_budget_bytes, runahead_same->hint, sink);
++            if (up_b > 0) { ra_bytes += up_b; ++ra_hints; }
++            if (t / gu_tasks + 1 < n_run) {
++                const int j = byp[runp[orderp[t / gu_tasks + 1]]];
++                if (!late || !late[j]) {
++                    const uint64_t nb = moe_turbo::runahead::SameLayerHider::warm_gu_next_expert(
++                        experts[j], r0, r1 - r0, gu_row, u_row, runahead_same->gu_budget_bytes,
++                        runahead_same->hint, sink);
++                    if (nb > 0) { ra_bytes += nb; ++ra_hints; }
++                }
++            } else if (!any_lut_d) {
++                const uint64_t wb = moe_turbo::runahead::SameLayerHider::warm_gu_to_down_wave(
++                    experts, byp, runp, n_run, late, n_embd, d_row, threads, d_per, t % gu_tasks, gu_tasks,
++                    runahead_same->down_wave_bytes, runahead_same->hint, sink);
++                if (wb > 0) { ra_bytes += wb; ++ra_hints; }
++            }
++            if (ra_bytes > 0) runahead_same->add_task_stats(ra_bytes, ra_hints);
++        } else if (warm_next && !ungated_sqrelu && t / gu_tasks + 1 < n_run) {
+             const int j = byp[runp[orderp[t / gu_tasks + 1]]];
+             if (!late || !late[j])
+                 moe_turbo::warm_pair(experts[j], r0, r1 - r0, gu_row, u_row, stripe ? 2048 : 256);
+@@ -1473,11 +1525,6 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         const char* v = std::getenv("STRATA_EXPERIMENT_DOWN_MULTIROW");
+         return !(v && v[0] == '0');
+     }();
+-    int d_per = any_lut_d ? Q::kTmacTileM : kRowsPerDownTask;
+-    if (!any_lut_d && moe_turbo_q4k::q4k_type_supported(d_type)) {
+-        const int ov = moe_turbo_q4k::down_task_rows_override();
+-        if (ov > 0) d_per = std::min(ov, n_embd);
+-    }
+     const int d_tasks = (n_embd + d_per - 1) / d_per;
+     const auto down_task = [&](int t) {
+         if (stripe && ahead) ahead->next_layer(t, d_tasks);
+@@ -1573,13 +1620,27 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         static thread_local std::vector<float> one;   // an output value of every use across this task's rows [r0, r1)
+         one.resize((size_t) span * (size_t) n);
+         const bool iq8_down = (n_ff % 256) == 0 && cpu_iq8_enabled() && cpu_iq8_supported(d_type);
++        uint64_t down_ra_bytes = 0, down_ra_hints = 0;
++        const moe_turbo::runahead::HardwarePrefetchSink down_sink{};
+         // Stream all `span` contiguous weight rows of one expert u before moving to expert u + 1, keeping u's
+         // quantized hidden vector(s) hot in L1d and avoiding cross-expert DRAM page thrashing when td.x4 is null.
+         for (int u = 0; u < n_run; ++u) {
+-            if (warm_next && u + 1 < n_run) {
++            const uint8_t* next_down = (same_ra && u + 1 < n_run) ? experts[byp[runp[u + 1]]].down : nullptr;
++            uint32_t next_down_rem = same_ra ? runahead_same->down_next_bytes : 0u;
++            if (same_ra && u + 2 < n_run) {
++                const uint64_t hb = moe_turbo::runahead::SameLayerHider::warm_down_lookahead_head(
++                    experts[byp[runp[u + 2]]].down, r0, span, d_row, down_sink);
++                if (hb > 0) { down_ra_bytes += hb; ++down_ra_hints; }
++            } else if (!same_ra && warm_next && u + 1 < n_run) {
+                 const auto* next = experts[byp[runp[u + 1]]].down;
+                 if (next) moe_turbo::warm_lines(next + (size_t) r0 * d_row, (size_t) span * d_row, stripe ? 1024 : 256);
+             }
++            const auto pace_next_down = [&](int row_cur, int row_nr) noexcept {
++                if (!next_down || next_down_rem == 0) return;
++                const uint64_t pb = moe_turbo::runahead::SameLayerHider::warm_down_next_tile(
++                    next_down, row_cur, row_nr, d_row, next_down_rem, runahead_same->hint, down_sink);
++                if (pb > 0) { down_ra_bytes += pb; ++down_ra_hints; }
++            };
+             const uint8_t* down_base = experts[byp[runp[u]]].down;
+             const int i0 = runp[u], i1 = runp[u + 1];
+             const int d_blck = moe_turbo_q4k::q4k_block_elems(d_type);
+@@ -1601,6 +1662,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+             if (q4k_down) {
+                 for (int r = r0; r < r1; r += 4) {
+                     const int nr = std::min(4, r1 - r);
++                    pace_next_down(r, nr);
+                     const int q0 = r - r0;
+                     const uint8_t* down = down_base + (size_t) r * d_row;
+                     for (int i = i0; i < i1;) {
+@@ -1623,6 +1685,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                 moe_turbo_q6k::active_for(i1 - i0 > 1)) {
+                 for (int r = r0; r < r1; r += 4) {
+                     const int nr = std::min(4, r1 - r);
++                    pace_next_down(r, nr);
+                     const int q0 = r - r0;
+                     const uint8_t* down = down_base + (size_t) r * d_row;
+                     for (int i = i0; i < i1;) {
+@@ -1645,6 +1708,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+             }
+             for (int r = r0; r < r1;) {
+                 const int nr = td.x4 && r + 4 <= r1 ? 4 : 1;
++                pace_next_down(r, nr);
+                 const int q0 = r - r0;
+                 const uint8_t* down = down_base + (size_t) r * d_row;
+                 if (iq8_down && i1 - i0 >= cpu_iq8_min_m(d_type, td.dots != nullptr)) {
+@@ -1746,6 +1810,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                 out[(size_t) row * n_embd + r0 + q] = acc;
+             }
+         }
++        if (same_ra && down_ra_bytes > 0) runahead_same->add_task_stats(down_ra_bytes, down_ra_hints);
+     };
+     if (!cold_team) {
+         workers.run(d_tasks, down_task);
+diff --git a/engine/src/poly/cpu_experts.hpp b/engine/src/poly/cpu_experts.hpp
+index b049645..f8d455f 100644
+--- a/engine/src/poly/cpu_experts.hpp
++++ b/engine/src/poly/cpu_experts.hpp
+@@ -6,6 +6,7 @@
+ // in strata/kernels/cpu/pool.hpp is built around the other model's expert blob.
+ #pragma once
+ 
++#include "inference/experts/runahead/execution/channel.hpp"
+ #include "strata/quant/dot.hpp"
+ #include "strata/quant/tmac.hpp"
+ 
+@@ -20,6 +21,7 @@
+ #include <vector>
+ 
+ namespace moe_turbo { struct ExpertLookahead; }
++namespace moe_turbo::runahead { struct SameLayerContext; }
+ namespace moe_turbo::scheduling {
+ struct StageTeam;
+ }  // namespace moe_turbo::scheduling
+@@ -37,6 +39,11 @@ public:
+ 
+     void run(int n, const std::function<void(int)>& fn);
+     void run_team(moe_turbo::scheduling::StageTeam& team);
++    bool publish_runahead(const moe_turbo::runahead::Plan& plan) noexcept;
++    void cancel_runahead() noexcept;
++    void quiesce_runahead() noexcept;
++    uint64_t drain_runahead_bytes() noexcept;
++    uint64_t drain_runahead_preemptions() noexcept;
+     int threads() const { return (int) th_.size() + 1; }
+     uint32_t posted() const noexcept { return posted_.load(std::memory_order_relaxed); }
+     /// --pin-workers: worker i (not the calling thread) runs on CPU cpus[i % size] from now on.  The workers pinned;
+@@ -68,6 +75,7 @@ private:
+     std::mutex one_;                             ///< one batch at a time: on several cards, each card's thread posts
+     alignas(64) std::atomic<uint32_t> posted_{0};   ///< counts the batches: what a sleeping worker waits on
+     std::atomic<bool> quit_{false};
++    moe_turbo::runahead::RunaheadChannel runahead_;
+ };
+ 
+ /// A logical CPU for --pin-workers: its number, its physical core (package and core), and whether it is an
+@@ -181,6 +189,7 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                  const std::function<void()>* meanwhile = nullptr, const uint8_t* late = nullptr,
+                  const std::function<void(int)>* wait = nullptr, float situ_beta = 0.f, float situ_lb = 0.f,
+                  bool ungated_sqrelu = false, bool warm_next = false,
+-                 const moe_turbo::ExpertLookahead* ahead = nullptr);
++                 const moe_turbo::ExpertLookahead* ahead = nullptr,
++                 moe_turbo::runahead::SameLayerContext* runahead_same = nullptr);
+ 
+ }  // namespace strata::poly
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index f6ae98b..82a5ba5 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1829,6 +1829,9 @@ void step_way_took(const Engine* e, int r, bool halves, double ms) {
+ 
+ Engine::Engine() {
+     recent_transfer_.fill(-1);
++    if (moe_turbo::runahead::active_config().active()) {
++        cold_runahead_ = std::make_unique<moe_turbo::runahead::ColdRunaheadRuntime>();
++    }
+ #if defined(STRATA_GPU_METAL)
+     if (STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled())) {
+         metal_prof_ensure_hooks();
+@@ -1975,6 +1978,10 @@ Engine::~Engine() {
+     defer_aside_.reset();
+     aside_.reset();
+     workers_.reset();
++    if (cold_runahead_ && cold_runahead_->trace_enabled()) {
++        runahead_sync_stats();
++        cold_runahead_->emit_trace_summary(stderr);
++    }
+     drop_held_x();
+     mmq_.reset();
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+@@ -20360,6 +20367,12 @@ void Engine::reset() {
+         cold_history_ = {};
+         hinted_layer_ = hinted_expert_ = -1;
+     }
++    if (cold_runahead_) {
++        if (workers_) workers_->quiesce_runahead();
++        cold_runahead_->reset_sequence();
++        bell_ra_snap_.valid = false;
++        runahead_sync_stats();
++    }
+     if (moe_turbo::fixed_dma(opt_.transport)) recent_transfer_.fill(-1);
+     full_graph_synced_ = false;
+     if (!in_kv_reclaim_hook_) {
+@@ -22310,6 +22323,11 @@ const Stats& Engine::stats() const {
+         all_stats_.multi_bell_deferred += s.multi_bell_deferred;
+         all_stats_.ahead_sent += s.ahead_sent;
+         all_stats_.ahead_used += s.ahead_used;
++        all_stats_.runahead_issued += s.runahead_issued;
++        all_stats_.runahead_hit += s.runahead_hit;
++        all_stats_.runahead_waste += s.runahead_waste;
++        all_stats_.runahead_read_bytes += s.runahead_read_bytes;
++        all_stats_.runahead_trips += s.runahead_trips;
+         all_stats_.tmac_cpu_experts += s.tmac_cpu_experts;
+         all_stats_.htod_bytes += s.htod_bytes + e->swap_htod_bytes_.load(std::memory_order_relaxed);
+         all_stats_.htod_count += s.htod_count + e->swap_htod_count_.load(std::memory_order_relaxed);
+@@ -27169,6 +27187,7 @@ void Engine::bell_serve() {
+             if (!async_ack) {
+                 std::atomic_thread_fence(std::memory_order_release);
+                 h_bell_->ack = r;
++                runahead_post_ack();
+             }
+             moved = Clock::now();
+             spins = kBellPostRingSpin;
+@@ -27190,6 +27209,7 @@ void Engine::bell_serve() {
+                 if (!async_ack) {
+                     std::atomic_thread_fence(std::memory_order_release);
+                     h_bell2_->ack = r2;
++                    runahead_post_ack();
+                 }
+                 moved = Clock::now();
+                 spins = kBellPostRingSpin;
+@@ -27199,10 +27219,12 @@ void Engine::bell_serve() {
+         if (use_backoff ? bell_query_due_backoff(spins) : bell_query_due(spins)) {
+             const cudaError_t q = cudaEventQuery((cudaEvent_t) ev_bell_);
+             if (q == cudaSuccess) {
++                runahead_quiesce_step();
+                 bell_pending_ = false;
+                 return;
+             }
+             if (q != cudaErrorNotReady) {
++                runahead_quiesce_step();
+                 bell_pending_ = false;
+                 ck(q, "the doorbell");
+             }
+@@ -27248,6 +27270,7 @@ void Engine::bell_serve_aside() {
+                         if (!bell_job(r)) {
+                             std::atomic_thread_fence(std::memory_order_release);
+                             h_bell_->ack = r;
++                            runahead_post_ack();
+                         }
+                     }
+                     moved.store(now_ms(), std::memory_order_relaxed);
+@@ -27264,6 +27287,7 @@ void Engine::bell_serve_aside() {
+                         if (!bell_job_one(h_bell2_, r2, h_x_ + off, h_cpu_ + off)) {
+                             std::atomic_thread_fence(std::memory_order_release);
+                             h_bell2_->ack = r2;
++                            runahead_post_ack();
+                         }
+                         moved.store(now_ms(), std::memory_order_relaxed);
+                         busy.store(false, std::memory_order_release);
+@@ -27328,6 +27352,7 @@ void Engine::bell_serve_aside() {
+                     bell_unwind();
+                     std::rethrow_exception(ex);
+                 }
++                runahead_quiesce_step();
+                 bell_pending_ = false;
+                 ck(q, "the doorbell");
+             }
+@@ -27344,12 +27369,19 @@ void Engine::bell_serve_aside() {
+         bell_unwind();
+         std::rethrow_exception(ex);
+     }
++    runahead_quiesce_step();
+     bell_pending_ = false;
+ }
+ #endif
+ 
+ // The card's waits on the bell end at once (abort): what it adds is spoiled.  Then the bell as the card left it.
+ void Engine::bell_unwind() {
++    if (cold_runahead_) {
++        if (workers_) workers_->quiesce_runahead();
++        bell_ra_snap_.valid = false;
++        cold_runahead_->flush_pending_as_waste();
++        runahead_sync_stats();
++    }
+ #if defined(STRATA_GPU_METAL)
+     if (metal_bell_active_slots_ > 0 && st_) {
+         metal_bell::unwind_host(static_cast<gpu::Stream>(st_),
+@@ -27437,9 +27469,17 @@ void Engine::run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n
+     } else {
+         maybe_prefetch_cpu_experts(L, host, n_host);
+     }
++    moe_turbo::runahead::SameLayerContext same_ctx{};
++    const bool use_same_ra = cold_runahead_ && cold_runahead_->same_layer_active();
++    if (use_same_ra) cold_runahead_->init_same_layer_context(same_ctx);
+     cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_, hx,
+                 clamp_exp_[(size_t) il], gelu_, out, nullptr, any_late ? late : nullptr, any_late ? &wait : nullptr,
+-                situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport), ahead);
++                situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport), ahead,
++                use_same_ra ? &same_ctx : nullptr);
++    if (use_same_ra) {
++        cold_runahead_->record_same_layer_telemetry(same_ctx.bytes.load(std::memory_order_relaxed),
++                                                    same_ctx.hints.load(std::memory_order_relaxed));
++    }
+ }
+ 
+ void Engine::sync_st(const char* what) {
+@@ -27455,6 +27495,8 @@ void Engine::sync_stream(const char* what) {
+ 
+ void Engine::bell_job_defer(uint32_t seq) {
+ #if !defined(STRATA_GPU_METAL)
++    if (cold_runahead_ && workers_) workers_->cancel_runahead();
++    bell_ra_snap_.valid = false;
+     const BellDeferSlot& ds = h_bell_->dslot[seq & 1u];
+     const int il = ds.layer;
+     const int n_imm = std::clamp<int>(ds.n_imm, 0, kBellJobs);
+@@ -27491,12 +27533,16 @@ void Engine::bell_job_defer(uint32_t seq) {
+         return true;
+     };
+     int served = 0;
++    int ra_n = 0;
+     if (n_imm > 0) {
+         CpuExpert imm[kBellJobs];
+         int n_imm_ok = 0;
+         for (int j = 0; j < n_imm; ++j) {
+             CpuExpert c{};
+-            if (fill_job(j, c)) imm[n_imm_ok++] = c;
++            if (fill_job(j, c)) {
++                imm[n_imm_ok++] = c;
++                if (cold_runahead_ && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[j];
++            }
+         }
+         if (n_imm_ok > 0) {
+             const Clock::time_point t0 = Clock::now();
+@@ -27518,7 +27564,10 @@ void Engine::bell_job_defer(uint32_t seq) {
+         int n_def_ok = 0;
+         for (int j = 0; j < n_def; ++j) {
+             CpuExpert c{};
+-            if (fill_job(n_imm + j, c)) def[n_def_ok++] = c;
++            if (fill_job(n_imm + j, c)) {
++                def[n_def_ok++] = c;
++                if (cold_runahead_ && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[n_imm + j];
++            }
+         }
+         if (n_def_ok > 0) {
+             const Clock::time_point t1 = Clock::now();
+@@ -27534,8 +27583,14 @@ void Engine::bell_job_defer(uint32_t seq) {
+         }
+     }
+     if (in_step_ && rows > 1 && served) ++stats_.multi_bell_serves;
++    if (cold_runahead_ && ra_n > 0) {
++        bell_ra_snap_.layer = il;
++        bell_ra_snap_.n = ra_n;
++        bell_ra_snap_.valid = true;
++    }
+     std::atomic_thread_fence(std::memory_order_release);
+     h_bell_->ack_def = seq;
++    runahead_post_ack();
+ #else
+     (void) seq;
+ #endif
+@@ -27544,6 +27599,8 @@ void Engine::bell_job_defer(uint32_t seq) {
+ bool Engine::bell_job(uint32_t seq) { return bell_job_one(h_bell_, seq, h_x_, h_cpu_); }
+ 
+ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float* hcpu) {
++    if (cold_runahead_ && workers_) workers_->cancel_runahead();
++    bell_ra_snap_.valid = false;
+     const int il = bell->layer, n = std::clamp<int>(bell->n, 0, kBellJobs);
+     const int rows = std::clamp<int>(bell->rows, 1, rows_);
+     if (il < 0 || (size_t) il >= layers_.size()) {
+@@ -27578,6 +27635,7 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+             host[n_host++] = {L.exp_gate + e * L.gu_stride, L.exp_up + e * L.u_stride, L.exp_down + e * L.d_bytes, w,
+                               row, gs, us};
+         if (cold_lut_active() && attach_cold_lut(il, (int) e, host[n_host - 1])) ++stats_.tmac_cpu_experts;
++        if (cold_runahead_) bell_ra_snap_.ids[n_host - 1] = id;
+         clear_host_dropped(il, e);
+     }
+ #if !defined(STRATA_GPU_METAL)
+@@ -27593,8 +27651,14 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+ #endif
+     const Clock::time_point t0 = Clock::now();
+     if (n_host > 0) {
++        if (cold_runahead_) {
++            bell_ra_snap_.layer = il;
++            bell_ra_snap_.n = n_host;
++            bell_ra_snap_.valid = true;
++        }
+         moe_turbo::ExpertLookahead ahead;
+-        if (opt_.transport == moe_turbo::Pipeline::forecast && n_expert_ == 256 && n_layer_ == 40 &&
++        if ((!cold_runahead_ || !cold_runahead_->active()) &&
++            opt_.transport == moe_turbo::Pipeline::forecast && n_expert_ == 256 && n_layer_ == 40 &&
+             !split_ && !pool_ && !stage_uncached_ && !cold_lut_active() && il >= 0 && il < 40) {
+             if (hinted_layer_ == il && std::find(bell->e, bell->e + n, hinted_expert_) != bell->e + n)
+                 ++stats_.host_correct;
+@@ -27634,6 +27698,112 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+     return false;
+ }
+ 
++void Engine::runahead_sync_stats() noexcept {
++    if (!cold_runahead_) return;
++    if (workers_) {
++        cold_runahead_->absorb_worker_telemetry(workers_->drain_runahead_bytes(),
++                                                workers_->drain_runahead_preemptions());
++    }
++    const moe_turbo::runahead::Stats& rs = cold_runahead_->stats();
++    stats_.runahead_issued = static_cast<int64_t>(rs.issued);
++    stats_.runahead_hit = static_cast<int64_t>(rs.hit);
++    stats_.runahead_waste = static_cast<int64_t>(rs.waste);
++    stats_.runahead_read_bytes = static_cast<int64_t>(rs.read_bytes);
++    stats_.runahead_trips = static_cast<int64_t>(rs.breaker_trips);
++}
++
++void Engine::runahead_post_ack() noexcept {
++    if (!cold_runahead_ || !cold_runahead_->active()) return;
++    if (!bell_ra_snap_.valid) {
++        runahead_sync_stats();
++        return;
++    }
++    bell_ra_snap_.valid = false;
++    if (!cold_runahead_->next_layer_active() || !workers_ || split_ ||
++        n_expert_ <= 0 || n_expert_ > moe_turbo::runahead::kMaxExperts ||
++        n_layer_ <= 0 || n_layer_ > moe_turbo::runahead::kMaxLayers) {
++        runahead_sync_stats();
++        return;
++    }
++    struct EngineBackingResolver {
++        const Engine* self;
++        moe_turbo::runahead::BackingView resolve(int il, int e) const noexcept {
++            moe_turbo::runahead::BackingView v{};
++            if (il < 0 || il >= self->n_layer_ || static_cast<size_t>(il) >= self->layers_.size() ||
++                e < 0 || e >= self->n_expert_) {
++                return v;
++            }
++            const Layer& L = self->layers_[static_cast<size_t>(il)];
++            const auto ue = static_cast<size_t>(e);
++            if (!L.moe_cache || L.ungated || ue >= L.slot.size() || L.slot[ue] != nullptr) return v;
++            v.cold = true;
++            if (self->cold_lut_active() && self->has_cold_lut(il, e)) {
++                v.tmac_lut = true;
++                return v;
++            }
++            v.gate_bytes = L.gu_bytes;
++            v.up_bytes = L.u_bytes;
++            v.down_bytes = L.d_bytes;
++            if (const uint8_t* m = self->mirror(il, e)) {
++                v.pinned = true;
++                v.physically_mapped = true;
++                v.gate = m;
++                v.up = m + L.gu_bytes;
++                v.down = m + L.gu2();
++                return v;
++            }
++            if (self->bulk_pin_has(il, e)) {
++                v.pinned = true;
++                v.physically_mapped = true;
++                const uint8_t* bg = self->bulk_pin_gu(il, e);
++                v.gate = bg;
++                v.up = bg + L.gu_bytes;
++                v.down = self->bulk_pin_d(il, e);
++                return v;
++            }
++            const size_t flat = static_cast<size_t>(il) * static_cast<size_t>(self->n_expert_) + ue;
++            const bool not_dropped = self->host_dropped_.empty() ||
++                                     (flat < self->host_dropped_.size() && self->host_dropped_[flat] == 0);
++            if (!self->pool_ && !self->pool_uncached_ && !self->stage_uncached_ && !self->soft_mmap_ &&
++                !self->host_pages_dropped_ && not_dropped && self->mapped_expert(il, ue) &&
++                L.exp_gate && L.exp_up && L.exp_down) {
++                v.pinned = false;
++                v.physically_mapped = true;
++                v.gate = L.exp_gate + ue * L.gu_stride;
++                v.up = L.exp_up + ue * L.u_stride;
++                v.down = L.exp_down + ue * L.d_bytes;
++            }
++            return v;
++        }
++    };
++    constexpr size_t kMaxViewRanges = 32;
++    std::array<moe_turbo::runahead::MappedRange, kMaxViewRanges> view_ranges{};
++    size_t n_views = 0;
++    if (views_.size() <= kMaxViewRanges) {
++        for (const FileView& f : views_) {
++            if (f.base && f.bytes > 0) view_ranges[n_views++] = {f.base, f.bytes};
++        }
++    }
++    moe_turbo::runahead::Plan plan{};
++    const EngineBackingResolver resolver{this};
++    cold_runahead_->observe_and_plan(bell_ra_snap_.layer, n_layer_, bell_ra_snap_.ids, bell_ra_snap_.n,
++                                     resolver, n_views > 0 ? view_ranges.data() : nullptr, n_views, plan);
++    if (!plan.empty()) {
++        const bool published = workers_->publish_runahead(plan);
++        cold_runahead_->record_publish_result(plan, published);
++    }
++    runahead_sync_stats();
++}
++
++void Engine::runahead_quiesce_step() noexcept {
++    if (cold_runahead_) {
++        if (workers_) workers_->quiesce_runahead();
++        bell_ra_snap_.valid = false;
++        cold_runahead_->flush_pending_as_waste();
++        runahead_sync_stats();
++    }
++}
++
+ bool Engine::mapped_expert(int il, size_t e) const {
+     return soft_mmap_ || (!pool_ && (!pool_uncached_ || opt_.ram_experts_mib < 0)) ||
+            (!kept_.empty() && kept_[(size_t) il * n_expert_ + e]);
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 99f92f2..54ba880 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -19,6 +19,7 @@
+ #endif
+ #include "checkpoint_dtype.hpp"
+ #include "cpu_experts.hpp"
++#include "inference/experts/runahead/runtime.hpp"
+ #include "moe_turbo_pipeline.hpp"
+ #include "cuda_agg_defer_save.hpp"
+ #include "cuda_moe_agg.hpp"
+@@ -476,6 +477,7 @@ struct Stats {
+     int64_t multi_bell_serves = 0; ///< multi-row step() mailboxes served with CPU misses, including graph replays
+     int64_t multi_bell_deferred = 0; ///< of those, mailboxes with deferred CPU work
+     int64_t demand_jobs = 0, demand_h2d = 0, predicted_hits = 0, host_hints = 0, host_correct = 0;
++    int64_t runahead_issued = 0, runahead_hit = 0, runahead_waste = 0, runahead_read_bytes = 0, runahead_trips = 0;
+     int64_t ahead_sent = 0, ahead_used = 0;   ///< experts uploaded ahead of their layer (vram_ahead()), and run so
+     int64_t warm_pin_swaps = 0;   ///< promotions uploaded directly from the bounded pinned subset
+     int64_t tmac_cpu_experts = 0;  ///< CPU experts computed through T-MAC bit-plane LUT kernels
+@@ -3152,6 +3154,13 @@ protected:
+     std::array<moe_turbo::Window, 40> overlap_{};
+     std::array<int, 40> recent_transfer_{};
+     int hinted_layer_ = -1, hinted_expert_ = -1;
++    std::unique_ptr<moe_turbo::runahead::ColdRunaheadRuntime> cold_runahead_;
++    struct BellRunaheadSnap {
++        int layer = -1;
++        int n = 0;
++        int32_t ids[kBellJobs]{};
++        bool valid = false;
++    } bell_ra_snap_{};
+     std::unique_ptr<Shards> gg_;
+     std::unique_ptr<Shards> dg_;      ///< Options::draft_model, while the draft block is read from it
+     const Shards* block_ = nullptr;   ///< the file the draft block is in: gg_ or dg_
+@@ -3828,6 +3837,9 @@ protected:
+     bool bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float* hcpu);
+     void bell_job_defer(uint32_t seq);
+     void bell_unwind();
++    void runahead_post_ack() noexcept;
++    void runahead_quiesce_step() noexcept;
++    void runahead_sync_stats() noexcept;
+     void invalidate_card_moe_graphs();
+ #if defined(STRATA_GPU_METAL)
+     MetalBellSlot* d_metal_bell_ = nullptr;       ///< per MoE visit: shared GPU/CPU doorbell slot (dmalloc + host_view)
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index 799f95f..4f4c694 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -317,9 +317,25 @@ void emit_ttrace_stats(const char* kind, int64_t ts_ms, double dur_ms, const str
+     const int64_t g_hits = std::max<int64_t>(0, cur.graph_hits - prev.graph_hits);
+     const int64_t g_rebuilds = std::max<int64_t>(0, cur.graph_rebuilds - prev.graph_rebuilds);
+     const double cpu_ms = std::max(0.0, cur.cpu_ms - prev.cpu_ms);
+-    char warm[64] = {};
+-    if (cur.warm_pin_swaps != prev.warm_pin_swaps)
+-        std::snprintf(warm, sizeof(warm), ",\"warm_pin_swaps\":%lld", (long long) (cur.warm_pin_swaps - prev.warm_pin_swaps));
++    char warm[256] = {};
++    size_t warm_len = 0;
++    if (cur.warm_pin_swaps != prev.warm_pin_swaps) {
++        const int n = std::snprintf(warm, sizeof(warm), ",\"warm_pin_swaps\":%lld",
++                                    (long long) (cur.warm_pin_swaps - prev.warm_pin_swaps));
++        if (n > 0) warm_len = std::min<size_t>((size_t) n, sizeof(warm) - 1);
++    }
++    const int64_t ra_iss = std::max<int64_t>(0, cur.runahead_issued - prev.runahead_issued);
++    const int64_t ra_hit = std::max<int64_t>(0, cur.runahead_hit - prev.runahead_hit);
++    const int64_t ra_wst = std::max<int64_t>(0, cur.runahead_waste - prev.runahead_waste);
++    const int64_t ra_bytes = std::max<int64_t>(0, cur.runahead_read_bytes - prev.runahead_read_bytes);
++    const int64_t ra_trips = std::max<int64_t>(0, cur.runahead_trips - prev.runahead_trips);
++    if ((ra_iss > 0 || ra_bytes > 0) && warm_len < sizeof(warm) - 1) {
++        std::snprintf(warm + warm_len, sizeof(warm) - warm_len,
++                      ",\"runahead_issued\":%lld,\"runahead_hit\":%lld,\"runahead_waste\":%lld,"
++                      "\"runahead_read_bytes\":%lld,\"runahead_trips\":%lld",
++                      (long long) ra_iss, (long long) ra_hit, (long long) ra_wst,
++                      (long long) ra_bytes, (long long) ra_trips);
++    }
+     const double rw_ms = std::max(0.0, cur.route_wait_ms - prev.route_wait_ms);
+     const double sw_ms = std::max(0.0, cur.stage_wait_ms - prev.stage_wait_ms);
+     std::printf(
+@@ -10626,6 +10642,14 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
+                      100.0 * (double) st.tmac_cpu_experts / (double) std::max<int64_t>(st.cpu_experts, 1));
+     if (st.deferred_experts > 0)
+         std::fprintf(stderr, "strata-poly: deferred %lld CPU expert evaluations\n", (long long) st.deferred_experts);
++    if (st.runahead_issued > 0 || st.runahead_read_bytes > 0) {
++        const int64_t resolved = st.runahead_hit + st.runahead_waste;
++        const double pct = resolved > 0 ? 100.0 * (double) st.runahead_hit / (double) resolved : 0.0;
++        std::fprintf(stderr,
++                     "moe-turbo: cold-runahead issued=%lld hit=%lld waste=%lld (%.1f%%) read_bytes=%lld trips=%lld\n",
++                     (long long) st.runahead_issued, (long long) st.runahead_hit, (long long) st.runahead_waste,
++                     pct, (long long) st.runahead_read_bytes, (long long) st.runahead_trips);
++    }
+     return 0;
+ }
+ 

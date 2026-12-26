@@ -1,0 +1,70 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -41180,7 +41180,16 @@
+         ~WantsLogits() { flag = prev; }
+     } wants_logits{eval_wants_logits_, eval_wants_logits_};
+     eval_wants_logits_ = want_logits;
+-    if (n == 1 && want_logits && try_eval_full_graph(tokens, picks, keep_logits, use_topk)) return;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    moe_turbo::speculation::divergence::SingleTokenCapture solo_capture(diverge_capture_active_);
++    if (n == 1 && want_logits && tokens && !next_ && !pass_ && !halves_ &&
++        moe_turbo::speculation::divergence::capture_configured()) {
++        solo_capture.begin(moe_turbo::speculation::divergence::process_runtime().recorder(),
++                           pos_, tokens[0], bound_, split_, recording_);
++    }
++#endif
++    if (n == 1 && want_logits && !diverge_capture_active_ &&
++        try_eval_full_graph(tokens, picks, keep_logits, use_topk)) return;
+     if (opt_.prefill_cache_bias > 0.f && n >= moe_stage_min_rows()) sync_prefill_bias();
+     full_graph_synced_ = false;
+     try {
+@@ -41208,7 +41217,8 @@
+     picks_ = picks;
+     picks_has_logits_ = picks && keep_logits;
+     if (want_logits || draft_) {
+-        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_;
++        const bool replay = opt_.graphs && n == 1 && want_logits && !opt_.dump && !prompt_scratch_ &&
++                            !diverge_capture_active_;
+         const bool raw_h = draft_ && draft_h_from_residual();
+         const int m = draft_ && !raw_h ? n : 1;
+         float* h = draft_ && !raw_h ? hn_ + n_embd_ : xn_;
+@@ -41249,6 +41259,8 @@
+             dbg("out_norm", n_layer_, h, n_embd_);
+             if (!want_logits) return;
+             if (picks && !keep_logits && try_bitplane_picks(h + (size_t) (m - 1) * n_embd_, 1, d_picks_)) {
++                if (diverge_capture_active_)
++                    throw std::runtime_error("branch-diverge: single-step picks-only head has no raw logits");
+                 if (!uma_picks)
+                     ck(cudaMemcpyAsync(h_picks_, d_picks_, sizeof(Likeliest), cudaMemcpyDeviceToHost, cs(st_)), "logits");
+                 return;
+@@ -41296,7 +41308,28 @@
+     }
+     on_eval_done(pos_, n);
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+-    if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
++    if (solo_capture.armed()) {
++        if (!logits_ || n_vocab_ <= 0)
++            throw std::runtime_error("branch-diverge: single-step logits unavailable");
++        int32_t tok = -1;
++        float score = 0.0f;
++        if (picks && h_picks_) {
++            tok = h_picks_[0].token;
++            if (tok < 0 || tok >= n_vocab_)
++                throw std::runtime_error("branch-diverge: invalid single-step pick");
++            ck(cudaMemcpy(&score, logits_ + tok, sizeof(score), cudaMemcpyDeviceToHost),
++               "branch-diverge single-step score");
++        } else {
++            std::vector<float> row((size_t) n_vocab_);
++            ck(cudaMemcpy(row.data(), logits_, row.size() * sizeof(float), cudaMemcpyDeviceToHost),
++               "branch-diverge single-step logits");
++            tok = most_likely(row.data(), n_vocab_);
++            if (tok < 0 || tok >= n_vocab_)
++                throw std::runtime_error("branch-diverge: invalid single-step target");
++            score = row[tok];
++        }
++        solo_capture.commit(tok, score);
++    } else if (moe_turbo::speculation::divergence::capture_configured() && bound_ == 0 && !split_) {
+         moe_turbo::speculation::divergence::process_runtime().recorder().on_commit_tokens(pos_, tokens, n);
+     }
+ #endif

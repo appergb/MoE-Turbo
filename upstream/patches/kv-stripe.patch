@@ -1,0 +1,14 @@
+diff --git a/engine/src/poly/qwen4_hostkv.cu b/engine/src/poly/qwen4_hostkv.cu
+--- a/engine/src/poly/qwen4_hostkv.cu
++++ b/engine/src/poly/qwen4_hostkv.cu
+@@ -688,7 +688,9 @@
+         const auto& plane = layer.plane[p];
+         if (plane.conv || !plane.host_chunks || !plane.dev || plane.row_bytes % 16) return;
+     }
+-    moe_hk_ahead_kernel<<<ahead.budget, 128, 0, cs(stream)>>>(ids, cap, count, rows, position, at, n_call,
++    const int jobs = moe::kv::hint_count(ahead.budget, cap, rows);
++    if (!jobs) return;
++    moe_hk_ahead_kernel<<<jobs, 128, 0, cs(stream)>>>(ids, cap, count, rows, position, at, n_call,
+         slack, ring, cache_base, slots / kWays, epoch, layer, scratch.counters, ahead);
+     checked("moe_hk_ahead");
+ }

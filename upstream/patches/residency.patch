@@ -1,0 +1,33 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -135,6 +135,7 @@
+ #include <bit>
+ #include <cerrno>
+ #include <chrono>
++#include "moe_turbo_allocation.hpp"
+ #include <climits>
+ #include <cmath>
+ #include <cstdio>
+@@ -12525,6 +12526,10 @@
+             cands.push_back(c);
+             all += c.bytes;
+         }
++    }
++    if (n_layer_ == 40 && n_expert_ == 256 && !split_) {
++        moe_turbo::residency::prioritize(cands, n_expert_, moe_turbo::residency::configured_priority(),
++            [&](const Cand& c) { return layers_[(size_t)c.il].slot_bytes; });
+     }
+     std::stable_sort(cands.begin(), cands.end(),
+                      [](const Cand& a, const Cand& b) { return a.value != b.value ? a.value > b.value : a.e < b.e; });
+@@ -15947,6 +15952,10 @@
+     } else {
+         zero_vram(exp_ + exp_at_, arena_.mapped - exp_at_);   // the new slots' tails
+     }
++    if (n_layer_ == 40 && n_expert_ == 256 && !split_) {
++        moe_turbo::residency::prioritize(cands, n_expert_, moe_turbo::residency::configured_priority(),
++            [&](const Cand& c) { return layers_[(size_t)c.il].slot_bytes; });
++    }
+     std::stable_sort(cands.begin(), cands.end(),
+                      [](const Cand& a, const Cand& b) { return a.value != b.value ? a.value > b.value : a.e < b.e; });
+     std::vector<Cand> taken;

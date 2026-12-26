@@ -1,0 +1,51 @@
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -25,6 +25,7 @@
+ #include "qwen4_loop.hpp"
+ #include "split_dflash2.hpp"
+ #include "strata/ngram/ple_reader.hpp"
++#include "inference/prefill/ple/parallel.hpp"
+ #if !defined(STRATA_GPU_METAL)
+ #include "qwen4_kernels.hpp"
+ #include "qwen4_lm_head_sm120.hpp"
+@@ -1004,7 +1005,8 @@
+     PleGlobalPrefetchState ple_global_;           ///< prompt-wide PLE window jobs & hot cache (destroyed AFTER ple_reader_)
+     /// Last of the PLE members, so that it is destroyed first: its I/O thread stops before the landing places above
+     /// (ple_ahead_raw_, ple_pr_, ple_global_) are freed.
+-    std::unique_ptr<strata::ngram::PleReader> ple_reader_;   ///< rows straight from disk (--ple-direct); null when mapped
++    using PleRows = moe_turbo::prefill::ple::ParallelReader<strata::ngram::PleReader>;
++    std::unique_ptr<PleRows> ple_reader_;   ///< rows straight from disk (--ple-direct); null when mapped
+     bool ple_direct_ = false;        ///< the reader is open; ple_table_ stays null with it
+     int8_t idx_pool_fp16_latched_ = -1;  ///< -1 = unlatched; 0 = FP32, 1 = FP16 (latched once in alloc_caches())
+     void* head2_ = nullptr;          ///< the output matrix's 2-bit copy for the draft block's guesses (pick_guess())
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -1041,6 +1041,14 @@
+     }
+     if (ple_reader_ && ple_reader_->is_open()) {   // the n-gram reads, reported the way Flash Next reports its own
+         const auto s = ple_reader_->snapshot();
++        if (ple_reader_->lanes() > 1) {
++            std::fprintf(stderr, "moe-turbo: ple_readers lanes=%zu rows=%llu bypass=%llu peak_scratch=%zu "
++                                 "requests=%llu cached=%llu reads=%llu bytes=%llu wait_us=%.0f\n",
++                         ple_reader_->lanes(), (unsigned long long) ple_reader_->parallel_rows(),
++                         (unsigned long long) ple_reader_->bypassed(), ple_reader_->peak_scratch(),
++                         (unsigned long long) s.requests, (unsigned long long) s.cache_hits,
++                         (unsigned long long) s.reads, (unsigned long long) s.bytes, s.wait_us);
++        }
+         std::fprintf(stderr,
+                      "strata-poly: qwen4: PLE table: %llu rows asked, %llu from the row cache, %llu SSD reads of "
+                      "%llu bytes, collect waited %.1f ms\n",
+@@ -1426,7 +1434,10 @@
+                         cache_rows = (size_t) parsed;
+                     }
+                 }
+-                ple_reader_ = std::make_unique<strata::ngram::PleReader>();
++                unsigned readers = 1;
++                if (const char* s = std::getenv("MOE_TURBO_PLE_READERS"); s && *s && !s[1] &&
++                    (*s == '2' || *s == '4' || *s == '8')) readers = static_cast<unsigned>(*s - '0');
++                ple_reader_ = std::make_unique<PleRows>(readers);
+                 std::string err;
+                 if (ple_reader_->open(ple_path, ple_off, ple_table_rows_, 256, cache_rows, err, true,
+                                       (uint32_t) ple_row_bytes_)) {

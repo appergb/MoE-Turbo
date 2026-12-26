@@ -1,0 +1,337 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -149,6 +149,7 @@
+ #include <numeric>
+ #include <stdexcept>
+ #include <thread>
++#include "moe_turbo_handoff.hpp"
+ #include <set>
+ #include <unordered_map>
+ 
+@@ -26283,6 +26284,15 @@
+     L.card = 1;
+     const int rr = n * n_used_;
+     const void* const* table = layer_d_slots(il);
++#if defined(_WIN32) && !defined(STRATA_USE_HIP)
++    if (moe_turbo::dispatch::fused_bell(n, n_used_, kBellJobs, bell_chunk_rows_, opt_.tail_skip,
++                                        defer_active, block_pass_)) {
++        publish_and_count(table, d_ids_, d_wts_, n_expert_, il, xn_, h_x_, n_embd_, n,
++                          h_bell_, d_bell_seq_, d_use_ + (size_t) il * n_expert_, st_);
++        if (!recording_ || direct_) bell_pending_ = true;
++        return true;
++    }
++#endif
+     if (!block_pass_) count_picks(d_ids_, rr, n_expert_, d_use_ + (size_t) il * n_expert_, st_);
+     const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
+     const float* esc_dev = opt_.tail_renorm ? expert_route_scale_dev(il) : nullptr;
+@@ -26411,6 +26421,15 @@
+     }
+     const bool rings = bell_ && n >= 1;
+     if (rings) {   // the doorbell: the misses to the host / second card, a token's place under --tail-skip's
++#if defined(_WIN32) && !defined(STRATA_USE_HIP)
++        if (!pre_rung && moe_turbo::dispatch::fused_bell(n, n_used_, kBellJobs, bell_chunk_rows_, opt_.tail_skip,
++                                            defer_active, block_pass_)) {
++            publish_and_count(table, d_ids_, d_wts_, n_expert_, il, xn_, h_x_, n_embd_, n,
++                              h_bell_, d_bell_seq_, d_use_ + (size_t) il * n_expert_, st_);
++            if (!recording_ || direct_) bell_pending_ = true;
++            pre_rung = true;
++        }
++#endif
+         if (!pre_rung) {
+             if (!block_pass_) count_picks(d_ids_, rr, n_expert_, d_use_ + (size_t) il * n_expert_, st_);
+             const int skip_from = opt_.tail_skip > 0 ? opt_.tail_skip : n_used_;
+@@ -26541,6 +26560,13 @@
+         if (!L.h_s_down.empty() && !moe_left_scale_) expert_weights(d_wts_, fp(L.s_down), d_ids_, rr, st_);
+         PolyMoeFusedArgs fa;
+         fa.table = table;
++#if defined(_WIN32) && !defined(STRATA_USE_HIP)
++        // Only the doorbell's explicit zero expert. The real CPU result is still added exactly once.
++        if (rings && !defer_active && !opt_.tail_skip && n_expert_ == 256 && n_used_ == 8 &&
++            n_layer_ == 40 && n_embd_ == 2048 && n_ff_exp_ == 512 &&
++            moe_turbo::dispatch::zero_placeholder())
++            fa.cpu_placeholder = zero_slot_;
++#endif
+         fa.ids = d_ids_;
+         fa.up_off = L.u_bytes ? L.gu_bytes : (L.gu_bytes / 2);
+         fa.down_off = L.gu2();
+diff --git a/engine/src/poly/moe_grouped.hpp b/engine/src/poly/moe_grouped.hpp
+--- a/engine/src/poly/moe_grouped.hpp
++++ b/engine/src/poly/moe_grouped.hpp
+@@ -44,6 +44,7 @@
+     int n_used = 0;                      ///< routed experts per token
+     int n_embd = 0;                      ///< hidden width (<= 4096)
+     int n_ff = 0;                        ///< expert intermediate width (<= 4096, multiple of 32)
++    const void* cpu_placeholder = nullptr;  ///< exact zero matrix owned by the CPU handoff
+ };
+ 
+ /// True when STRATA_POLY_MOE_FUSED=1 (default false).
+diff --git a/engine/src/poly/moe_grouped.cu b/engine/src/poly/moe_grouped.cu
+--- a/engine/src/poly/moe_grouped.cu
++++ b/engine/src/poly/moe_grouped.cu
+@@ -1188,15 +1188,20 @@
+ // ---- Kernel 1: Fused Gate + Up + SwiGLU + Clamp + Q8_1 ----
+ // Grid: (n_ff / 32, n_groups_cap).  Each block handles 32 gate rows and 32 up rows -> 1 Q8_1 block per entry.
+ 
++struct DispatchTable {
++    const void* const* slots;
++    const void* cpu_placeholder;
++};
++
+ template <int TG, int NT = 256, int MAX_CN = kLdsNt, bool Q3_OPT = false>
+ __global__ void __launch_bounds__(NT)
+-poly_gu_fused_kernel(const void* const* table_, const int32_t* ids_, const PolyMoeGroups* grp_,
++poly_gu_fused_kernel(DispatchTable table_, const int32_t* ids_, const PolyMoeGroups* grp_,
+                      size_t up_off, size_t gu_row, const block_q8_1* xq_, block_q8_1* hq_,
+                      const float* gate_scale_, const float* up_scale_,
+                      float limit, int rr, int n_used, int n_embd, int n_ff) {
+     pdl_trigger();
+     pdl_wait();
+-    const void* const* STRATA_PDL_RESTRICT table = table_;
++    const void* const* STRATA_PDL_RESTRICT table = table_.slots;
+     const int32_t* STRATA_PDL_RESTRICT ids = ids_;
+     const PolyMoeGroups* STRATA_PDL_RESTRICT grp = grp_;
+     const block_q8_1* STRATA_PDL_RESTRICT xq = xq_;
+@@ -1234,9 +1239,9 @@
+     const int tid = static_cast<int>(threadIdx.x);
+     const int lane = tid & 31;
+     const int warp = tid >> 5;
++    const uint8_t* blob = static_cast<const uint8_t*>(table[expert]);
++    if (table_.cpu_placeholder && blob == table_.cpu_placeholder) return;
+     stage_grid<TG, NT, Q3_OPT>(sgrid, tid);
+-
+-    const uint8_t* blob = static_cast<const uint8_t*>(table[expert]);
+     const float s_gate = gate_scale ? gate_scale[expert] : 1.0f;
+     const float s_up = up_scale ? up_scale[expert] : 1.0f;
+     const int nb = n_embd / F::qk;
+@@ -1510,12 +1515,12 @@
+ 
+ template <int TD, int NT = 256, int MAX_CN = kLdsNt, bool Q3_OPT = false>
+ __global__ void __launch_bounds__(NT)
+-poly_down_lds_kernel(const void* const* table_, const int32_t* ids_, const PolyMoeGroups* grp_,
++poly_down_lds_kernel(DispatchTable table_, const int32_t* ids_, const PolyMoeGroups* grp_,
+                      size_t down_off, size_t d_row, const block_q8_1* hq_, float* out_,
+                      int rr, int n_ff, int n_embd) {
+     pdl_trigger();
+     pdl_wait();
+-    const void* const* STRATA_PDL_RESTRICT table = table_;
++    const void* const* STRATA_PDL_RESTRICT table = table_.slots;
+     const int32_t* STRATA_PDL_RESTRICT ids = ids_;
+     const PolyMoeGroups* STRATA_PDL_RESTRICT grp = grp_;
+     const block_q8_1* STRATA_PDL_RESTRICT hq = hq_;
+@@ -1550,9 +1555,20 @@
+     const int tid = static_cast<int>(threadIdx.x);
+     const int lane = tid & 31;
+     const int warp = tid >> 5;
++    const uint8_t* blob = static_cast<const uint8_t*>(table[expert]);
++    if (table_.cpu_placeholder && blob == table_.cpu_placeholder) {
++        // The GU kernel left these rows untouched. Clear each routed output
++        // at its original position, including every occurrence in a group.
++        const int row = static_cast<int>(blockIdx.x) * kLdsRb + tid % kLdsRb;
++        if (row < n_embd) {
++            for (int i = e0 + tid / kLdsRb; i < e1; i += NT / kLdsRb) {
++                const int dst = MAX_CN > 1 && grp ? static_cast<int>(grp->ent_slot[i]) : i;
++                out[static_cast<size_t>(dst) * n_embd + row] = 0.0f;
++            }
++        }
++        return;
++    }
+     stage_grid<TD, NT, Q3_OPT>(sgrid, tid);
+-
+-    const uint8_t* blob = static_cast<const uint8_t*>(table[expert]);
+     const int nb = n_ff / F::qk;
+     const int hb = n_ff / 32;
+     const int n_items = nb * F::ipb;
+@@ -2003,7 +2019,7 @@
+ 
+ template <int NT, int MAX_CN = kLdsNt>
+ void launch_gu(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
+-               const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
++               DispatchTable table, const int32_t* ids, const PolyMoeGroups* grp,
+                size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
+                const float* gate_scale, const float* up_scale,
+                float limit, int rr, int n_used, int n_embd, int n_ff) {
+@@ -2023,7 +2039,7 @@
+ 
+ template <int NT, int MAX_CN = kLdsNt>
+ void launch_down(int d_type, dim3 grid, size_t sh, cudaStream_t s,
+-                 const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
++                 DispatchTable table, const int32_t* ids, const PolyMoeGroups* grp,
+                  size_t down_off, size_t d_row, const block_q8_1* hq, float* out,
+                  int rr, int n_ff, int n_embd) {
+ #define POLY_DN_CASE(T)                                                                                               \
+@@ -2044,7 +2060,7 @@
+ // Q3_OPT dispatchers: instantiate extra specializations ONLY for {11, 18, 21, 23}.
+ template <int NT, int MAX_CN>
+ void launch_gu_q3(int gu_type, dim3 grid, size_t sh, cudaStream_t s,
+-                  const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
++                  DispatchTable table, const int32_t* ids, const PolyMoeGroups* grp,
+                   size_t up_off, size_t gu_row, const block_q8_1* xq, block_q8_1* hq,
+                   const float* gate_scale, const float* up_scale,
+                   float limit, int rr, int n_used, int n_embd, int n_ff) {
+@@ -2064,7 +2080,7 @@
+ 
+ template <int NT, int MAX_CN>
+ void launch_down_q3(int d_type, dim3 grid, size_t sh, cudaStream_t s,
+-                    const void* const* table, const int32_t* ids, const PolyMoeGroups* grp,
++                    DispatchTable table, const int32_t* ids, const PolyMoeGroups* grp,
+                     size_t down_off, size_t d_row, const block_q8_1* hq, float* out,
+                     int rr, int n_ff, int n_embd) {
+ #define POLY_DN_Q3_CASE(T)                                                                                            \
+@@ -2175,6 +2191,7 @@
+     if (!poly_moe_fused_supported(gu_type, d_type, a.n_embd, a.n_ff)) return false;
+     if (!a.table || !a.ids || !a.xq || !a.hq || !a.out || a.n_tok < 1 || a.n_used < 1) return false;
+     const int rr = a.n_tok * a.n_used;
++    const DispatchTable slots{a.table, a.cpu_placeholder};
+     if (rr < 1 || rr > 65535) return false;
+ 
+     const cudaStream_t s = cs(stream);
+@@ -2253,53 +2270,53 @@
+         const bool nt512_dn = want_nt512(d_type);
+         if (use_tile8) {
+             if (nt512_gu) {
+-                launch_gu_q3<512, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++                launch_gu_q3<512, 8>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                      static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                 check_launch("poly_gu_fused_kernel<512,8,q3>");
+             } else {
+-                launch_gu_q3<256, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++                launch_gu_q3<256, 8>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                      static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                      a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+                 check_launch("poly_gu_fused_kernel<256,8,q3>");
+             }
+             if (nt512_dn && a.n_tok < 48) {
+-                launch_down_q3<512, 8>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++                launch_down_q3<512, 8>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                        static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+                 check_launch("poly_down_lds_kernel<512,8,q3>");
+             } else {
+-                launch_down_q3<256, 8>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++                launch_down_q3<256, 8>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                        static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+                 check_launch("poly_down_lds_kernel<256,8,q3>");
+             }
+             return true;
+         }
+         if (nt512_gu) {
+-            launch_gu_q3<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++            launch_gu_q3<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                       static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                       a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+             check_launch("poly_gu_fused_kernel<512,q3>");
+         } else if (chunk_nt == 1) {
+-            launch_gu_q3<256, 1>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++            launch_gu_q3<256, 1>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                  static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                  a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+             check_launch("poly_gu_fused_kernel<256,1,q3>");
+         } else {
+-            launch_gu_q3<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++            launch_gu_q3<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                       static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                       a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+             check_launch("poly_gu_fused_kernel<256,4,q3>");
+         }
+         if (nt512_dn) {
+-            launch_down_q3<512, kLdsNt>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++            launch_down_q3<512, kLdsNt>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                         static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+             check_launch("poly_down_lds_kernel<512,q3>");
+         } else if (chunk_nt == 1) {
+-            launch_down_q3<256, 1>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++            launch_down_q3<256, 1>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                    static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+             check_launch("poly_down_lds_kernel<256,1,q3>");
+         } else {
+-            launch_down_q3<256, kLdsNt>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++            launch_down_q3<256, kLdsNt>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                         static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+             check_launch("poly_down_lds_kernel<256,4,q3>");
+         }
+@@ -2311,22 +2328,22 @@
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+     if (use_tile8) {
+         if (nt512) {
+-            launch_gu<512, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++            launch_gu<512, 8>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                               a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+             check_launch("poly_gu_fused_kernel<512,8>");
+         } else {
+-            launch_gu<256, 8>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++            launch_gu<256, 8>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                               static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                               a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+             check_launch("poly_gu_fused_kernel<256,8>");
+         }
+         if (nt512 && a.n_tok < 48) {
+-            launch_down<512, 8>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++            launch_down<512, 8>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                 static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+             check_launch("poly_down_lds_kernel<512,8>");
+         } else {
+-            launch_down<256, 8>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++            launch_down<256, 8>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                 static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+             check_launch("poly_down_lds_kernel<256,8>");
+         }
+@@ -2335,11 +2352,11 @@
+ #endif
+ #if !defined(__HIPCC__)
+     if (nt512) {
+-        launch_gu<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++        launch_gu<512, kLdsNt>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+         check_launch("poly_gu_fused_kernel<512>");
+-        launch_down<512, kLdsNt>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++        launch_down<512, kLdsNt>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                  static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+         check_launch("poly_down_lds_kernel<512>");
+         return true;
+@@ -2348,35 +2365,35 @@
+     (void) nt512;
+ #endif
+     if (chunk_nt == 1) {
+-        launch_gu<256, 1>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++        launch_gu<256, 1>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                           static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                           a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+         check_launch("poly_gu_fused_kernel<256,1>");
+-        launch_down<256, 1>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++        launch_down<256, 1>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                             static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+         check_launch("poly_down_lds_kernel<256,1>");
+     } else if (chunk_nt == 2) {
+-        launch_gu<256, 2>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++        launch_gu<256, 2>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                           static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                           a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+         check_launch("poly_gu_fused_kernel<256,2>");
+-        launch_down<256, 2>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++        launch_down<256, 2>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                             static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+         check_launch("poly_down_lds_kernel<256,2>");
+     } else if (chunk_nt == 4) {
+-        launch_gu<256, 4>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++        launch_gu<256, 4>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                           static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                           a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+         check_launch("poly_gu_fused_kernel<256,4>");
+-        launch_down<256, 4>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++        launch_down<256, 4>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                             static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+         check_launch("poly_down_lds_kernel<256,4>");
+     } else {
+-        launch_gu<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, a.table, a.ids, grp, up_off, gu_row,
++        launch_gu<256, kLdsNt>(gu_type, grid_gu, sh_gu, s, slots, a.ids, grp, up_off, gu_row,
+                                static_cast<const block_q8_1*>(a.xq), static_cast<block_q8_1*>(a.hq),
+                                a.gate_scale, a.up_scale, a.clamp_limit, rr, a.n_used, a.n_embd, a.n_ff);
+         check_launch("poly_gu_fused_kernel<256,8>");
+-        launch_down<256, kLdsNt>(d_type, grid_dn, sh_dn, s, a.table, a.ids, grp, a.down_off, d_row,
++        launch_down<256, kLdsNt>(d_type, grid_dn, sh_dn, s, slots, a.ids, grp, a.down_off, d_row,
+                                  static_cast<const block_q8_1*>(a.hq), a.out, rr, a.n_ff, a.n_embd);
+         check_launch("poly_down_lds_kernel<256,8>");
+     }

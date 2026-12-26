@@ -1,0 +1,25 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -42242,7 +42242,7 @@
+ #if !defined(STRATA_USE_HIP)
+                     namespace agg = moe_turbo::prefill::aggregate;
+                     agg::EligibilityDecision exact_win_dec{};
+-                    if (!win_ring_on && agg::async_ring_enabled()) {
++                    if (agg::async_ring_enabled()) {
+                         agg::WindowEligibilityRequest wreq{};
+                         wreq.cuda_backend = true;
+                         wreq.win_outer = true;
+@@ -42515,10 +42515,8 @@
+                     prev_deferred = false;
+                     agg_set_deferred_tail(false, nullptr);
+ #if !defined(STRATA_USE_HIP)
+-                    if (exact_ring_sched) {
+-                        exact_ring_sched->shutdown();
+-                        agg::process_runtime().maybe_emit_trace_stderr();
+-                    }
++                    if (exact_ring_sched) exact_ring_sched->shutdown();
++                    if (agg::async_ring_enabled()) agg::process_runtime().maybe_emit_trace_stderr();
+ #endif
+                     if (wi + 1 < n_wins) {
+ #if !defined(STRATA_USE_HIP)

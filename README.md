@@ -1,269 +1,137 @@
-<div align="center">
+# MoE-Turbo
 
-<img src="assets/logo.svg" alt="Qwen4-8G-Turbo Logo" width="128" height="128" />
+**MoE-Turbo** 是面向 Windows 10/11 x64 的本地 MoE 推理框架。首版专注于 Qwen4-35B-A3B，默认适配社区无审查版 Heretic-v3 UD-Q4_K_XL，目标是在普通 Windows 笔记本上提供简单的模型加载、可定制源码和高性能推理。
 
-<h1>Qwen4-8G-Turbo</h1>
+项目采用垂直切片和 Clean Architecture。模型、专家调度、KV 生命周期、投机验证、协议服务、硬件探测和运维监控各自拥有清晰边界，具体后端只在 Windows 组装根注入。当前实现优先复用 PolyStrata、llama.cpp 以及公开的 CUDA/C++ 工程能力，并把 Windows 专属调度和验证逻辑留在适配层。
 
-<p><strong>8G 显存电脑即可使用的 35B 无审查满血本地旗舰 AI 推理引擎</strong></p>
+## 当前性能口径
 
-<p>
-  无需 4090、无需云端订阅、无需算力集群。在一台普通 <strong>8GB 显存游戏本</strong> 上，<br />
-  以高达 <strong>186.67 tok/s</strong> 的极速流畅运行 <strong>Qwen4-35B-A3B（无审查版）</strong>，支持完整 <strong>1,048,576 百万上下文</strong>、<strong>99.80% Agent 前缀缓存</strong> 与原生多模态。
-</p>
+在 RTX 4070 Laptop 8 GB、i9-13900HX、32 GB DDR5、Windows 11、模型已加载、前缀缓存清空、3 次热身、10 次独立 16,384 输入和 1,024 输出的正式门禁中，当前重构基线为：
 
-<p>
-  <strong>8G 显存电脑即可使用 · 186.67 tok/s 峰值吐字 · 1M 上下文 &amp; 99.80% Agent 智能缓存</strong>
-</p>
+| 指标 | 当前正式结果 | 目标或口径 |
+| --- | ---: | --- |
+| 冷前缀 Prefill 均值 | **3,469.66 tok/s** | 起步门槛 3,000 tok/s，已通过 |
+| 单请求 Decode 均值 | **122.99 tok/s** | 起步门槛 150 tok/s，仍在优化 |
+| Decode 历史峰值口径 | **最高约 180 tok/s** | 受驱动、温度、后台负载和显存状态影响，当天环境不同会波动 |
+| 完整上下文容量 | **1,048,576 位置** | 保留全部位置，不截断、不摘要替代 |
 
-<p>
-  <a href="https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64"><strong>Hugging Face 便携包</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#-实机压测数据一览"><strong>实机压测</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#-核心架构亮点"><strong>核心亮点</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#-开箱即用快速上手"><strong>快速上手</strong></a>
-  &nbsp;·&nbsp;
-  <a href="#-开源路线图"><strong>开源路线图</strong></a>
-  &nbsp;·&nbsp;
-  <strong>简体中文</strong> / <a href="README_EN.md">English</a>
-</p>
+峰值不用于替代正式均值门禁。缓存重放、并发吞吐、单次峰值和长上下文召回都单独记录。完整复测方法和原始证据见 [docs/RESULTS.md](docs/RESULTS.md) 与 [docs/MEASUREMENTS.md](docs/MEASUREMENTS.md)。
 
-<p>
-  <a href="https://github.com/appergb/MoE-Turbo/stargazers"><img src="https://img.shields.io/github/stars/appergb/MoE-Turbo?style=flat-square&logo=github&color=8957e5&label=stars" alt="GitHub Stars" /></a>
-  <a href="https://github.com/appergb/MoE-Turbo/releases"><img src="https://img.shields.io/badge/release-v1.1.1--turbo-2563eb?style=flat-square" alt="Release v1.1.1" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-16a34a?style=flat-square" alt="License" /></a>
-  <img src="https://img.shields.io/badge/source%20code-Open%20Sourced-16a34a?style=flat-square" alt="Source Code Open Sourced" />
-</p>
+## 精度与能力边界
 
-<p>
-  <img src="https://img.shields.io/badge/VRAM-8GB%20Ready-0f172a?style=flat-square&logo=nvidia&logoColor=76b900" alt="8GB VRAM Ready" />
-  <img src="https://img.shields.io/badge/Decode-186.67%20tok%2Fs-06b6d4?style=flat-square" alt="Decode 186.67 tok/s" />
-  <img src="https://img.shields.io/badge/Prefill-2%2C989%20tok%2Fs-3b82f6?style=flat-square" alt="Prefill 2989 tok/s" />
-  <img src="https://img.shields.io/badge/Context-1%2C048%2C576-6366f1?style=flat-square" alt="1M Context" />
-  <img src="https://img.shields.io/badge/Prefix%20Cache-99.80%25%20Hit-10b981?style=flat-square" alt="99.80% Prefix Cache" />
-  <img src="https://img.shields.io/badge/API-OpenAI%20Compatible-111827?style=flat-square" alt="OpenAI Compatible" />
-  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078d4?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
-</p>
+当前生产路径使用 Q4/Q6 混合权重、FP16 KV、GDN FP32 状态和敏感归约 FP32。DFlash2 草稿只用于提前准备，目标模型仍逐 token 验证，预取或预测不能改写真实专家路由。
 
-<br />
+- 同权重逐位置对照 Top-1 为 **425/425**，平均 KL 为 **0**。
+- 与同版 Heretic BF16 对照为 **415/425**，平均 KL **0.012552**。
+- 与同版 Heretic FP16 对照为 **417/425**，平均 KL **0.011372**。
+- 这些数据不能证明量化模型与官方 BF16 能力完全等价。代码生成、长程推理、工具调用、视觉能力和 1M 长上下文仍按独立工作负载验收。
 
-<img src="assets/cover_1920x1080.png" alt="Qwen4-8G-Turbo Flagship Banner" width="100%" />
+## Windows 快速开始
 
-</div>
+所有 Windows 工作目录均以 `D:\MoE-Turbo` 为根。将源码和已授权的模型文件放入该目录后，在 PowerShell 中运行：
 
----
+```powershell
+cd D:\MoE-Turbo
+.\MoE-Turbo.cmd setup
+.\MoE-Turbo.cmd doctor
+.\MoE-Turbo.cmd start
+.\MoE-Turbo.cmd status
+```
 
-> [!IMPORTANT]
-> **🚀 `v1.1.1-turbo`（2026-12-17）完整源代码、混合 DDR5 百万上下文无损 `q8_0` KV 引擎与硬件带宽极限优化版已正式发布！**
->
-> - **完整源码现已合入本仓库**：包含 OpenAI 兼容服务端（`serve.py` / `qwen_local/`）、本地运维脚手架（`local.py` / `desktop.py`）、完整 C++/CUDA 引擎补丁（`native/qwen4-sm89.patch` + `native/build-info.json`）、打包流水线（`setup_tools/`）与 39 项单元测试（`tests/`）。
-> - **已下载旧版 33.6 GiB 便携包的老用户**：无需重下大包！直接前往 **[GitHub Releases (`v1.1.1-turbo`)](https://github.com/appergb/MoE-Turbo/releases/tag/v1.1.1-turbo)** 或 **[Hugging Face 仓库](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)**（国内免代理可用 [`hf-mirror.com`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)），仅下载 **`Qwen4-Update-20261217-Win64.zip`（约 28.9 MB）+ `Apply-Update.ps1`**，一行命令即可原地升级！
-> - **本次 v1.1.1 核心升级**：
->   - **混合 DDR5 镜像（`STRATA_POLY_MIRROR_PIN_GIB`）— 32 GB Windows 跑满 1M 无损 `q8_0` KV 零 503/502 零掉速**：100% 全部 7,477 个冷专家（`12.5 GiB`）仍常驻连续 DDR5 内存以保证满血 CPU MoE 速度（首跑即 `119.2–120.1 tok/s`），仅对最热 `~3.0 GiB` 做 GPU 锁页注册，将 32 GB Windows WDDM 下 GPU 可写 `HOST_NUMA` KV 上限从 `3.25 GiB`（~350K）跃升至 **`11.00 GiB`**（完全覆盖 1M 无损 `q8_0` KV 所需的 `10.29 GiB`，实测 `198K` 大海捞针 100% 召回、`270K` 预填充 `934 tok/s`；建议 32 GB Windows 确保虚拟内存页面文件 ≥ 32 GB）；
->   - **超 128K 上下文提速 `1.96×`**：新增单遍 `window=6/8` QSA 评分核 + 原生 **BF16 QSA `idx_pool`**（1M 全程 100% 常驻显存零 PCIe 溢出）+ `64 MiB` CUDA Q8 Prefill Staging + `STRATA_POLY_READ_MIB=256` 消除 2 GiB 锁页 OOM；`143.6K` 冷 Prefill 从 `260.0s`（`552 tok/s`）加速至 **`133.0s`（`1,080 tok/s`）**，热 TTFT 从 `378.2ms` 降至 **`155.5ms`**，Decode **`+17.5%`**；
->   - **Decode 带宽再提 `+20.3%`**：开启 `STRATA_POLY_WIDE_MMA=1` + `DF2_GEMM_TC=1`，Code Decode `111.4 → 134.0 tok/s`，短上下文热 TTFT **`76.0 ms`**；
->   - **多模态历史重放提速 `405×` + 方案 B 自适应历史图降采样**：新增 L1/L2 SHA-256 视觉缓存与常驻 `strata-vision.exe`（`--threads 16`），3 图重复轮次 TTFT 从 `79.41s` 降至 **`196 ms`**；新增**方案 B**，多轮超 `8,388,608` 像素时保留最新图片原分辨率并按从旧到新等比降采样历史旧图（下限 `224px`），实测 `5 × 1080p` 多轮对话 HTTP 200（彻底告别 HTTP 400），复放仅 **`392 ms`**（`99.71%` 缓存命中）！
+停止、增量重编译和正式门禁：
 
----
+```powershell
+.\MoE-Turbo.cmd stop
+.\MoE-Turbo.cmd rebuild
+.\MoE-Turbo.cmd bench --acceptance --plan verification\workloads\rtx4070-laptop.json --name laptop-run-01
+```
 
-## ✨ 为什么选择 Qwen4-8G-Turbo？
+正式门禁会先热身 3 轮，再执行 10 个独立冷前缀请求。任一起步门槛未达到时返回非零状态。首次编译需要 CUDA、MSVC 和 Windows SDK，详细步骤见 [docs/SETUP.md](docs/SETUP.md)。
 
-过去，想要在本地流畅运行 **35B 参数级别** 的旗舰大模型，往往意味着动辄数万元的多卡工作站或昂贵的云端 API 账单。**Qwen4-8G-Turbo** 打破硬件枷锁，将端侧显存调度、超长上下文管理与多轮 Agent 前缀缓存压榨至硬件物理极限：
+## Python 调用
 
-| 极限维度 | 实机实测成绩 | 对比常规本地部署 |
-| :--- | :---: | :--- |
-| ⚡ **单流峰值吐字（Decode）** | **`186.67 tok/s`** | 12 题综合均值 **`154.24 tok/s`**，较常规部署提速 **`2.16×`** |
-| 🚀 **极速首字吞吐（Prefill）** | **`2,989 tok/s`** | 16K 上下文冷启动逼近 3,000 tok/s，32K/48K 稳持 ~2,000 tok/s |
-| 🧠 **百万级上下文窗口** | **`1,048,576`** | 完整 1M 上下文，49K / 64K 大海捞针测试 **`100%`** 精准召回 |
-| 🎯 **Agent 智能前缀缓存** | **`99.80%` 命中率** | 15.7K 多轮历史热恢复仅 **`192.4 ms`**，首字响应提速 **`17.7×`** |
-| 🏆 **满血智商 & 实战 Agent** | **`100%` 全过** | HumanEval **`12/12`** · 自主工程 **`32/32`** · 高频工具调用 **`30/30`** |
-| 💻 **极致亲民硬件门槛** | **`8GB VRAM`** | **8G 显存电脑即可使用**（实机 RTX 4070 Laptop 8GB 满载仅 `48°C`） |
-| 🔓 **无审查 + 深度思考 + 多模态** | **全特性开箱即享** | 无审查版本 · 默认 **`xhigh`** 深度推理 · 原生图文 / PDF / 视频理解 |
+```python
+from moe_turbo import load
 
----
+with load(context=65_536) as model:
+    result = model.generate(
+        "请用两句话解释稀疏专家路由。",
+        effort="off",
+        max_tokens=128,
+    )
+    print(result.text)
+```
 
-## 📊 实机压测数据一览
+加载器会结合显存、主机内存、CPU 拓扑、上下文窗口和并发数生成放置计划。显式传入完整 `Plan` 可以定制执行策略。模型能力范围按模型清单开放，未验证的实验开关不会自动进入默认路径。
 
-> 以下全部图表均采集自普通消费级 **8GB 显存笔记本电脑（NVIDIA GeForce RTX 4070 Laptop GPU 8GB）** 的真实 HTTP 生产服务流式压测，绝无水分。
+## 标准 API 服务
 
-### 1. 极限吐字速度：峰值 186.67 tok/s · 2.16× 加速
-<p align="center">
-  <img src="assets/benchmarks/01_decode_speed_benchmark.png" alt="Decode Speed Benchmark - 186.67 tok/s" width="100%" />
-</p>
+MoE-Turbo 是本地 API 服务提供方，不要求客户端接入内部实现。服务层复用公开协议和官方 SDK 类型，提供三套流式接口：
 
-### 2. 极速吞吐与百万上下文：16K 峰值 2,989 tok/s · 1,048,576 窗口
-<p align="center">
-  <img src="assets/benchmarks/02_prefill_and_1m_context.png" alt="Prefill & 1M Context Benchmark" width="100%" />
-</p>
+| 协议 | 默认路径 | 已覆盖能力 |
+| --- | --- | --- |
+| OpenAI | `http://127.0.0.1:8091/v1` | Chat Completions、Responses、Conversations、WebSocket 流式、工具调用和取消 |
+| Anthropic | `http://127.0.0.1:8092/v1/messages` | Messages、count_tokens、thinking、工具调用和流式事件 |
+| Gemini | `http://127.0.0.1:8093/v1beta` | GenerateContent、streamGenerateContent、CachedContent、Files、Interactions |
 
-### 3. 多轮 Agent 前缀缓存：99.80% 命中率 · 192.4 ms 瞬时热恢复
-<p align="center">
-  <img src="assets/benchmarks/03_agent_prefix_cache.png" alt="Agent Prefix Cache - 99.80% Hit Rate" width="100%" />
-</p>
+协议回环回归当前为 **114 passed**，全量 Python 回归为 **1304 passed, 1 skipped**。云端托管工具、加密 reasoning replay 和未实现的多媒体托管能力不会被冒充为本地兼容能力，边界记录见 [docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md](docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md)。
 
-### 4. 满血智商与实战 Agent 验收：代码 / 工具调用 / 无审查零失误
-<p align="center">
-  <img src="assets/benchmarks/04_intelligence_and_agent_combat.png" alt="Intelligence & Agent Verification" width="100%" />
-</p>
-
-### 5. 8G 显存实机遥测：7,799 / 8,188 MiB · 48°C 冷静稳跑
-<p align="center">
-  <img src="assets/benchmarks/05_8gb_vram_live_telemetry.png" alt="8GB VRAM Live Telemetry" width="100%" />
-</p>
-
----
-
-## 🏗️ 核心架构亮点
+## 当前架构
 
 ```mermaid
 flowchart LR
-    A["客户端 / AI Agent<br/>Cline · Roo Code · OpenCode<br/>Continue · Cherry Studio"] -->|"OpenAI 兼容 API<br/>/v1/chat/completions"| B["Qwen4-8G-Turbo 网关<br/>默认 xhigh 深度思考<br/>无审查 · 多模态解析"]
-    B --> C{"前缀缓存命中?<br/>99.80% Hit"}
-    C -->|"热命中 · 192.4 ms"| D["零重算瞬时续跑<br/>17.7× 首字加速"]
-    C -->|"冷启动 · 2,989 tok/s"| E["超高速 Prefill 引擎"]
-    D --> F["8GB 显存极限调度核心<br/>双层上下文虚拟内存池<br/>1,048,576 上下文窗口"]
-    E --> F
-    F -->|"186.67 tok/s 峰值流式输出"| A
+    C[OpenAI / Anthropic / Gemini 客户端] --> S[Windows API 服务]
+    S --> R[请求与会话切片]
+    R --> P[Prefill / Decode 调度]
+    P --> X[专家路由与预取]
+    P --> K[分级 KV 与缓存命中]
+    P --> V[DFlash2 草稿与逐 token 验证]
+    X --> E[GPU 热专家 + CPU 冷专家]
+    K --> M[显存 / 锁页内存 / NVMe]
+    V --> P
+    E --> O[流式输出与只读监控]
+    M --> O
 ```
 
-- **🔥 8G 显存极限压榨**：专为消费级 8GB 显卡深度调优，无需高端工作站即可稳跑 35B 旗舰级模型，显存占用精准锁控、高负载运行依然冷静静音。
-- **⚡ 毫秒级 Agent 多轮缓存**：针对长 System Prompt、密集 Tool Definitions 与多轮代码上下文，自动复用前缀计算状态，实跑已稳定复用 **760 万+ Tokens**，写代码、跑 Agent 告别重复等待。
-- **🧩 原生多模态 + 默认 `xhigh` 思考**：默认开启 `xhigh` 旗舰级深度推理模式，同时支持高分辨率图片、PDF 文档与视频内容原生理解，全场景主力无缝切换。
-- **🔒 100% 本地隐私与无审查自由**：所有推理与数据完全留存在你的个人电脑本地，断网可用、零云端上传、无内容审查限制、无按量计费焦虑。
-- **📦 零依赖绿色便携设计**：免装 Python、免配 CUDA 环境、免折腾依赖冲突，一键校验解压，桌面双击快捷方式即可一键启停。
+可打开 [docs/architecture/current-runtime.html](docs/architecture/current-runtime.html) 查看带样式的架构图。目录按业务功能组织，详细依赖方向见 [docs/architecture/README.md](docs/architecture/README.md)。
 
----
+## 公开方案与自有实现
 
-## 🚀 开箱即用快速上手
+研究手册中的路线已映射到实现和验证计划，见 [NEXT_GEN_OPTIMIZATION_RESEARCH.md](NEXT_GEN_OPTIMIZATION_RESEARCH.md) 与 [docs/ITERATION_PLAN.md](docs/ITERATION_PLAN.md)：
 
-### 1. 获取完整离线便携包（Hugging Face Hub + 国内镜像）
+- 公开工程复用包括 PolyStrata、llama.cpp、CUDA、Windows IOCP 和公开 SDK。
+- MFlashKV/MSA2 风格分级 KV、Fiddler 风格投机、KTransformers/HybriMoE 异构放置以及 DFlash2 草稿验证用于设计和对照。
+- MoE-Turbo 自有部分包括 Windows WDDM 显存与锁页策略、专家预取合同、冷专家 Doorbell 调度、KV 生命周期、精度核对、状态探针和正式门禁。
+- 预取只能提前搬运数据，不能跳过专家、改变路由或以摘要替代上下文。
 
-> [!TIP]
-> **Hugging Face Hub + `hf-mirror.com`（支持国内免代理高速下载 & 后续单文件增量升级）**
->
-> - 👉 **Hugging Face 官方仓库**：[`https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64`](https://huggingface.co/TRIPqing/Qwen4-8G-Turbo-Win64)
-> - 👉 **国内镜像直达（免代理）**：[`https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64`](https://hf-mirror.com/TRIPqing/Qwen4-8G-Turbo-Win64)
->
-> 下载本仓库或 HF 仓库中的 **`Install-From-HuggingFace.ps1`**，在 PowerShell 中一行命令自动优先走国内镜像、断点续传、SHA-256 校验并解压内置 Python 运行时（以后出新版只需重跑同一条命令，只下载改动的小文件）：
-> ```powershell
-> powershell -ExecutionPolicy Bypass -File .\Install-From-HuggingFace.ps1 -Target "D:\Qwen4\Qwen4-35B-A3B-Heretic-v3-Q4_K_Pure-Win64"
-> ```
+## 继续提速的方向
 
-### 2. 三步极速启动（Windows 10 / 11 + NVIDIA GPU）
+当前 Decode 的主要瓶颈是冷专家 Doorbell 等待和目标验证，历史诊断显示它们占回传区间约九成以上。下一轮优先级如下：
 
-```powershell
-# Hugging Face 一键脚本：运行 Install-From-HuggingFace.ps1 后进入目标目录执行 .\Qwen4.cmd start
-# 如使用分卷包：将所有分卷下载至同一文件夹后运行一键校验与解压脚本
-.\Extract-Portable.ps1
+1. 在 Windows 正式二进制中加入低开销的分阶段 Decode 计时，分别记录冷专家等待、GPU kernel、H2D、Doorbell、草稿和目标验证。
+2. 继续做 deadline-aware 专家预取，记录 issued、matched、wasted、late 和 cancelled，并只接纳同精度逐 token 一致的方案。
+3. 评估目标验证小批内核、CUDA Graph 和 CPU/H2D 交界，重点减少每 token 的固定调度开销。
+4. 固定专家驻留清单和交换顺序后复测 0/2/4 GiB 镜像，避免把输出变化误判成加速。
+5. 推进 256K–1M 的 MFlashKV 风格三级 KV，优先隐藏长上下文 IO 等待，不预设它会提高 16K Decode。
 
-# 完成后双击桌面生成的「启动 Qwen4 推理服务」快捷方式，或在目录内运行 .\Qwen4.cmd start 即可投入使用！
-```
+所有候选都必须通过同一套 3 热身加 10 轮正式门禁、同精度输出与状态核对，再考虑进入默认路径。
 
-### 3. 标准 OpenAI API 无缝接入
+## 运维监控
 
-服务启动后默认提供标准 OpenAI 兼容接口（`http://127.0.0.1:8051/v1`），模型名称填写 **`Qwen4-35B-A3B`**：
+默认提供纯黑终端风只读面板，重点显示吞吐、GPU/CPU、显存、KV 和缓存命中。内网访问只读，启停、排空、重载和清理缓存仅允许 Windows 本机执行。服务默认监听回环地址，开启内网访问前请显式配置绑定地址和防火墙规则。
 
-```python
-from openai import OpenAI
+## 主要文档
 
-client = OpenAI(
-    base_url="http://127.0.0.1:8051/v1",
-    api_key="local-no-key-required",
-)
+- [安装与运维](docs/SETUP.md)
+- [使用与定制](docs/USAGE.md)
+- [架构与契约](docs/architecture/README.md)
+- [协议与研究审计](docs/ARCHITECTURE_AND_RESEARCH_AUDIT.md)
+- [迭代计划](docs/ITERATION_PLAN.md)
+- [性能结果](docs/RESULTS.md)
+- [精度与混合精度](docs/PRECISION_AND_MIXED_PRECISION.md)
+- [能力验收](docs/ABILITY.md)
+- [团队分工](docs/TEAM.md)
 
-stream = client.chat.completions.create(
-    model="Qwen4-35B-A3B",
-    messages=[{"role": "user", "content": "用 Python 写一个高性能异步任务调度器"}],
-    stream=True,
-)
+## 许可证
 
-for chunk in stream:
-    if chunk.choices[0].delta.content:
-        print(chunk.choices[0].delta.content, end="", flush=True)
-```
-
-### 4. 主流 AI 编程与效率工具全兼容
-
-| 客户端 / Agent 框架 | 接入方式 | 支持状态 |
-| :--- | :--- | :---: |
-| **Cline / Roo Code** | OpenAI Compatible · `http://127.0.0.1:8051/v1` | ✅ 完美支持（高频 Tool Calling + 缓存提速） |
-| **OpenCode / Continue** | OpenAI Compatible · `Qwen4-35B-A3B` | ✅ 完美支持（1M 上下文代码库级理解） |
-| **Cherry Studio / Chatbox** | 自定义 OpenAI 服务 | ✅ 完美支持（深度思考 + 原生图文多模态） |
-| **Cursor / LangChain / AutoGen** | 标准 `/v1/chat/completions` | ✅ 完美支持（流式输出 + 结构化 JSON） |
-
----
-
-## 🗺️ 开源路线图
-
-本仓库目前处于 **第一阶段（旗舰文档 + 实机压测 + 零依赖便携包首发）**，后续完整源码与跨平台工具链将按以下节奏陆续合入：
-
-- [x] **Phase 1 — 旗舰便携包与实测基准首发**
-  - [x] 8GB 显存端侧 35B 无审查模型 186.67 tok/s 极限调优落地
-  - [x] 1,048,576 上下文窗口与 99.80% Agent 前缀缓存生产验证
-  - [x] Windows 一键离线便携包与中文部署配置指南公开发布
-- [x] **Phase 2 — 完整工程源代码正式开源（✅ v1.1.0 已合入）**
-  - [x] 开源高性能推理调度层、前缀缓存管理器、方案 B 多模态降采样与 OpenAI 网关源码（`serve.py`, `qwen_local/`）
-  - [x] 开源完整 C++/CUDA 原生引擎优化补丁（`native/qwen4-sm89.patch`）与 39 项单元测试（`tests/`）
-  - [x] 开源便携包构建、校验与老用户 28 MB 原地热更新流水线脚本（`setup_tools/`, `Extract-Portable.ps1`, `Apply-Update.ps1`）
-- [ ] **Phase 3 — 跨平台生态扩展（📋 规划中）**
-  - [ ] Linux / Docker 一键生产部署支持
-  - [ ] 多卡并行与 12GB / 16GB / 24GB 显存自适应档位预设
-  - [ ] Web 实时遥测仪表盘（显存、吞吐、缓存命中率可视化）
-
----
-
-## ❓ 常见问题（FAQ）
-
-<details>
-<summary><strong>1. 真的只需要 8G 显存电脑就能跑吗？</strong></summary>
-
-是的！本文档展示的全部实测数据均跑在普通消费级 **8GB 显存游戏本（RTX 4070 Laptop 8GB）** 上，系统内存建议 `32GB` 及以上即可流畅获得完整的 35B 无审查满血能力与超长上下文体验。
-
-</details>
-
-<details>
-<summary><strong>2. 源代码什么时候提交到本仓库？</strong></summary>
-
-当前我们正在进行代码脱敏、模块解耦与文档规范化，完成后将第一时间推送至本仓库。欢迎点击右上角 **⭐ Star** 与 **👀 Watch**，代码开源瞬间即可收到 GitHub 通知。
-
-</details>
-
-<details>
-<summary><strong>3. 需要自己安装 Python、CUDA 或 PyTorch 吗？</strong></summary>
-
-完全不需要！官方提供的便携包已将所有运行环境与组件绿色封装，下载并运行 `Extract-Portable.ps1` 后即可双击桌面图标一键启停，真正做到开箱即用。
-
-</details>
-
-<details>
-<summary><strong>4. 我的代码和对话数据会上传到任何服务器吗？</strong></summary>
-
-绝不会。所有模型权重加载、上下文缓存与推理计算均 100% 运行在你的本地机器上，拔掉网线也能照常高速运行，彻底保护代码与个人隐私安全。
-
-</details>
-
----
-
-## 📈 Star History
-
-<div align="center">
-
-如果你觉得「**8G 显存游戏本 186 tok/s 跑满血 35B**」足够硬核，请顺手点亮一颗 **⭐ Star**，这是推动完整源码加速开源的最大动力！
-
-<a href="https://star-history.com/#appergb/MoE-Turbo&Date">
-  <img src="https://api.star-history.com/svg?repos=appergb/MoE-Turbo&type=Date" alt="Star History Chart" width="100%" />
-</a>
-
-</div>
-
----
-
-## 📄 License
-
-本项目文档及后续开源代码将采用 [Apache License 2.0](LICENSE) 协议发布。
-
-<div align="center">
-  <br />
-  <sub>Built with obsession for local AI performance · <strong>Qwen4-8G-Turbo</strong></sub>
-</div>
+仓库中包含的上游组件保留其原许可证。MoE-Turbo 自有代码和文档按仓库中的许可证文件发布，使用前请分别检查 [upstream](upstream/) 下的许可证和补丁清单。

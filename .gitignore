@@ -1,27 +1,41 @@
-# Runtime state, logs, caches, and private keys
-runtime/
-backup-pre-*/
+# Local-only sensitive files
+Windows.md
+
+# OS and editor artifacts
+.DS_Store
+._*
+Thumbs.db
+
+# Local runtime state, logs, credentials, builds, and working copies
+/.work/
+/.runtime/
+/runtime/
+/backup-pre-*/
+/build/
+/reports/
+/models-data/
+/.venv/
 *.log
 
-# Model weights, binaries, and large archives (hosted on Hugging Face / Releases)
-lowbit/
-python/
-Qwen4-35B-A3B/
+# Model weights and generated binaries
+/lowbit/
+/python/
+/Qwen4-35B-A3B/
 *.gguf
 *.safetensors
+*.safetensors.index.json
+*.bin
 *.exe
 *.dll
-*.bin
 *.prof
 *.zip
 *.zip.*
 *.7z
 *.tar*
 
-# Python & OS artifacts
+# Python artifacts
 __pycache__/
 *.py[cod]
-.venv/
+.pytest_cache/
 .ruff_cache/
-.DS_Store
-Thumbs.db
+*.egg-info/

@@ -1,0 +1,145 @@
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 01a6bba..7a2241e 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -110,6 +110,9 @@
+ #include "moe_turbo_standby.hpp"
+ #include "kv_compact_helper.hpp"
+ #include "kv_restore_clear.hpp"
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/prefill/residual/orchestration.hpp"
++#endif
+ 
+ namespace strata::poly {
+ 
+@@ -5512,6 +5515,12 @@ void Qwen4::gr_finish(const GrWeights& w, bool q_first, float* out_mixed, void*
+                 (void) i8m_first_ready;
+                 if (gr_f16_ready) throw std::logic_error("gr_finish: gr_f16_ready without HIP F16 WMMA");
+                 lin(w.down_inject, gr_xn_, gr_lo_inj_, n, q_first ? q8_ : nullptr);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++                if (try_gr_residual_up_q8(w, gr_lo_inj_, out_inj, n, /*split=*/true, lo_xq_buf, r_fused)) {
++                    q4_gr_gate_mean_quant(gr_xn_, gr_gate_, out_mixed, out_xq, n_embd_, hc_, n, st_);
++                    return;
++                }
++#endif
+ #if defined(STRATA_GPU_METAL)
+                 if (can_gr_mpp && held_x_ == gr_xn_ && held_cols_ == hc_dim_ && held_n_ == n &&
+                     poly::metal_gr_mpp_up_gate_mean(
+@@ -5559,6 +5568,12 @@ void Qwen4::gr_finish(const GrWeights& w, bool q_first, float* out_mixed, void*
+                         lin(w.inject, gr_xn_, out_inj, n, (q_first && needs_q8(w.inject)) ? q8_ : nullptr);
+                 }
+             }
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            if (try_gr_residual_up_q8(w, gr_lo_, out_inj, n, /*split=*/false, lo_xq_buf, r_fused)) {
++                q4_gr_gate_mean_quant(gr_xn_, gr_gate_, out_mixed, out_xq, n_embd_, hc_, n, st_);
++                return;
++            }
++#endif
+ #if defined(STRATA_GPU_METAL)
+             if (can_gr_mpp && held_x_ == gr_xn_ && held_cols_ == hc_dim_ && held_n_ == n &&
+                 poly::metal_gr_mpp_up_gate_mean(
+@@ -6214,6 +6229,7 @@ void Qwen4::gr_read_after_write(const GrWeights& w, float* r_io, const float* bl
+     }
+ #endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (try_gr_residual_exact(w, r_io, block_out, prev_inj, out_mixed, out_xq, out_inj, n, q_first)) return;
+     if (try_gr_norm_q8_fused(w, r_io, block_out, prev_inj, q_first, out_mixed, out_xq, out_inj, n)) return;
+     if (gr_up_fusable(w, n)) {
+         q4_gr_norm_rs_quant(r_io, block_out, prev_inj, fp(w.norm), gr_inv_, gr_xn_, q_first ? q8_ : nullptr, n_embd_,
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+index 066ec61..f0e427d 100644
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -33,6 +33,10 @@
+ #include <string>
+ #include <type_traits>
+ 
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++#include "inference/prefill/residual/exact_gr.cuh"
++#endif
++
+ namespace strata::poly {
+ namespace {
+ 
+@@ -7935,6 +7939,33 @@ void q4_gr_write_norm_quant(float* r, const float* block_out, const float* prev_
+     }
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     const bool cuda_vec4 = (q4_gr_planes_mma_enabled() || q4_cuda_gr_prefill_opt_enabled()) && n_embd == 2048;
++    {
++        namespace rsd = moe_turbo::prefill::residual;
++        if (rsd::has_mode(rsd::kModeNormGrouped)) {
++            const bool eligible = !cuda_vec4 && xq == nullptr && xn != nullptr && xn_f16 == nullptr &&
++                                  i8m_xq == nullptr && n_embd == rsd::kNormEmbed && hc == rsd::kHc &&
++                                  rows >= rsd::kMinRows && r != nullptr && block_out != nullptr &&
++                                  prev_inject != nullptr && w_norm != nullptr;
++            if (eligible && rsd::write_norm_grouped_2048(r, block_out, prev_inject, w_norm, xn, rows, eps, stream)) {
++                rsd::note_hit(rsd::kModeNormGrouped);
++                launched("q4_gr_write_norm_quant");
++                return;
++            }
++            const rsd::Bypass why =
++                rows < rsd::kMinRows
++                    ? rsd::Bypass::RowsBelowMin
++                    : (n_embd != rsd::kNormEmbed || hc != rsd::kHc)
++                          ? rsd::Bypass::Shape
++                          : cuda_vec4 ? rsd::Bypass::ExistingOptEnabled
++                                      : (xq != nullptr || xn == nullptr || xn_f16 != nullptr || i8m_xq != nullptr)
++                                            ? rsd::Bypass::Other
++                                            : (r == nullptr || block_out == nullptr || prev_inject == nullptr ||
++                                               w_norm == nullptr)
++                                                  ? rsd::Bypass::PointerNull
++                                                  : rsd::Bypass::Other;
++            rsd::note_bypass(rsd::kModeNormGrouped, why);
++        }
++    }
+ #else
+     constexpr bool cuda_vec4 = false;
+ #endif
+@@ -8073,6 +8104,31 @@ void q4_gr_gate_mean_quant(const float* xn, const float* gate, float* mixed, voi
+     if (rows <= 0) return;
+     if (mixed_xq && (n_embd % 32 != 0))
+         throw std::invalid_argument("q4_gr_gate_mean_quant: quantized path requires n_embd % 32 == 0");
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
++    {
++        namespace rsd = moe_turbo::prefill::residual;
++        if (rsd::has_mode(rsd::kModeGateVector)) {
++            const bool aligned = rsd::aligned_to(xn, 16) && rsd::aligned_to(gate, 16) &&
++                                 rsd::aligned_to(mixed, 16) && rsd::aligned_to(mixed_xq, 4);
++            const bool eligible = mixed_xq != nullptr && n_embd == rsd::kNormEmbed && hc == rsd::kHc &&
++                                  rows >= rsd::kMinRows && aligned;
++            if (eligible && rsd::gate_mean_vector_2048(xn, gate, mixed, mixed_xq, rows, stream)) {
++                rsd::note_hit(rsd::kModeGateVector);
++                launched("q4_gr_gate_mean_quant");
++                return;
++            }
++            const rsd::Bypass why =
++                mixed_xq == nullptr
++                    ? rsd::Bypass::UpQuantActive
++                    : rows < rsd::kMinRows
++                          ? rsd::Bypass::RowsBelowMin
++                          : (n_embd != rsd::kNormEmbed || hc != rsd::kHc)
++                                ? rsd::Bypass::Shape
++                                : !aligned ? rsd::Bypass::Alignment : rsd::Bypass::Other;
++            rsd::note_bypass(rsd::kModeGateVector, why);
++        }
++    }
++#endif
+     if (mixed_xq) {
+         if (hc == 4)
+             q4_gr_gate_mean_kernel<true, 4><<<rows, 256, 0, cs(stream)>>>(xn, gate, mixed, (QB*) mixed_xq, n_embd, 4);
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index 17fc0d8..9705a4d 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -748,6 +748,11 @@ private:
+     /// gr_up_fused (STRATA_POLY_GR_NORM_Q8_FUSED=1), skipping dead FP32 gr_xn_ write.
+     bool try_gr_norm_q8_fused(const GrWeights& w, float* r_io, const float* block_out, const float* prev_inj,
+                               bool q_first, float* out_mixed, void* out_xq, float* out_inj, int n);
++    /// Opt-in exact GR large-batch modes (MOE_TURBO_GR_PREFILL bitmask, default OFF).
++    bool try_gr_residual_up_q8(const GrWeights& w, const float* lo_src, float* out_inj, int n, bool split,
++                               const void* lo_xq_buf, bool r_fused);
++    bool try_gr_residual_exact(const GrWeights& w, float* r_io, const float* block_out, const float* prev_inj,
++                               float* out_mixed, void* out_xq, float* out_inj, int n, bool q_first);
+ #endif
+     bool try_gr_fused(const GrWeights& w, float* r_io, const float* block_out, const float* prev_inj,
+                       float* out_mixed, void* out_xq, float* out_inj, int n,

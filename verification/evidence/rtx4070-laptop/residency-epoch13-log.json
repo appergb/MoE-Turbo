@@ -1,0 +1,7 @@
+{
+  "scope": "residency_digests_only",
+  "reference_steps": 76,
+  "candidate_steps": 76,
+  "matching_initial_steps": 76,
+  "first_mismatch": null
+}

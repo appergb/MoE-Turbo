@@ -1,0 +1,75 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -11,6 +11,7 @@
+ #include "inference/experts/balance/runtime.hpp"
+ #include "inference/experts/drain/runtime.hpp"
+ #include "inference/experts/compute/pairs/runtime.hpp"
++#include "inference/experts/prefetch/pages/runtime.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+ #include "cpu_nemo_avx2.hpp"
+ #include "cpu_nvfp4_avx512.hpp"
+@@ -1385,6 +1386,14 @@
+         (gu_type == 12 || gu_type == 13) && n_embd > 0 && (n_embd % 256) == 0 && gu_row == u_row &&
+         (gu_type != 13 || balance_q5k_align == moe_turbo::speculation::alignment::CpuQ5kMode::Off);
+     const bool pairs_down_layer_ok = pairs_probe && d_type == 14 && !any_lut_d;
++    const bool pages_layer_eligible =
++        !same_ra && !stripe && !ungated_sqrelu && !own_act && !any_lut_gu && !any_lut_d &&
++        gu_type == u_type && (gu_type == 12 || gu_type == 13) &&
++        (d_type == 12 || d_type == 13 || d_type == 14) && n_embd > 0 && n_ff > 0 && gu_row > 0 &&
++        u_row > 0 && d_row > 0 && n_run > 0;
++    const auto pages_plan = moe_turbo::prefetch::pages::make_layer_plan(pages_layer_eligible);
++    const bool pages_gu_owned = pages_plan.gu_owned();
++    const bool pages_down_owned = pages_plan.down_owned();
+     const int first = meanwhile ? 1 : 0;   // task 0, so it is taken at once
+     const int gu_n = first + n_run * gu_tasks;
+     const bool wave = moe_turbo::scheduling::wave_enabled() &&
+@@ -1407,6 +1416,9 @@
+         const int u = orderp[slot], i0 = runp[u], i1 = runp[u + 1];
+         if (late && late[byp[i0]]) (*wait)(byp[i0]);
+         const CpuExpert& e = experts[byp[i0]];
++        if (pages_plan.gu_requested())
++            moe_turbo::prefetch::pages::gu_task(
++                pages_plan, slot, r0, r1, n_run, byp, runp, orderp, experts, late, n_ff, gu_row, u_row);
+         if (same_ra) {
+             const moe_turbo::runahead::HardwarePrefetchSink sink{};
+             uint64_t ra_bytes = 0, ra_hints = 0;
+@@ -1428,6 +1440,8 @@
+                 if (wb > 0) { ra_bytes += wb; ++ra_hints; }
+             }
+             if (ra_bytes > 0) runahead_same->add_task_stats(ra_bytes, ra_hints);
++        } else if (pages_gu_owned) {
++            // Page-entry hints for the upcoming run were issued above.
+         } else if (warm_next && !ungated_sqrelu && slot + 1 < n_run) {
+             const int j = byp[runp[orderp[slot + 1]]];
+             if (!late || !late[j])
+@@ -1731,14 +1745,27 @@
+         // Stream all `span` contiguous weight rows of one expert u before moving to expert u + 1, keeping u's
+         // quantized hidden vector(s) hot in L1d and avoiding cross-expert DRAM page thrashing when td.x4 is null.
+         for (int u = 0; u < n_run; ++u) {
+-            if (wave) moe_turbo::scheduling::wait_hidden(leftp[u], [] { strata_cpu_pause(); });
++            if (pages_plan.down_requested())
++                moe_turbo::prefetch::pages::down_task(pages_plan, u, r0, r1, n_run, byp, runp, experts, late,
++                                                      n_embd, d_row);
++            if (wave) {
++                if (pages_plan.wait_requested()) {
++                    const CpuExpert& pages_cur = experts[byp[runp[u]]];
++                    moe_turbo::prefetch::pages::wait_hidden(
++                        pages_plan, u, r0, r1, leftp[u], pages_cur.tmac_down ? nullptr : pages_cur.down,
++                        !pages_cur.tmac_down && pages_cur.down != nullptr, runp[u + 1] - runp[u], n_embd,
++                        d_row, [] { strata_cpu_pause(); });
++                } else {
++                    moe_turbo::scheduling::wait_hidden(leftp[u], [] { strata_cpu_pause(); });
++                }
++            }
+             const uint8_t* next_down = (same_ra && u + 1 < n_run) ? experts[byp[runp[u + 1]]].down : nullptr;
+             uint32_t next_down_rem = same_ra ? runahead_same->down_next_bytes : 0u;
+             if (same_ra && u + 2 < n_run) {
+                 const uint64_t hb = moe_turbo::runahead::SameLayerHider::warm_down_lookahead_head(
+                     experts[byp[runp[u + 2]]].down, r0, span, d_row, down_sink);
+                 if (hb > 0) { down_ra_bytes += hb; ++down_ra_hints; }
+-            } else if (!same_ra && warm_next && u + 1 < n_run) {
++            } else if (!same_ra && !pages_down_owned && warm_next && u + 1 < n_run) {
+                 const auto* next = experts[byp[runp[u + 1]]].down;
+                 if (next) moe_turbo::warm_lines(next + (size_t) r0 * d_row, (size_t) span * d_row, stripe ? 1024 : 256);
+             }

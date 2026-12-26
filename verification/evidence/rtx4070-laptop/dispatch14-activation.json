@@ -1,0 +1,71 @@
+{
+  "entries": {
+    "scan14c-loan-diag": {
+      "log_lines": [
+        "moe-turbo: residency_bootstrap mode=observe half_rows=32 min_rows=1 state_bytes=81920 requests=6 prompt_rows=98298 picks=31455360 plans=6 planned_entries=3599 planned_moved=3586 planned_first64=377 applied=0 applied_entries=0 applied_moved=0 applied_first64=0 noop=0 observe=6 fallback=0 last_rows=16383 last_picks=5242560 last_distinct=9332 before_fnv=1f7156adf0b82f2a after_fnv=373db230f49ba44e fallbacks={}"
+      ],
+      "report_sha256": "e625a917643d666bf4dac52ddaf93aa681328950c3659e69b9a4dc0f4a34bddf"
+    },
+    "scan14c-loan16": {
+      "log_lines": [
+        "moe-turbo: residency_bootstrap mode=order half_rows=16 min_rows=1 state_bytes=81920 requests=6 prompt_rows=98298 picks=31455360 plans=6 planned_entries=3601 planned_moved=3583 planned_first64=378 applied=6 applied_entries=3601 applied_moved=3583 applied_first64=378 noop=0 observe=0 fallback=0 last_rows=16383 last_picks=5242560 last_distinct=9334 before_fnv=682c0a0ccc8f9ab8 after_fnv=ca96b6aee8d80e8c fallbacks={}"
+      ],
+      "report_sha256": "2627297c93f92be2905d3c4a6abdea11f7c43aa88d32b0cc9ff4a8e3b439b412"
+    },
+    "scan14c-loan32": {
+      "log_lines": [
+        "moe-turbo: residency_bootstrap mode=order half_rows=32 min_rows=1 state_bytes=81920 requests=6 prompt_rows=98298 picks=31455360 plans=6 planned_entries=3598 planned_moved=3585 planned_first64=379 applied=6 applied_entries=3598 applied_moved=3585 applied_first64=379 noop=0 observe=0 fallback=0 last_rows=16383 last_picks=5242560 last_distinct=9335 before_fnv=9792af492a43be20 after_fnv=ea218ca0fd029c18 fallbacks={}"
+      ],
+      "report_sha256": "4a9a9ee013b2ba17b839f664abe598d7cc7e57b9fc7eb2dc3bba13d2025d44b9"
+    },
+    "scan14c-loan64": {
+      "log_lines": [
+        "moe-turbo: residency_bootstrap mode=order half_rows=64 min_rows=1 state_bytes=81920 requests=6 prompt_rows=98298 picks=31455360 plans=6 planned_entries=3600 planned_moved=3581 planned_first64=373 applied=6 applied_entries=3600 applied_moved=3581 applied_first64=373 noop=0 observe=0 fallback=0 last_rows=16383 last_picks=5242560 last_distinct=9325 before_fnv=34512ce05237b821 after_fnv=0c56add5f32a283d fallbacks={}"
+      ],
+      "report_sha256": "bf46cbcf9199745e48ba100282ad08f141667c2a09473d4ba93073a277b27134"
+    },
+    "scan14c-verify16": {
+      "log_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=7197425664 slices=858 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=618335752192 rows={1:78/1308622848,2:39/654311424,3:39/654311424,4:39/654311424,5:39/654311424,6:39/654311424,7:39/654311424,8:39/654311424,12:39/654311424,15:39/654311424} fallbacks={no-next-layer:107,no-bell:3744}"
+      ],
+      "report_sha256": "c3871d0e52523b4d570d2bbc507f28c3ac4d95303fc55f810ff61daec7390e34"
+    },
+    "scan14c-verify24": {
+      "log_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=10233839616 slices=1298 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=818841604096 rows={1:78/1860698112,2:39/930349056,3:39/930349056,4:39/930349056,5:39/930349056,6:39/930349056,7:39/930349056,8:39/930349056,12:39/930349056,15:39/930349056} fallbacks={no-next-layer:107,no-bell:3744}"
+      ],
+      "report_sha256": "1f22699469a728b852dd6a87b076ca2154db9d6cbe49db7cd529fdaa7a1b41ca"
+    },
+    "scan14c-verify8": {
+      "log_lines": [
+        "moe-turbo: verify_q8 scheduled=429 bytes=3598712832 slices=858 fallback=3851 device_ok=1 device_execs=65610 device_hint_bytes=333563830272 rows={1:78/654311424,2:39/327155712,3:39/327155712,4:39/327155712,5:39/327155712,6:39/327155712,7:39/327155712,8:39/327155712,12:39/327155712,15:39/327155712} fallbacks={no-next-layer:107,no-bell:3744}"
+      ],
+      "report_sha256": "bf2f5acc905e42a514e704b70f73447f296e2289edaf75387fdd1a2b49abda7a"
+    },
+    "trial14-hybrid": {
+      "log_lines": [
+        "moe-turbo: router-lens (mode=hybrid isa=avx-vnni layers=40 wt_kib=25600): proposed=164431 route_match=86162 route_miss=78269 pending=0 (route_match_pct=52.4%, NOT LLC hit) | issued=163944 route_match=86162 route_miss=77782 pending=0 (route_match_pct=52.6%, NOT LLC hit) | advisory_prefetch_bytes=173005541376 plans=64125 scored=63695/67338 fallback_hist=1440 | degraded=4570 [no_wt=0 shape=1443 order=0 skip_bell=1225 preempt=9 all_hot=943 low_conf=0 breaker=463 val=487 busy=0 cancel=0] breaker=closed trips=5 probes=5 recov=4"
+      ],
+      "report_sha256": "b81c9abe74a7eddbd926001bed18451a28a8871c776280ae5da7aca7da6515a5"
+    },
+    "trial14-lens": {
+      "log_lines": [
+        "moe-turbo: router-lens (mode=cpu isa=avx-vnni layers=40 wt_kib=25600): proposed=160458 route_match=84285 route_miss=76173 pending=0 (route_match_pct=52.5%, NOT LLC hit) | issued=160458 route_match=84285 route_miss=76173 pending=0 (route_match_pct=52.5%, NOT LLC hit) | advisory_prefetch_bytes=169182507008 plans=62682 scored=63621/67338 fallback_hist=0 | degraded=4147 [no_wt=0 shape=1443 order=0 skip_bell=1219 preempt=6 all_hot=939 low_conf=0 breaker=540 val=0 busy=0 cancel=0] breaker=closed trips=6 probes=6 recov=5"
+      ],
+      "report_sha256": "4c1673bcd3335fb66d11477ec7ce68d73e9dfa19df26ed2286d386e13c674be1"
+    },
+    "trial14-lens-high": {
+      "log_lines": [
+        "moe-turbo: router-lens (mode=cpu isa=avx-vnni layers=40 wt_kib=25600): proposed=105797 route_match=71959 route_miss=33838 pending=0 (route_match_pct=68.0%, NOT LLC hit) | issued=105797 route_match=71959 route_miss=33838 pending=0 (route_match_pct=68.0%, NOT LLC hit) | advisory_prefetch_bytes=120268588032 plans=49360 scored=64160/67338 fallback_hist=0 | degraded=16870 [no_wt=0 shape=1443 order=0 skip_bell=620 preempt=7 all_hot=957 low_conf=13843 breaker=0 val=0 busy=0 cancel=0] breaker=closed trips=0 probes=0 recov=0"
+      ],
+      "report_sha256": "20e5b39b95f30e736fbc00baa88174300cc94a647c5094da5b792a87761581b1"
+    },
+    "trial14-previous": {
+      "log_lines": [
+        "moe-turbo: cold-runahead: issued=81587 hit=35649 waste=45938 pending=0 hit_pct=43.7% read_bytes=573966223044 (next=86223857664 same=487742365380) plans=42945 skipped_breaker=21938 skipped_busy=0 skipped_hot=13357 skipped_invalid=0 skipped_dedup=0 preempt=6 breaker=closed trips=193 probes=193 recov=144"
+      ],
+      "report_sha256": "e346ef20c742ba1803a41f1fd5968efc61131b4d2f4b2600b5b922a3ec403464"
+    }
+  },
+  "scope": "native process including warmup, counters only"
+}

@@ -1,0 +1,73 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -2,6 +2,8 @@
+ #include "cpu_experts.hpp"
+ #include "inference/experts/runahead/execution/same_layer.hpp"
+ #include "moe_turbo_host_tiles.hpp"
++#include "moe_turbo_returned.hpp"
++#include "moe_turbo_cost.hpp"
+ #include "cpu_q4k_compute.hpp"
+ #include "cpu_q6k_compute.hpp"
+ #include "cpu_iq_avx2_8row.hpp"
+@@ -1118,7 +1120,10 @@
+     // halves the prepared footprint for the wide K = n_ff down products, keeping K = 4096 activations in L1.
+     const bool use_x2_up = use_scales && prep && tg.x2prep && tu.x2prep && n_embd <= 1024 && cpu_x2_enabled();
+     const bool use_x2_down = use_scales && prep_sign && td.x2sign && n_ff > 1024 && cpu_x2_enabled();
+-    const double prof_t0 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
++    const bool measure_return = rows >= 1 && rows <= 16 && n > 0 && !any_lut_gu && !any_lut_d &&
++        !ungated_sqrelu && moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile;
++    const bool capture_costs = measure_return || cpu_prof_enabled();
++    const double prof_t0 = capture_costs ? nemo_now_ms_local() : 0.0;
+     const int nb_lat = n_embd / 32, nb_hid = n_ff / 32;
+     const Q::TmacIsa tmac_isa = (any_lut_gu || any_lut_d) ? Q::tmac_best_isa() : Q::TmacIsa::Scalar;
+     const bool own_lut_u = any_lut_gu && (lut_u_grp != lut_g_grp);
+@@ -1253,7 +1258,7 @@
+         if (use_scales && any_raw_gu) fill_row(t);
+     };
+ 
+-    const double prof_t1 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
++    const double prof_t1 = capture_costs ? nemo_now_ms_local() : 0.0;
+     // The uses of one expert next to each other (by), and where each expert's run of them starts (run).
+     by.resize((size_t) n);
+     std::iota(by.begin(), by.end(), 0);
+@@ -1519,7 +1524,7 @@
+     double prof_t2 = prof_t1;
+     if (!cold_team) {
+         workers.run(gu_n, gu_task);
+-        prof_t2 = cpu_prof_enabled() ? nemo_now_ms_local() : 0.0;
++        prof_t2 = capture_costs ? nemo_now_ms_local() : 0.0;
+     }
+     static const bool multirow_down = [] {
+         const char* v = std::getenv("STRATA_EXPERIMENT_DOWN_MULTIROW");
+@@ -1823,6 +1828,10 @@
+         if (d_tasks > 0) team.add(d_tasks, down_task);
+         workers.run_team(team);
+     }
++    if (measure_return && !cold_team) {
++        const auto bytes = (gu_row + u_row) * n_ff + d_row * n_embd;
++        moe_turbo::dispatch::host_costs[rows].record(n, n_run, bytes, prof_t0, prof_t1, prof_t2, nemo_now_ms_local());
++    }
+     if (cpu_prof_enabled() && rows == 1 && use_sparse_down) {
+         const double prof_t3 = nemo_now_ms_local();
+         static std::atomic<int64_t> sp_calls{0}, sp_tot_s8{0}, sp_nz_s8{0}, sp_tot_b{0}, sp_nz_b{0};
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -3,6 +3,7 @@
+ #include "engine.hpp"
+ #include "moe_turbo_host_tiles.hpp"
+ #include "moe_turbo_returned.hpp"
++#include "moe_turbo_cost.hpp"
+ #include "moe_turbo_pinning.hpp"
+ #include "moe_turbo_standby.hpp"
+ #include "decision.hpp"
+@@ -1847,6 +1848,8 @@
+     step_way_forget(this);
+ #if defined(_WIN32) && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     report_bell_return();
++    if (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile)
++        moe_turbo::dispatch::report_cpu_costs();
+ #endif
+     if (moe_turbo::prefill::striped_gdn::prefill_requested()) {
+         const auto& gdn = moe_turbo::prefill::striped_gdn::g_telemetry;

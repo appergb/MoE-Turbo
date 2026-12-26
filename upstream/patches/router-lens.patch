@@ -1,0 +1,543 @@
+diff --git a/engine/src/poly/cpu_iq_avx2_8row.cpp b/engine/src/poly/cpu_iq_avx2_8row.cpp
+index b8b84ae..195ce32 100644
+--- a/engine/src/poly/cpu_iq_avx2_8row.cpp
++++ b/engine/src/poly/cpu_iq_avx2_8row.cpp
+@@ -15,3 +15,8 @@
+ #define MOE_TURBO_Q6K_VNNI 0
+ #define MOE_TURBO_Q6K_NAME(name) name##_avx2
+ #include "cpu_q6k_compute.inc"
++
++// MoE Turbo Router Lens Q8_32 scoring & activation quantization kernels (AVX2+FMA variant).
++#define MOE_TURBO_LENS_VNNI 0
++#define MOE_TURBO_LENS_NAME(name) name##_avx2
++#include "inference/experts/lens/compute/simd_kernels.hpp"
+diff --git a/engine/src/poly/cpu_iq_avxvnni_8row.cpp b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+index 1811184..442b8cb 100644
+--- a/engine/src/poly/cpu_iq_avxvnni_8row.cpp
++++ b/engine/src/poly/cpu_iq_avxvnni_8row.cpp
+@@ -18,3 +18,8 @@
+ #define MOE_TURBO_Q6K_VNNI 1
+ #define MOE_TURBO_Q6K_NAME(name) name##_avxvnni
+ #include "cpu_q6k_compute.inc"
++
++// MoE Turbo Router Lens Q8_32 scoring kernel (AVX-VNNI variant).
++#define MOE_TURBO_LENS_VNNI 1
++#define MOE_TURBO_LENS_NAME(name) name##_avxvnni
++#include "inference/experts/lens/compute/simd_kernels.hpp"
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 8c7e37e..b20677b 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -137,6 +137,7 @@
+ #include "strata/kernels/pdl.hpp"
+ #include "strata/platform/memory.hpp"
+ #include "strata/core/conversation_file.hpp"
++#include "strata/quant/isa.hpp"
+ 
+ #include "gguf_types.hpp"
+ 
+@@ -1843,6 +1844,27 @@ Engine::Engine() {
+     if (moe_turbo::runahead::active_config().active()) {
+         cold_runahead_ = std::make_unique<moe_turbo::runahead::ColdRunaheadRuntime>();
+     }
++    if (moe_turbo::lens::active_config().active()) {
++        const moe_turbo::lens::Config& lcfg = moe_turbo::lens::active_config();
++        moe_turbo::lens::ScoreBackend backend = moe_turbo::lens::scalar_backend();
++#if defined(STRATA_POLY_HAVE_CPU_IQ8)
++        const strata::quant::Caps& caps = strata::quant::caps();
++#if defined(STRATA_POLY_HAVE_CPU_IQ8_VNNI)
++        if ((lcfg.isa == moe_turbo::lens::IsaPreference::auto_detect ||
++             lcfg.isa == moe_turbo::lens::IsaPreference::vnni) &&
++            caps.avx_vnni && caps.avx2) {
++            backend = {"avx-vnni", &moe_turbo::lens::score_q8_32_avxvnni, &moe_turbo::lens::quantize_rows_avx2};
++        } else
++#endif
++        if ((lcfg.isa == moe_turbo::lens::IsaPreference::auto_detect ||
++             lcfg.isa == moe_turbo::lens::IsaPreference::avx2 ||
++             lcfg.isa == moe_turbo::lens::IsaPreference::vnni) &&
++            caps.avx2) {
++            backend = {"avx2", &moe_turbo::lens::score_q8_32_avx2, &moe_turbo::lens::quantize_rows_avx2};
++        }
++#endif
++        router_lens_ = std::make_unique<moe_turbo::lens::RouterLensRuntime>(lcfg, backend);
++    }
+     if (moe_turbo::residency::epoch::active_config().enabled()) {
+         residency_epoch_ = std::make_unique<moe_turbo::residency::epoch::ResidencyEpochRuntime>();
+     }
+@@ -2051,6 +2073,10 @@ Engine::~Engine() {
+         runahead_sync_stats();
+         cold_runahead_->emit_trace_summary(stderr);
+     }
++    if (router_lens_ && router_lens_->trace_enabled()) {
++        runahead_sync_stats();
++        router_lens_->emit_trace_summary(stderr);
++    }
+     if (residency_epoch_ && residency_epoch_->digest_boundaries()) {
+         residency_epoch_->emit_summary_digest(layers_, n_expert_, exp_, coming_.data(), coming_.size());
+     }
+@@ -10441,6 +10467,7 @@ void Engine::load_moe(int il, bool shared) {
+     auto mat = [&](const char* n, int64_t a, int64_t b) { return upload(tensor(il, n), blk(il, n), a, b, sw); };
+     L.moe = true;
+     L.moe_cache = true;
++    if (router_lens_ && dense_) router_lens_ingest_layer(il);
+     L.gate_inp = upload(tensor(il, "ffn_gate_inp.weight"), blk(il, "ffn_gate_inp.weight"), n_embd_, n_expert_,
+                         router_bf16() ? kExactBF16 : kAnyMat);
+     if (shared) {
+@@ -20643,10 +20670,11 @@ void Engine::reset() {
+         cold_history_ = {};
+         hinted_layer_ = hinted_expert_ = -1;
+     }
+-    if (cold_runahead_) {
++    if (cold_runahead_ || router_lens_) {
+         if (workers_) workers_->quiesce_runahead();
+-        cold_runahead_->reset_sequence();
+         bell_ra_snap_.valid = false;
++        if (cold_runahead_) cold_runahead_->reset_sequence();
++        if (router_lens_) router_lens_->reset_sequence();
+         runahead_sync_stats();
+     }
+     if (residency_epoch_ && !in_kv_reclaim_hook_) {
+@@ -22611,6 +22639,14 @@ const Stats& Engine::stats() const {
+         all_stats_.runahead_waste += s.runahead_waste;
+         all_stats_.runahead_read_bytes += s.runahead_read_bytes;
+         all_stats_.runahead_trips += s.runahead_trips;
++        all_stats_.lens_proposed += s.lens_proposed;
++        all_stats_.lens_proposed_match += s.lens_proposed_match;
++        all_stats_.lens_proposed_miss += s.lens_proposed_miss;
++        all_stats_.lens_issued += s.lens_issued;
++        all_stats_.lens_issued_match += s.lens_issued_match;
++        all_stats_.lens_issued_miss += s.lens_issued_miss;
++        all_stats_.lens_degraded += s.lens_degraded;
++        all_stats_.lens_read_bytes += s.lens_read_bytes;
+         all_stats_.tmac_cpu_experts += s.tmac_cpu_experts;
+         all_stats_.htod_bytes += s.htod_bytes + e->swap_htod_bytes_.load(std::memory_order_relaxed);
+         all_stats_.htod_count += s.htod_count + e->swap_htod_count_.load(std::memory_order_relaxed);
+@@ -27547,13 +27583,13 @@ void Engine::bell_serve_aside() {
+                         uint32_t next_r = bell_seen_ + 1;
+                         if (next_r == 0) next_r = 1;
+                         bell_seen_ = next_r;
+-                        bell_job_defer(next_r);
++                        bell_job_defer(next_r, &stop);
+                     } else {
+                         bell_seen_ = r;
+                         if (!bell_job(r)) {
+                             std::atomic_thread_fence(std::memory_order_release);
+                             h_bell_->ack = r;
+-                            runahead_post_ack();
++                            runahead_post_ack(&stop);
+                         }
+                     }
+                     moved.store(now_ms(), std::memory_order_relaxed);
+@@ -27570,7 +27606,7 @@ void Engine::bell_serve_aside() {
+                         if (!bell_job_one(h_bell2_, r2, h_x_ + off, h_cpu_ + off)) {
+                             std::atomic_thread_fence(std::memory_order_release);
+                             h_bell2_->ack = r2;
+-                            runahead_post_ack();
++                            runahead_post_ack(&stop);
+                         }
+                         moved.store(now_ms(), std::memory_order_relaxed);
+                         busy.store(false, std::memory_order_release);
+@@ -27659,10 +27695,14 @@ void Engine::bell_serve_aside() {
+ 
+ // The card's waits on the bell end at once (abort): what it adds is spoiled.  Then the bell as the card left it.
+ void Engine::bell_unwind() {
+-    if (cold_runahead_) {
++    if (cold_runahead_ || router_lens_) {
+         if (workers_) workers_->quiesce_runahead();
+         bell_ra_snap_.valid = false;
+-        cold_runahead_->flush_pending_as_waste();
++        if (cold_runahead_) cold_runahead_->flush_pending_as_waste();
++        if (router_lens_) {
++            router_lens_->clear_snapshot();
++            router_lens_->flush_pending(moe_turbo::lens::FlushReason::unwind);
++        }
+         runahead_sync_stats();
+     }
+ #if defined(STRATA_GPU_METAL)
+@@ -27776,10 +27816,12 @@ void Engine::sync_stream(const char* what) {
+     if (next_) next_->sync_stream(what);
+ }
+ 
+-void Engine::bell_job_defer(uint32_t seq) {
++void Engine::bell_job_defer(uint32_t seq, const std::atomic<bool>* stop) {
+ #if !defined(STRATA_GPU_METAL)
+-    if (cold_runahead_ && workers_) workers_->cancel_runahead();
++    const bool ra_track = (cold_runahead_ != nullptr || router_lens_ != nullptr);
++    if (ra_track && workers_) workers_->cancel_runahead();
+     bell_ra_snap_.valid = false;
++    if (router_lens_) router_lens_->clear_snapshot();
+     const BellDeferSlot& ds = h_bell_->dslot[seq & 1u];
+     const int il = ds.layer;
+     const int n_imm = std::clamp<int>(ds.n_imm, 0, kBellJobs);
+@@ -27824,7 +27866,7 @@ void Engine::bell_job_defer(uint32_t seq) {
+             CpuExpert c{};
+             if (fill_job(j, c)) {
+                 imm[n_imm_ok++] = c;
+-                if (cold_runahead_ && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[j];
++                if (ra_track && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[j];
+             }
+         }
+         if (n_imm_ok > 0) {
+@@ -27849,7 +27891,7 @@ void Engine::bell_job_defer(uint32_t seq) {
+             CpuExpert c{};
+             if (fill_job(n_imm + j, c)) {
+                 def[n_def_ok++] = c;
+-                if (cold_runahead_ && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[n_imm + j];
++                if (ra_track && ra_n < kBellJobs) bell_ra_snap_.ids[ra_n++] = ds.e[n_imm + j];
+             }
+         }
+         if (n_def_ok > 0) {
+@@ -27866,24 +27908,28 @@ void Engine::bell_job_defer(uint32_t seq) {
+         }
+     }
+     if (in_step_ && rows > 1 && served) ++stats_.multi_bell_serves;
+-    if (cold_runahead_ && ra_n > 0) {
++    if (ra_track && ra_n > 0) {
+         bell_ra_snap_.layer = il;
+         bell_ra_snap_.n = ra_n;
+         bell_ra_snap_.valid = true;
++        if (router_lens_) router_lens_capture_bell(il, rows, hx);
+     }
+     std::atomic_thread_fence(std::memory_order_release);
+     h_bell_->ack_def = seq;
+-    runahead_post_ack();
++    runahead_post_ack(stop);
+ #else
+     (void) seq;
++    (void) stop;
+ #endif
+ }
+ 
+ bool Engine::bell_job(uint32_t seq) { return bell_job_one(h_bell_, seq, h_x_, h_cpu_); }
+ 
+ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float* hcpu) {
+-    if (cold_runahead_ && workers_) workers_->cancel_runahead();
++    const bool ra_track = (cold_runahead_ != nullptr || router_lens_ != nullptr);
++    if (ra_track && workers_) workers_->cancel_runahead();
+     bell_ra_snap_.valid = false;
++    if (router_lens_) router_lens_->clear_snapshot();
+     const int il = bell->layer, n = std::clamp<int>(bell->n, 0, kBellJobs);
+     const int rows = std::clamp<int>(bell->rows, 1, rows_);
+     if (il < 0 || (size_t) il >= layers_.size()) {
+@@ -27918,7 +27964,7 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+             host[n_host++] = {L.exp_gate + e * L.gu_stride, L.exp_up + e * L.u_stride, L.exp_down + e * L.d_bytes, w,
+                               row, gs, us};
+         if (cold_lut_active() && attach_cold_lut(il, (int) e, host[n_host - 1])) ++stats_.tmac_cpu_experts;
+-        if (cold_runahead_) bell_ra_snap_.ids[n_host - 1] = id;
++        if (ra_track) bell_ra_snap_.ids[n_host - 1] = id;
+         clear_host_dropped(il, e);
+     }
+ #if !defined(STRATA_GPU_METAL)
+@@ -27934,13 +27980,14 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+ #endif
+     const Clock::time_point t0 = Clock::now();
+     if (n_host > 0) {
+-        if (cold_runahead_) {
++        if (ra_track) {
+             bell_ra_snap_.layer = il;
+             bell_ra_snap_.n = n_host;
+             bell_ra_snap_.valid = true;
+         }
+         moe_turbo::ExpertLookahead ahead;
+         if ((!cold_runahead_ || !cold_runahead_->active()) &&
++            (!router_lens_ || !router_lens_->publishes_plans()) &&
+             opt_.transport == moe_turbo::Pipeline::forecast && n_expert_ == 256 && n_layer_ == 40 &&
+             !split_ && !pool_ && !stage_uncached_ && !cold_lut_active() && il >= 0 && il < 40) {
+             if (hinted_layer_ == il && std::find(bell->e, bell->e + n, hinted_expert_) != bell->e + n)
+@@ -27968,6 +28015,7 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+             }
+         }
+         run_cpu_experts_pool(L, il, host, n_host, rows, hx, hcpu, ahead.gate ? &ahead : nullptr);
++        if (router_lens_) router_lens_capture_bell(il, rows, hx);
+         if (in_step_ && rows > 1) ++stats_.multi_bell_serves;
+         stats_.cpu_ms += ms_since(t0);
+         stats_.cpu_experts += n_host;
+@@ -27981,30 +28029,107 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+     return false;
+ }
+ 
+-void Engine::runahead_sync_stats() noexcept {
+-    if (!cold_runahead_) return;
+-    if (workers_) {
+-        cold_runahead_->absorb_worker_telemetry(workers_->drain_runahead_bytes(),
+-                                                workers_->drain_runahead_preemptions());
++void Engine::router_lens_ingest_layer(int il) {
++    if (!router_lens_ || !dense_ || il < 0 || il >= n_layer_ || il >= moe_turbo::lens::kMaxLayers) return;
++    if (n_expert_ <= 0 || n_expert_ > moe_turbo::lens::kMaxExperts ||
++        n_embd_ < moe_turbo::lens::kBlockSize || n_embd_ > moe_turbo::lens::kMaxEmbd ||
++        (n_embd_ % moe_turbo::lens::kBlockSize) != 0) {
++        return;
+     }
+-    const moe_turbo::runahead::Stats& rs = cold_runahead_->stats();
+-    stats_.runahead_issued = static_cast<int64_t>(rs.issued);
+-    stats_.runahead_hit = static_cast<int64_t>(rs.hit);
+-    stats_.runahead_waste = static_cast<int64_t>(rs.waste);
+-    stats_.runahead_read_bytes = static_cast<int64_t>(rs.read_bytes);
+-    stats_.runahead_trips = static_cast<int64_t>(rs.breaker_trips);
++    const TensorInfo* t = tensor(il, "ffn_gate_inp.weight");
++    if (!t || t->shape.empty()) return;
++    const uint64_t rest = t->elements() / std::max<uint64_t>(t->shape[0], 1);
++    if ((int64_t) t->shape[0] != n_embd_ || (int64_t) rest != n_expert_) return;
++    if (t->type != kTypeF32 && !type_converts(t->type)) return;
++
++    const Shards& sh = home(*t);
++    const size_t total_bytes = sh.payload(*t);
++    if (total_bytes == 0 || (total_bytes % (size_t) n_expert_) != 0) return;
++    const size_t row_bytes = total_bytes / (size_t) n_expert_;
++    const uint8_t* src = reinterpret_cast<const uint8_t*>(sh.data(*t));
++    if (!src) return;
++
++    const float gscale = global_scale(*t);
++    const TensorInfo* bt = tensor(il, "exp_probs_b.bias");
++    const float* bias_ptr =
++        (bt && bt->type == kTypeF32 && (int64_t) bt->elements() == n_expert_)
++            ? reinterpret_cast<const float*>(home(*bt).data(*bt))
++            : nullptr;
++    const TensorInfo* st = tensor(il, "ffn_gate_inp.scale");
++    const float* rscale_ptr =
++        (st && st->type == kTypeF32 && (int64_t) st->elements() == n_embd_)
++            ? reinterpret_cast<const float*>(home(*st).data(*st))
++            : nullptr;
++
++    (void) router_lens_->weights().ingest_rows(
++        il, n_expert_, n_embd_,
++        [&](int e, float* dst) -> bool {
++            const uint8_t* row = src + (size_t) e * row_bytes;
++            if (t->type == kTypeF32) {
++                std::memcpy(dst, row, (size_t) n_embd_ * sizeof(float));
++            } else {
++                type_to_floats(t->type, row, dst, (int64_t) n_embd_);
++            }
++            return true;
++        },
++        bias_ptr, rscale_ptr, gscale);
++}
++
++void Engine::router_lens_capture_bell(int il, int rows, const float* hx) noexcept {
++    if (!router_lens_ || !router_lens_->active() || split_) return;
++    router_lens_->capture_snapshot(il, n_layer_, n_embd_, n_expert_, n_used_, rows, hx);
+ }
+ 
+-void Engine::runahead_post_ack() noexcept {
+-    if (!cold_runahead_ || !cold_runahead_->active()) return;
++void Engine::runahead_sync_stats() noexcept {
++    if (!cold_runahead_ && !router_lens_) return;
++    const bool lens_owns_channel = router_lens_ && router_lens_->publishes_plans();
++    if (workers_) {
++        const uint64_t bytes = workers_->drain_runahead_bytes();
++        const uint64_t preempts = workers_->drain_runahead_preemptions();
++        if (lens_owns_channel) {
++            router_lens_->absorb_worker_telemetry(bytes, preempts);
++        } else if (cold_runahead_) {
++            cold_runahead_->absorb_worker_telemetry(bytes, preempts);
++        }
++    }
++    if (cold_runahead_) {
++        const moe_turbo::runahead::Stats& rs = cold_runahead_->stats();
++        stats_.runahead_issued = static_cast<int64_t>(rs.issued);
++        stats_.runahead_hit = static_cast<int64_t>(rs.hit);
++        stats_.runahead_waste = static_cast<int64_t>(rs.waste);
++        stats_.runahead_read_bytes = static_cast<int64_t>(rs.read_bytes);
++        stats_.runahead_trips = static_cast<int64_t>(rs.breaker_trips);
++    }
++    if (router_lens_) {
++        const moe_turbo::lens::Stats& ls = router_lens_->stats();
++        stats_.lens_proposed = static_cast<int64_t>(ls.proposed);
++        stats_.lens_proposed_match = static_cast<int64_t>(ls.proposed_matched);
++        stats_.lens_proposed_miss = static_cast<int64_t>(ls.proposed_mismatched);
++        stats_.lens_issued = static_cast<int64_t>(ls.issued);
++        stats_.lens_issued_match = static_cast<int64_t>(ls.issued_matched);
++        stats_.lens_issued_miss = static_cast<int64_t>(ls.issued_mismatched);
++        stats_.lens_degraded = static_cast<int64_t>(ls.degraded_total());
++        stats_.lens_read_bytes = static_cast<int64_t>(ls.prefetch_bytes_issued);
++    }
++}
++
++void Engine::runahead_post_ack(const std::atomic<bool>* stop) noexcept {
++    const bool lens_on = router_lens_ && router_lens_->active();
++    const bool ra_on = cold_runahead_ && cold_runahead_->active();
++    if (!lens_on && !ra_on) return;
+     if (!bell_ra_snap_.valid) {
++        if (router_lens_) router_lens_->clear_snapshot();
+         runahead_sync_stats();
+         return;
+     }
+     bell_ra_snap_.valid = false;
+-    if (!cold_runahead_->next_layer_active() || !workers_ || split_ ||
+-        n_expert_ <= 0 || n_expert_ > moe_turbo::runahead::kMaxExperts ||
+-        n_layer_ <= 0 || n_layer_ > moe_turbo::runahead::kMaxLayers) {
++    const bool lens_owns_channel = lens_on && router_lens_->publishes_plans();
++    const bool ra_next_on = ra_on && cold_runahead_->next_layer_active() && !lens_owns_channel &&
++                            workers_ != nullptr &&
++                            n_expert_ > 0 && n_expert_ <= moe_turbo::runahead::kMaxExperts &&
++                            n_layer_ > 0 && n_layer_ <= moe_turbo::runahead::kMaxLayers;
++    if ((!lens_on && !ra_next_on) || split_) {
++        if (router_lens_) router_lens_->clear_snapshot();
+         runahead_sync_stats();
+         return;
+     }
+@@ -28067,22 +28192,44 @@ void Engine::runahead_post_ack() noexcept {
+             if (f.base && f.bytes > 0) view_ranges[n_views++] = {f.base, f.bytes};
+         }
+     }
+-    moe_turbo::runahead::Plan plan{};
+     const EngineBackingResolver resolver{this};
+-    cold_runahead_->observe_and_plan(bell_ra_snap_.layer, n_layer_, bell_ra_snap_.ids, bell_ra_snap_.n,
+-                                     resolver, n_views > 0 ? view_ranges.data() : nullptr, n_views, plan);
+-    if (!plan.empty()) {
+-        const bool published = workers_->publish_runahead(plan);
+-        cold_runahead_->record_publish_result(plan, published);
++    if (lens_on) {
++        const auto preempt = [this, stop]() noexcept -> bool {
++            if (stop && stop->load(std::memory_order_relaxed)) return true;
++            if (h_bell_ && (h_bell_->ring != bell_seen_ || h_bell_->abort != 0)) return true;
++            if (h_bell2_ && (h_bell2_->ring != bell_seen2_ || h_bell2_->abort != 0)) return true;
++            return false;
++        };
++        moe_turbo::runahead::Plan lens_plan{};
++        router_lens_->observe_and_plan(bell_ra_snap_.layer, n_layer_, bell_ra_snap_.ids, bell_ra_snap_.n,
++                                       resolver, n_views > 0 ? view_ranges.data() : nullptr, n_views,
++                                       preempt, lens_plan);
++        if (lens_owns_channel && !lens_plan.empty()) {
++            const bool published = workers_ && workers_->publish_runahead(lens_plan);
++            router_lens_->record_publish_result(lens_plan, published);
++        }
++    }
++    if (ra_next_on && workers_) {
++        moe_turbo::runahead::Plan plan{};
++        cold_runahead_->observe_and_plan(bell_ra_snap_.layer, n_layer_, bell_ra_snap_.ids, bell_ra_snap_.n,
++                                         resolver, n_views > 0 ? view_ranges.data() : nullptr, n_views, plan);
++        if (!plan.empty()) {
++            const bool published = workers_->publish_runahead(plan);
++            cold_runahead_->record_publish_result(plan, published);
++        }
+     }
+     runahead_sync_stats();
+ }
+ 
+ void Engine::runahead_quiesce_step() noexcept {
+-    if (cold_runahead_) {
++    if (cold_runahead_ || router_lens_) {
+         if (workers_) workers_->quiesce_runahead();
+         bell_ra_snap_.valid = false;
+-        cold_runahead_->flush_pending_as_waste();
++        if (cold_runahead_) cold_runahead_->flush_pending_as_waste();
++        if (router_lens_) {
++            router_lens_->clear_snapshot();
++            router_lens_->flush_pending(moe_turbo::lens::FlushReason::step_end);
++        }
+         runahead_sync_stats();
+     }
+ }
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index cd81a0c..c03f7da 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -19,6 +19,7 @@
+ #endif
+ #include "checkpoint_dtype.hpp"
+ #include "cpu_experts.hpp"
++#include "inference/experts/lens/runtime.hpp"
+ #include "inference/experts/runahead/runtime.hpp"
+ #include "inference/experts/residency/epoch/runtime.hpp"
+ #include "moe_turbo_pipeline.hpp"
+@@ -482,6 +483,9 @@ struct Stats {
+     int64_t multi_bell_deferred = 0; ///< of those, mailboxes with deferred CPU work
+     int64_t demand_jobs = 0, demand_h2d = 0, predicted_hits = 0, host_hints = 0, host_correct = 0;
+     int64_t runahead_issued = 0, runahead_hit = 0, runahead_waste = 0, runahead_read_bytes = 0, runahead_trips = 0;
++    int64_t lens_proposed = 0, lens_proposed_match = 0, lens_proposed_miss = 0;
++    int64_t lens_issued = 0, lens_issued_match = 0, lens_issued_miss = 0;
++    int64_t lens_degraded = 0, lens_read_bytes = 0;
+     int64_t ahead_sent = 0, ahead_used = 0;   ///< experts uploaded ahead of their layer (vram_ahead()), and run so
+     int64_t warm_pin_swaps = 0;   ///< promotions uploaded directly from the bounded pinned subset
+     int64_t tmac_cpu_experts = 0;  ///< CPU experts computed through T-MAC bit-plane LUT kernels
+@@ -3164,6 +3168,7 @@ protected:
+     std::array<int, 40> recent_transfer_{};
+     int hinted_layer_ = -1, hinted_expert_ = -1;
+     std::unique_ptr<moe_turbo::runahead::ColdRunaheadRuntime> cold_runahead_;
++    std::unique_ptr<moe_turbo::lens::RouterLensRuntime> router_lens_;
+     std::unique_ptr<moe_turbo::residency::epoch::ResidencyEpochRuntime> residency_epoch_;
+     struct BellRunaheadSnap {
+         int layer = -1;
+@@ -3845,9 +3850,11 @@ protected:
+ #endif
+     bool bell_job(uint32_t seq);
+     bool bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float* hcpu);
+-    void bell_job_defer(uint32_t seq);
++    void bell_job_defer(uint32_t seq, const std::atomic<bool>* stop = nullptr);
+     void bell_unwind();
+-    void runahead_post_ack() noexcept;
++    void router_lens_ingest_layer(int il);
++    void router_lens_capture_bell(int il, int rows, const float* hx) noexcept;
++    void runahead_post_ack(const std::atomic<bool>* stop = nullptr) noexcept;
+     void runahead_quiesce_step() noexcept;
+     void runahead_sync_stats() noexcept;
+     void invalidate_card_moe_graphs();
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index 9d4b940..ae28cd7 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -317,7 +317,7 @@ void emit_ttrace_stats(const char* kind, int64_t ts_ms, double dur_ms, const str
+     const int64_t g_hits = std::max<int64_t>(0, cur.graph_hits - prev.graph_hits);
+     const int64_t g_rebuilds = std::max<int64_t>(0, cur.graph_rebuilds - prev.graph_rebuilds);
+     const double cpu_ms = std::max(0.0, cur.cpu_ms - prev.cpu_ms);
+-    char warm[256] = {};
++    char warm[512] = {};
+     size_t warm_len = 0;
+     if (cur.warm_pin_swaps != prev.warm_pin_swaps) {
+         const int n = std::snprintf(warm, sizeof(warm), ",\"warm_pin_swaps\":%lld",
+@@ -330,11 +330,29 @@ void emit_ttrace_stats(const char* kind, int64_t ts_ms, double dur_ms, const str
+     const int64_t ra_bytes = std::max<int64_t>(0, cur.runahead_read_bytes - prev.runahead_read_bytes);
+     const int64_t ra_trips = std::max<int64_t>(0, cur.runahead_trips - prev.runahead_trips);
+     if ((ra_iss > 0 || ra_bytes > 0) && warm_len < sizeof(warm) - 1) {
++        const int n = std::snprintf(warm + warm_len, sizeof(warm) - warm_len,
++                                    ",\"runahead_issued\":%lld,\"runahead_hit\":%lld,\"runahead_waste\":%lld,"
++                                    "\"runahead_read_bytes\":%lld,\"runahead_trips\":%lld",
++                                    (long long) ra_iss, (long long) ra_hit, (long long) ra_wst,
++                                    (long long) ra_bytes, (long long) ra_trips);
++        if (n > 0) warm_len = std::min<size_t>(warm_len + (size_t) n, sizeof(warm) - 1);
++    }
++    const int64_t rl_prop = std::max<int64_t>(0, cur.lens_proposed - prev.lens_proposed);
++    const int64_t rl_pm = std::max<int64_t>(0, cur.lens_proposed_match - prev.lens_proposed_match);
++    const int64_t rl_px = std::max<int64_t>(0, cur.lens_proposed_miss - prev.lens_proposed_miss);
++    const int64_t rl_iss = std::max<int64_t>(0, cur.lens_issued - prev.lens_issued);
++    const int64_t rl_im = std::max<int64_t>(0, cur.lens_issued_match - prev.lens_issued_match);
++    const int64_t rl_ix = std::max<int64_t>(0, cur.lens_issued_miss - prev.lens_issued_miss);
++    const int64_t rl_deg = std::max<int64_t>(0, cur.lens_degraded - prev.lens_degraded);
++    const int64_t rl_bytes = std::max<int64_t>(0, cur.lens_read_bytes - prev.lens_read_bytes);
++    if ((rl_prop > 0 || rl_iss > 0 || rl_deg > 0) && warm_len < sizeof(warm) - 1) {
+         std::snprintf(warm + warm_len, sizeof(warm) - warm_len,
+-                      ",\"runahead_issued\":%lld,\"runahead_hit\":%lld,\"runahead_waste\":%lld,"
+-                      "\"runahead_read_bytes\":%lld,\"runahead_trips\":%lld",
+-                      (long long) ra_iss, (long long) ra_hit, (long long) ra_wst,
+-                      (long long) ra_bytes, (long long) ra_trips);
++                      ",\"lens_proposed\":%lld,\"lens_proposed_route_match\":%lld,\"lens_proposed_route_miss\":%lld,"
++                      "\"lens_issued\":%lld,\"lens_issued_route_match\":%lld,\"lens_issued_route_miss\":%lld,"
++                      "\"lens_degraded\":%lld,\"lens_advisory_bytes\":%lld",
++                      (long long) rl_prop, (long long) rl_pm, (long long) rl_px,
++                      (long long) rl_iss, (long long) rl_im, (long long) rl_ix,
++                      (long long) rl_deg, (long long) rl_bytes);
+     }
+     const double rw_ms = std::max(0.0, cur.route_wait_ms - prev.route_wait_ms);
+     const double sw_ms = std::max(0.0, cur.stage_wait_ms - prev.stage_wait_ms);
+@@ -10738,6 +10756,20 @@ int once(Session& ss, const std::vector<int32_t>& ids, const Pictures& pictures,
+                      (long long) st.runahead_issued, (long long) st.runahead_hit, (long long) st.runahead_waste,
+                      pct, (long long) st.runahead_read_bytes, (long long) st.runahead_trips);
+     }
++    if (st.lens_proposed > 0 || st.lens_issued > 0 || st.lens_degraded > 0) {
++        const int64_t pres = st.lens_proposed_match + st.lens_proposed_miss;
++        const int64_t ires = st.lens_issued_match + st.lens_issued_miss;
++        const double ppct = pres > 0 ? 100.0 * (double) st.lens_proposed_match / (double) pres : 0.0;
++        const double ipct = ires > 0 ? 100.0 * (double) st.lens_issued_match / (double) ires : 0.0;
++        std::fprintf(
++            stderr,
++            "moe-turbo: router-lens proposed=%lld (route_match=%lld route_miss=%lld %.1f%%) "
++            "issued=%lld (route_match=%lld route_miss=%lld %.1f%%) degraded=%lld advisory_bytes=%lld "
++            "[route-match only, NOT LLC hit]\n",
++            (long long) st.lens_proposed, (long long) st.lens_proposed_match, (long long) st.lens_proposed_miss, ppct,
++            (long long) st.lens_issued, (long long) st.lens_issued_match, (long long) st.lens_issued_miss, ipct,
++            (long long) st.lens_degraded, (long long) st.lens_read_bytes);
++    }
+     return 0;
+ }
+ 

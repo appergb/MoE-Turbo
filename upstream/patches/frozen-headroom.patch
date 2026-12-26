@@ -1,0 +1,40 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -6,6 +6,7 @@
+ #include "moe_turbo_cost.hpp"
+ #include "moe_turbo_pinning.hpp"
+ #include "moe_turbo_standby.hpp"
++#include "inference/prefill/aggregate/eligibility/headroom.hpp"
+ #include "decision.hpp"
+ #include "batch_df2_buckets.hpp"
+ #include "bell_limits.hpp"
+@@ -33705,6 +33706,17 @@
+     free_b = linux_hip_uma_clamp_free(free_b, false);
+     if (pool_on_) free_b = vpool_bytes();
+     const size_t quarter = pool_on_ ? 0 : (size_t(std::max(reserve_mib_, 0)) << 20) / 4;
++    // Try the next snapshot size, then the smaller prefill window, before
++    // submitting an unbudgeted map. Keep mandatory allocations on their normal path.
++    if (moe_turbo::prefill::aggregate::decline_frozen_loan(
++            freeze_experts_ && expert_cap_ >= 0, pool_on_, free_b, want, quarter)) {
++        if (!cuda_agg_declined_frozen_) {
++            cuda_agg_declined_frozen_ = true;
++            std::fprintf(stderr, "moe-turbo: frozen_prefill declined=%zu available=%zu margin=%zu\n",
++                         want, free_b, quarter);
++        }
++        return false;
++    }
+     if (exp_ && free_b < want + quarter) {
+         const size_t had = expert_cache_bytes();
+         shrink_cache(want + quarter - free_b);
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -3978,6 +3978,7 @@
+     bool cuda_agg_async_return_ = false;
+     Mapped cuda_agg_map_{};                       ///< temporary VMM loan buffer, unmapped by cuda_agg_give() / end_read()
+     bool cuda_agg_lent_ = false;
++    bool cuda_agg_declined_frozen_ = false;
+     size_t cuda_agg_cut_ = 0;
+     CudaAggVramLayout cuda_agg_layout_{};
+     float* cuda_agg_r_ = nullptr;

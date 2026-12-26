@@ -1,0 +1,31 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -22,6 +22,7 @@
+ #include "moe_turbo_q8_projection_policy.hpp"
+ #include "gdn/policy.hpp"
+ #include "striped_gdn/policy.hpp"
++#include "inference/prefill/residual/policy.hpp"
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+ #include "inference/prefill/gather/runtime.hpp"
+ #endif
+@@ -1854,6 +1855,19 @@
+     if (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile)
+         moe_turbo::dispatch::report_cpu_costs();
+ #endif
++    if (moe_turbo::prefill::residual::mode_mask() != 0) {
++        const auto& gr = moe_turbo::prefill::residual::g_telemetry;
++        std::fprintf(stderr, "moe-turbo: prefill_residual mask=%d norm=%llu quant=%llu up=%llu mean=%llu "
++                             "fallback=%llu last_bit=%u reason=%u\n",
++                     moe_turbo::prefill::residual::mode_mask(),
++                     static_cast<unsigned long long>(gr.hits[0].load()),
++                     static_cast<unsigned long long>(gr.hits[1].load()),
++                     static_cast<unsigned long long>(gr.hits[2].load()),
++                     static_cast<unsigned long long>(gr.hits[3].load()),
++                     static_cast<unsigned long long>(gr.bypass_calls.load()),
++                     static_cast<unsigned>(gr.last_bypass_bit.load()),
++                     static_cast<unsigned>(gr.last_bypass_reason.load()));
++    }
+     if (moe_turbo::prefill::striped_gdn::prefill_requested()) {
+         const auto& gdn = moe_turbo::prefill::striped_gdn::g_telemetry;
+         std::fprintf(stderr,

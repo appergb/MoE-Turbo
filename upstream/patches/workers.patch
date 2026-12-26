@@ -1,0 +1,54 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -35,6 +35,8 @@
+ #include <cstring>
+ #include <mutex>
+ #include <numeric>
++#include "moe_turbo_reserve.hpp"
++#include "moe_turbo_worker_tail.hpp"
+ #include <utility>
+ 
+ namespace strata::poly {
+@@ -814,10 +816,10 @@
+ 
+ // Whether it ran a task.  next is read before it is counted up, so it stops near n however often a worker comes
+ // back to a batch whose tasks are taken.  The tasks it ran come off left together, once it finds no more.
+-bool Workers::drain(Batch& b) {
++bool Workers::drain(Batch& b, int reserve) {
+     int ran = 0;
+     while (b.next.load(std::memory_order_relaxed) < b.n) {
+-        const int i = b.next.fetch_add(1, std::memory_order_relaxed);
++        const int i = moe_turbo::scheduling::claim(b.next, b.n, reserve);
+         if (i >= b.n) break;
+         in_task = true;
+         (*b.fn)(i);
+@@ -840,6 +842,7 @@
+ // posted_ moves.  Going round the finished batch instead, the workers kept run() off the CPU for the rest of
+ // their time slices, every batch.
+ void Workers::loop(int i) {
++    static const moe_turbo::windows::WorkerTail placement(cpu_slots);
+     // Keep Workers at normal priority: Workers::run() busy-spins at normal priority waiting on b.left,
+     // so demoting workers to THREAD_PRIORITY_BELOW_NORMAL causes priority inversion on Windows.
+     std::atomic<int>& busy = busy_[(size_t) i].on;
+@@ -855,7 +858,7 @@
+             if (cur_.load(std::memory_order_acquire)) {
+                 busy.store(1);
+                 Batch* b = cur_.load();
+-                if (b) ran = drain(*b);
++                if (b) ran = drain(*b, placement.reserve());
+                 busy.store(0, std::memory_order_release);
+             }
+             if (ran) {
+diff --git a/engine/src/poly/cpu_experts.hpp b/engine/src/poly/cpu_experts.hpp
+--- a/engine/src/poly/cpu_experts.hpp
++++ b/engine/src/poly/cpu_experts.hpp
+@@ -51,7 +51,7 @@
+         std::atomic<int> on{0};
+     };
+     void loop(int i);
+-    static bool drain(Batch& b);
++    static bool drain(Batch& b, int reserve = 0);
+ 
+     std::vector<std::thread> th_;
+     std::vector<Busy> busy_;                     ///< a worker's Busy

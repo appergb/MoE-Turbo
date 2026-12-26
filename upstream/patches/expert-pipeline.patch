@@ -1,0 +1,380 @@
+diff --git a/engine/src/poly/cpu_experts.hpp b/engine/src/poly/cpu_experts.hpp
+index 1f4ece2..7b14e1d 100644
+--- a/engine/src/poly/cpu_experts.hpp
++++ b/engine/src/poly/cpu_experts.hpp
+@@ -172,6 +172,6 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
+                  const std::function<void()>* meanwhile = nullptr, const uint8_t* late = nullptr,
+                  const std::function<void(int)>* wait = nullptr, float situ_beta = 0.f, float situ_lb = 0.f,
+-                 bool ungated_sqrelu = false);
++                 bool ungated_sqrelu = false, bool warm_next = false);
+ 
+ }  // namespace strata::poly
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 328db4d..f6dfab6 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -1,6 +1,8 @@
+ // src/poly/engine.cpp - see the header.  What every architecture shares: the files, the weights' way to VRAM, the
+ // routed experts (the cache, the CPU, a prompt batch), the sequence's state, and the calls that feed tokens.
+ #include "engine.hpp"
++#include "moe_turbo_host_tiles.hpp"
++#include "moe_turbo_pinning.hpp"
+ #include "decision.hpp"
+ #include "batch_df2_buckets.hpp"
+ #include "bell_limits.hpp"
+@@ -1820,6 +1822,7 @@ void step_way_took(const Engine* e, int r, bool halves, double ms) {
+ }  // namespace
+ 
+ Engine::Engine() {
++    recent_transfer_.fill(-1);
+ #if defined(STRATA_GPU_METAL)
+     if (STRATA_PHASE_PROF_UNLIKELY(phase_prof_enabled())) {
+         metal_prof_ensure_hooks();
+@@ -18944,6 +18947,9 @@ void Engine::load(const Options& o) {
+ #endif
+         opt_.expert_swaps = swaps;
+     }
++    if (moe_turbo::fixed_dma(opt_.transport) && !all_cached() && h2d_gbps_ <= 0.) {
++        h2d_gbps_ = probe_h2d_gbps();
++    }
+     bounded_pinned_ = opt_.lock_experts && opt_.ram_experts_mib >= 0;
+     if (!workers_) {   // a later card's engine has the first one's; bind NUMA before pool_threads_, workers_, mirror, LUT
+         const bool explicit_pin_workers = is_explicit_pin_workers(opt_.pin_workers.c_str());
+@@ -20310,6 +20316,11 @@ void Engine::save_profile() const {
+ }
+ 
+ void Engine::reset() {
++    if (opt_.transport == moe_turbo::Pipeline::forecast) {
++        cold_history_ = {};
++        hinted_layer_ = hinted_expert_ = -1;
++    }
++    if (moe_turbo::fixed_dma(opt_.transport)) recent_transfer_.fill(-1);
+     full_graph_synced_ = false;
+     if (!in_kv_reclaim_hook_) {
+         async_rank_last_written_ = 0;
+@@ -24067,8 +24078,11 @@ void Engine::vram_ahead(int j, int n, size_t part) {
+     // call's own miss (moe()) waits behind them with the card.  A bus that keeps up is done before the next layer.
+     // Qwen3.6 UD-Q4_K_M on a 4090 D held to 11 GiB, PCIe 4.0 x8: the first answer after a load wrote 102-109
+     // tokens/s with them queued, 173-185 without; UD-Q3_K_M on the PRO 6000, PCIe 5.0 x16: 300-358 and 334-347.
+-    if (up_busy()) return;
++    if (up_busy() || opt_.transport == moe_turbo::Pipeline::demand) return;
+     const Layer& L = layers_[(size_t) j];
++    const bool selective = opt_.transport == moe_turbo::Pipeline::predict;
++    if (selective && (j < 1 || j >= 40 || n < 2 || n_expert_ != 256 ||
++                      !overlap_[j - 1].permits(L.gu2() + L.d_bytes, h2d_gbps_, false))) return;
+     const size_t ne = (size_t) n_expert_;
+     constexpr int k = kAheadGuesses;
+     n = std::min(n, 16);
+@@ -24098,7 +24112,14 @@ void Engine::vram_ahead(int j, int n, size_t part) {
+         }
+         return false;
+     };
+-    for (int q = 0; q < k && g.n < ahead_slots_; ++q)
++    if (selective) {
++        std::array<int32_t, 16 * k> candidates{};
++        for (int r = 0; r < n; ++r) std::copy_n(top[r], m[r], candidates.begin() + r * k);
++        const int e = moe_turbo::forecast_dma(candidates.data(), m, n, k, recent_transfer_[j],
++            [&](int id) { return !L.slot[(size_t) id] && mirror(j, id) && !sent(id); });
++        if (e >= 0) g.e[g.n++] = e;
++    }
++    for (int q = 0; !selective && q < k && g.n < ahead_slots_; ++q)
+         for (int r = 0; r < n && g.n < ahead_slots_; ++r) {
+             if (q >= m[r]) continue;
+             const int32_t e = top[r][q];
+@@ -25150,7 +25171,10 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+     }
+     int ahead_j = -1;   // vram_ahead()'s layer: launch() sends its guesses
+     size_t ahead_part = 0;
+-    const bool aheads = ahead_slots_ > 0 && !freeze_experts_ && !shared_ahead_;   // a frozen answer's experts go where its first's did; a read's small calls keep stage_ intact
++    // Fixed placements use transient slots only. A hint may advance an upload but cannot
++    // select the processor. The persistent expert set remains frozen for parity tests.
++    const bool fixed_dma = moe_turbo::fixed_dma(opt_.transport) && n_expert_ == 256 && il >= 0 && il < 40;
++    const bool aheads = ahead_slots_ > 0 && (!freeze_experts_ || fixed_dma) && !shared_ahead_;
+     if (prefetch_k_ > 0 && !block_pass_ && !shared_ahead_ && n <= 16) {   // as moe_router() asked for it
+         size_t part = 0;
+         for (size_t q = 0; q < 8; ++q)
+@@ -25241,7 +25265,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+                     w_kept[t] += rk;
+                     continue;
+                 }
+-                if (const uint8_t* s = aheads ? ahead_of(il, (int) e, read) : nullptr) {
++                if (const uint8_t* s = aheads && !fixed_dma ? ahead_of(il, (int) e, read) : nullptr) {
+                     cached[n_cached++] = {s, we, at + t, (int) e};
+                     w_kept[t] += rk;
+                     ++stats_.ahead_used;
+@@ -25347,10 +25371,18 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+         // went to the card in place of 81%, 182-189 tokens/s in place of 175-187; two or three a call left the card
+         // waiting for their uploads, and were slower than none.
+         // Not while up_ still copies the guesses for this layer or earlier ones: the card would wait for all of them.
++        int staged_expert = -1;
+         int own = -1;   // that expert, which launch() uploads; -1: none
+-        if (aheads && n_host > 0 && at == 0 && !up_busy()) {
++        if (aheads && n_host > 0 && at == 0 && (fixed_dma ? !loan_ret_.active() : !up_busy())) {
+             int best = 0, most = 0;
+-            for (int i = 0; i < n_host; ++i) {
++            if (fixed_dma) {
++                const auto pick = moe_turbo::most_reused(host_e, n_host, 2,
++                    [&](int i, int id) { return host[i].gate && host[i].gate == mirror(il, id); });
++                best = pick.expert;
++                most = pick.uses;
++                recent_transfer_[il] = best;
++            }
++            for (int i = 0; !fixed_dma && i < n_host; ++i) {
+                 if (host[i].gate != mirror(il, host_e[i])) continue;
+                 int uses = 0;
+                 for (int q = 0; q < n_host; ++q) uses += host_e[q] == host_e[i];
+@@ -25362,16 +25394,28 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+                 staged_il_ = -1;   // uploading into stage_ invalidates any prompt-staged layer
+                 ring_il_ = -1;
+                 drop_ring_next();
+-                g.il = il;
+-                g.n = 1;
+-                g.e[0] = best;
+-                own = best;
+-                read |= 1u << kAheadGroups;
+-                ++stats_.ahead_sent;
++                staged_expert = best;
++                const uint8_t* arrived = fixed_dma ? ahead_of(il, best, read) : nullptr;
++                if (fixed_dma) ++stats_.demand_jobs;
++                if (arrived) {
++                    ++stats_.predicted_hits;
++                } else {
++                    g.il = il;
++                    g.n = 1;
++                    g.e[0] = best;
++                    own = best;
++                    read |= 1u << kAheadGroups;
++                    ++stats_.ahead_sent;
++                    if (fixed_dma) {
++                        ++stats_.demand_h2d;
++                        ++stats_.htod_count;
++                        stats_.htod_bytes += static_cast<int64_t>(L.gu2() + L.d_bytes);
++                    }
++                }
+                 int kept = 0;
+                 for (int i = 0; i < n_host; ++i) {
+                     if (host_e[i] == best) {
+-                        cached[n_cached++] = {slot, host[i].weight, at + host[i].row, best};
++                        cached[n_cached++] = {arrived ? arrived : slot, host[i].weight, at + host[i].row, best};
+                         ++stats_.ahead_used;
+                     } else {
+                         host[kept] = host[i];
+@@ -25419,7 +25463,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+             // its uses wait for it.  When every launch waited for it, the card was still busy after the CPU's experts
+             // in three calls of four at 6 GB, 43 us on average.  The sums are added in the same order either way.
+             int own_at = n_cached;
+-            while (own >= 0 && own_at > 0 && cached[own_at - 1].e == own) --own_at;
++            while (staged_expert >= 0 && own_at > 0 && cached[own_at - 1].e == staged_expert) --own_at;
+             const size_t ff = (size_t) n_ff_exp_, q8_row = kernels::native_q8_1_bytes(n_ff_exp_);
+             // the scratch holds rows_ experts' values, and a launch's down rows stay inside one add_scaled's kSumRows
+             const int most = kernels::native_mmvq_slots_wide() ? kSlots : 8;
+@@ -25428,7 +25472,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+             for (int i0 = 0, m; i0 < n_cached; i0 += m) {
+                 // nor past the end of add_scaled()'s rows: d_'s rows from the start are the ones not added yet
+                 m = std::min({per, (i0 < own_at ? own_at : n_cached) - i0, kSumRows - i0 % kSumRows});
+-                if (i0 == own_at)
++                if (i0 == own_at && own >= 0)
+                     ck(cudaStreamWaitEvent(cs(st_), (cudaEvent_t) ahead_[kAheadGroups].up, 0), "upload ahead");
+                 kernels::MmvqSlots gate_up{}, up{}, down{};
+                 gate_up.lanes = up.lanes = down.lanes = lane_slots_;
+@@ -25547,7 +25591,7 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+             if (!pool_) maybe_prefetch_cpu_experts(L, host, n_host);
+             cpu_experts(*workers_, host, n_host, m, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_,
+                         x, limit, gelu_, cpu, aside ? nullptr : meanwhile, any_late ? late : nullptr, &wait,
+-                        situ_beta_, situ_lb_);
++                        situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport));
+         } catch (...) {
+             if (aside) try {
+                     aside_->finish();
+@@ -25560,7 +25604,9 @@ bool Engine::moe(Layer& L, int il, int n, const std::function<void()>* first) {
+         if (n_far > 0) ecard_->finish_into(cpu);
+ #endif
+         pool_reads_.clear();
+-        stats_.cpu_ms += ms_since(t0);
++        const double elapsed = ms_since(t0);
++        if (fixed_dma) overlap_[il].observe(1000. * elapsed);
++        stats_.cpu_ms += elapsed;
+     }
+     for (int h = 0; read; ++h, read >>= 1)
+         if (read & 1u) ck(cudaEventRecord((cudaEvent_t) ahead_[h].read, cs(st_)), "upload ahead");
+@@ -27328,7 +27374,7 @@ void Engine::run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n
+     }
+     cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_, hx,
+                 clamp_exp_[(size_t) il], gelu_, out, nullptr, any_late ? late : nullptr, any_late ? &wait : nullptr,
+-                situ_beta_, situ_lb_);
++                situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport));
+ }
+ 
+ void Engine::sync_st(const char* what) {
+@@ -27482,6 +27528,28 @@ bool Engine::bell_job_one(ExpertBell* bell, uint32_t seq, const float* hx, float
+ #endif
+     const Clock::time_point t0 = Clock::now();
+     if (n_host > 0) {
++        if (opt_.transport == moe_turbo::Pipeline::forecast && n_expert_ == 256 && n_layer_ == 40 &&
++            !split_ && !pool_ && !stage_uncached_ && !cold_lut_active() && il >= 0 && il < 40) {
++            if (hinted_layer_ == il && std::find(bell->e, bell->e + n, hinted_expert_) != bell->e + n)
++                ++stats_.host_correct;
++            hinted_layer_ = -1;
++            int prediction = cold_history_.advance(il, bell->e[0]);
++            if (prediction >= 0 && il + 1 < n_layer_) {
++                const Layer& next = layers_[(size_t) (il + 1)];
++                const size_t id = static_cast<size_t>(prediction);
++                if (id < next.slot.size() && !next.slot[id] && next.exp_gate && next.exp_up) {
++                    const auto* packed = mirror(il + 1, prediction);
++                    if (!packed) packed = bulk_pin_gu(il + 1, prediction);
++                    const auto* gate = packed ? packed : next.exp_gate + id * next.gu_stride;
++                    const auto* up = packed ? packed + next.gu_bytes : next.exp_up + id * next.u_stride;
++                    moe_turbo::warm_lines(gate, next.gu_bytes, 512);
++                    moe_turbo::warm_lines(up, next.u_bytes, 512);
++                    ++stats_.host_hints;
++                    hinted_layer_ = il + 1;
++                    hinted_expert_ = prediction;
++                }
++            }
++        }
+         run_cpu_experts_pool(L, il, host, n_host, rows, hx, hcpu);
+         if (in_step_ && rows > 1) ++stats_.multi_bell_serves;
+         stats_.cpu_ms += ms_since(t0);
+@@ -28981,6 +29049,25 @@ void Engine::build_mirror() {
+     size_t avail = ram_available();
+ #ifdef _WIN32
+     if (avail && !fast_headroom && !win_direct) avail -= std::min(avail, cached_file_bytes());   // as the budget counts them (load())
++#endif
++    bool partial_mirror = false;
++#ifdef _WIN32
++    if (const char* raw = std::getenv("MOE_TURBO_PIN_MIB"); raw && *raw && !opt_.lock_experts) {
++        const int mib = std::atoi(raw);
++        if (mib == 0) return;
++        if (mib > 0 && mib <= 262144 && avail > kHeadroom) {
++            const size_t cap = std::min((size_t) mib << 20, avail - kHeadroom);
++            if (total > cap) {
++                const size_t before = total;
++                if (!moe_turbo::limit_pinning(want, stride, spares, cap)) return;
++                std::fill(added.begin(), added.end(), size_t{0});
++                count_total();
++                partial_mirror = true;
++                std::fprintf(stderr, "MoE Turbo: bounded pinned experts %.0f of %.0f MiB; remaining experts use mapped pages and staged copies\n",
++                             total / 1048576., before / 1048576.);
++            }
++        }
++    }
+ #endif
+     if (avail && total + kHeadroom > avail) {   // the copies of the experts that leave for the prompt do not fit: without them, as before
+         for (size_t c = 0; c < (size_t) n_trade_; ++c) want[c].resize(want[c].size() - added[c]);
+@@ -29206,9 +29293,16 @@ void Engine::build_mirror() {
+             }
+         }
+     }
+-    // the mapping's pages of every routed expert leave the working set: the mirror has the ones outside VRAM
+-    for (const Layer& L : layers_)
+-        if (L.moe_cache) expert_bytes(L, 0, n_expert_, drop_pages);
++    // Keep unpinned host jobs resident. The CUDA gather can only dereference the pinned table.
++    for (const Layer& L : layers_) {
++        if (!L.moe_cache) continue;
++        if (partial_mirror) {
++            const size_t start = (size_t) (&L - layers_.data()) * ne;
++            expert_runs(L, n_expert_, [&](int e) { return L.slot[(size_t) e] || table[start + (size_t) e]; }, drop_pages);
++        } else {
++            expert_bytes(L, 0, n_expert_, drop_pages);
++        }
++    }
+     mirror_blocks_ = std::move(got);
+     mirror_of_ = std::move(table);
+     mirror_spare_ = std::move(spare);
+@@ -29278,7 +29372,7 @@ void Engine::build_mirror() {
+                     fetch.push_back({m, stage_ + (fetch.size() % kPicks) * ahead_stride_});
+         }
+         const char* cf = std::getenv("STRATA_POLY_CARD_FAR");
+-        const bool fits = d_far_ && opt_.batch == 0 && (size_t) fcap * ahead_stride_ <= stage_narrow_;
++        const bool fits = !partial_mirror && d_far_ && opt_.batch == 0 && (size_t) fcap * ahead_stride_ <= stage_narrow_;
+         const int groups = (int) fetch.size() / kPicks;
+         if (fits && !cf && !prior_.empty() && groups >= 2) {
+             // each group of kPicks timed on its own, after one that wakes the bus; the median
+@@ -29348,7 +29442,8 @@ void Engine::build_mirror() {
+     const bool win_skip_ahead = false;
+ #endif
+     ahead_slots_ = std::min<int>(Ahead::kSlots, (int) (stage_narrow_ / ahead_stride_ / (kAheadGroups + 1)));
+-    if ((ahead && ahead[0] == '0') || win_skip_ahead || opt_.batch > 0 || opt_.expert_swaps <= 0 || card_far_ ||
++    if ((ahead && ahead[0] == '0') || win_skip_ahead || opt_.batch > 0 ||
++        (opt_.expert_swaps <= 0 && !moe_turbo::fixed_dma(opt_.transport)) || card_far_ ||
+         !up_ || !ahead_dev_ || ahead_slots_ < 4) {
+         ahead_slots_ = 0;
+         return;
+@@ -29365,6 +29460,8 @@ void Engine::build_mirror() {
+             e = ev;
+         }
+     }
++    if (moe_turbo::fixed_dma(opt_.transport))
++        std::fprintf(stderr, "MoE Turbo: %d temporary upload slots per group, measured %.2f GB/s\n", ahead_slots_, h2d_gbps_);
+     prefetch_k_ = kAheadGuesses;   // moe_router() scores the next layer's router
+ #endif
+ }
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index caa84e0..9198fdd 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -19,6 +19,7 @@
+ #endif
+ #include "checkpoint_dtype.hpp"
+ #include "cpu_experts.hpp"
++#include "moe_turbo_pipeline.hpp"
+ #include "cuda_agg_defer_save.hpp"
+ #include "cuda_moe_agg.hpp"
+ #include "cuda_step_r64.hpp"
+@@ -153,6 +154,7 @@ inline void validate_metal_kv_block_cache_options(int max_context, int kv_reside
+ }
+ 
+ struct Options {
++    moe_turbo::Pipeline transport = moe_turbo::Pipeline::stock;
+ #if defined(STRATA_GPU_METAL)
+     bool metal_optimize = true;
+     bool metal_balanced = true;
+@@ -473,6 +475,7 @@ struct Stats {
+     int64_t deferred_experts = 0;  ///< CPU-missed experts deferred to the next MoE step by Options::defer_rank
+     int64_t multi_bell_serves = 0; ///< multi-row step() mailboxes served with CPU misses, including graph replays
+     int64_t multi_bell_deferred = 0; ///< of those, mailboxes with deferred CPU work
++    int64_t demand_jobs = 0, demand_h2d = 0, predicted_hits = 0, host_hints = 0, host_correct = 0;
+     int64_t ahead_sent = 0, ahead_used = 0;   ///< experts uploaded ahead of their layer (vram_ahead()), and run so
+     int64_t warm_pin_swaps = 0;   ///< promotions uploaded directly from the bounded pinned subset
+     int64_t tmac_cpu_experts = 0;  ///< CPU experts computed through T-MAC bit-plane LUT kernels
+@@ -3143,6 +3146,10 @@ protected:
+     int tok_ids_cap_ = 0;                ///< allocated element capacity of d_tok_ids_ / h_tok_ids_
+ 
+     Options opt_;
++    moe_turbo::ColdHistory cold_history_;
++    std::array<moe_turbo::Window, 40> overlap_{};
++    std::array<int, 40> recent_transfer_{};
++    int hinted_layer_ = -1, hinted_expert_ = -1;
+     std::unique_ptr<Shards> gg_;
+     std::unique_ptr<Shards> dg_;      ///< Options::draft_model, while the draft block is read from it
+     const Shards* block_ = nullptr;   ///< the file the draft block is in: gg_ or dg_
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index 16ea1ce..7f16157 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -326,11 +326,16 @@ void emit_ttrace_stats(const char* kind, int64_t ts_ms, double dur_ms, const str
+         "\"batch_cached\":%lld,\"batch_staged\":%lld,\"swapped_experts\":%lld,"
+         "\"ahead_sent\":%lld,\"ahead_used\":%lld,\"htod_bytes\":%lld,\"htod_count\":%lld,"
+         "\"deferred_experts\":%lld,\"multi_bell_serves\":%lld,\"multi_bell_deferred\":%lld,"
++        "\"demand_jobs\":%lld,\"demand_h2d\":%lld,\"predicted_hits\":%lld,"
++        "\"host_hints\":%lld,\"host_correct\":%lld,"
+         "\"graph_hits\":%lld,\"graph_rebuilds\":%lld,"
+         "\"cpu_ms\":%.2f,\"route_wait_ms\":%.2f,\"stage_wait_ms\":%.2f%s%s%s}\n",
+         kind, (long long) ts_ms, dur_ms, (long long) gpu_exp, (long long) cpu_exp, (long long) tmac_exp,
+         (long long) b_cached, (long long) b_staged, (long long) swapped, (long long) a_sent, (long long) a_used,
+         (long long) htod_b, (long long) htod_n, (long long) def_exp, (long long) mb_serves, (long long) mb_def,
++        (long long) (cur.demand_jobs - prev.demand_jobs), (long long) (cur.demand_h2d - prev.demand_h2d),
++        (long long) (cur.predicted_hits - prev.predicted_hits), (long long) (cur.host_hints - prev.host_hints),
++        (long long) (cur.host_correct - prev.host_correct),
+         (long long) g_hits, (long long) g_rebuilds, cpu_ms, rw_ms, sw_ms, warm,
+         (extra_fields && *extra_fields) ? "," : "", extra_fields ? extra_fields : "");
+ }
+@@ -11379,6 +11384,7 @@ int main(int argc, char** argv) {
+     }
+ #endif
+     Options o;
++    o.transport = moe_turbo::pipeline(std::getenv("MOE_TURBO_PIPELINE"));
+     CacheFlags cache;
+     bool prompt_cache_every_explicit = false;
+ #if defined(STRATA_GPU_METAL) && defined(__APPLE__) && defined(__aarch64__)

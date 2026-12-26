@@ -1,0 +1,35 @@
+diff --git a/engine/src/poly/moe_grouped.cu b/engine/src/poly/moe_grouped.cu
+index 28710c6..cc726fb 100644
+--- a/engine/src/poly/moe_grouped.cu
++++ b/engine/src/poly/moe_grouped.cu
+@@ -14,6 +14,10 @@
+ #include "strata/kernels/dp4a.hpp"
+ #include "strata/kernels/pdl.hpp"
+ #include "strata/kernels/q8_1_finite.hpp"
++#if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
++#include "moe_turbo_q4_tiles_layout.hpp"
++#include "moe_turbo_q4_tiles_policy.hpp"
++#endif
+ 
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+@@ -2095,6 +2099,8 @@ void launch_down_q3(int d_type, dim3 grid, size_t sh, cudaStream_t s,
+ #undef POLY_DN_Q3_CASE
+     launch_down<NT, MAX_CN>(d_type, grid, sh, s, table, ids, grp, down_off, d_row, hq, out, rr, n_ff, n_embd);
+ }
++
++#include "moe_turbo_q4_tiles.cuh"
+ #endif
+ 
+ }  // namespace
+@@ -2251,6 +2257,10 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
+ 
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+     static_assert(kLdsNt == 4, "CUDA kLdsNt expected 4");
++    if (try_launch_q4_tiles(gu_type, d_type, slots, a, grp, use_grp, up_off, gu_row, d_row, rr,
++                            grid_gu, grid_dn, sh_gu, sh_dn, chunk_nt, use_tile8, tiled, s)) {
++        return true;
++    }
+     if (poly_moe_fused_q3_opt_enabled()) {
+         const int nt512_ov = g_nt512_override.load(std::memory_order_relaxed);
+         const int tier = (nt512_ov < 0 && a.n_embd == 2048 && a.n_ff == 512) ? sm_nt512_tier() : 1;

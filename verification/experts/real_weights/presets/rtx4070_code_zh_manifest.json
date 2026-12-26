@@ -1,0 +1,3741 @@
+{
+  "schema_version": 1,
+  "kind": "cpu_cold_expert_real_weight_manifest",
+  "is_model_tps_estimate": false,
+  "model_contract": {
+    "num_layers": 40,
+    "experts_per_layer": 256,
+    "n_embd": 2048,
+    "n_ff": 512,
+    "top_k": 8,
+    "allowed_quant_types": [
+      "Q4_K",
+      "Q5_K",
+      "Q6_K"
+    ]
+  },
+  "generation": {
+    "seed": 20260435,
+    "target_rows": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "selection_policy": "Fixed deterministic selection per (source, rows in [1, 2, 4, 8]): up to 3 distinct (round, layer) profiles in priority order ['heavy_jobs', 'median_jobs', 'high_reuse', 'early_layer'] with min_unique_cold=2 and early_layer<=5.",
+    "total_cases": 24,
+    "deduplicated_unique_experts": 237
+  },
+  "sources": [
+    {
+      "source_name": "routed-code-01.mthot.gz",
+      "trace_sha256": "20d20aac4dd7a4a9472063f4ae0518611b246739e05385dee090a0ac1e0f4305",
+      "mthot_rounds": 173,
+      "total_entries": 130500
+    },
+    {
+      "source_name": "routed-zh-01.mthot.gz",
+      "trace_sha256": "653792f7a56c86c8dc6ce057f8d6251d177c43857fa8539cc50718a884917c3f",
+      "mthot_rounds": 206,
+      "total_entries": 132979
+    }
+  ],
+  "assumptions": [
+    {
+      "id": "mthot_aggregate_only",
+      "statement": "MTHOT logs record only per-round per-expert total occurrence count (occ) and resident bit (res). They do NOT log per-row expert ownership, within-row ordering, router gating weights, or activation tensors; true per-row routing order cannot be reconstructed from MTHOT alone."
+    },
+    {
+      "id": "synthetic_row_assignment",
+      "statement": "Per-job row assignments are deterministically synthesized from exact MTHOT (idx, multiplicity) counts using least-loaded bin balancing with a fixed seed, guaranteeing zero duplicate experts within any row, exact per-expert multiplicity conservation, row load <= top_k, and non-decreasing row order for cpu_experts()."
+    },
+    {
+      "id": "synthetic_activations_and_router_weights",
+      "statement": "Input activations x[rows, n_embd] and positive router weights are deterministically synthesized via platform-independent SplitMix64 from case activation_seed. They validate real GGUF weight layouts and kernel arithmetic on trace-derived shapes, not live hidden-state distributions."
+    },
+    {
+      "id": "sampled_subset_32gb_budget",
+      "statement": "Only a bounded subset of fixed layers and rounds is sampled per manifest so page-warmed GGUF weight pages stay well under 32 GiB host RAM without NVMe paging."
+    },
+    {
+      "id": "microbench_not_model_tps",
+      "statement": "Timing results produced from this manifest measure isolated CPU cold-expert compute and worker scheduling only, and MUST NOT be reported or extrapolated as end-to-end model decode tok/s."
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "code_01_r1_p0_l24_heavy_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 0,
+      "layer": 24,
+      "rows": 1,
+      "profile": "heavy_jobs",
+      "activation_seed": 3046480184555311865,
+      "unique_experts": 8,
+      "total_jobs": 8,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 6178,
+          "expert": 34,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6185,
+          "expert": 41,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6223,
+          "expert": 79,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6228,
+          "expert": 84,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6252,
+          "expert": 108,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6329,
+          "expert": 185,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6372,
+          "expert": 228,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6386,
+          "expert": 242,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 6178,
+          "expert": 34
+        },
+        {
+          "row": 0,
+          "idx": 6185,
+          "expert": 41
+        },
+        {
+          "row": 0,
+          "idx": 6223,
+          "expert": 79
+        },
+        {
+          "row": 0,
+          "idx": 6228,
+          "expert": 84
+        },
+        {
+          "row": 0,
+          "idx": 6252,
+          "expert": 108
+        },
+        {
+          "row": 0,
+          "idx": 6329,
+          "expert": 185
+        },
+        {
+          "row": 0,
+          "idx": 6372,
+          "expert": 228
+        },
+        {
+          "row": 0,
+          "idx": 6386,
+          "expert": 242
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r1_p33_l27_median_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 33,
+      "layer": 27,
+      "rows": 1,
+      "profile": "median_jobs",
+      "activation_seed": 6124904645011681382,
+      "unique_experts": 4,
+      "total_jobs": 4,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 6936,
+          "expert": 24,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6942,
+          "expert": 30,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6960,
+          "expert": 48,
+          "multiplicity": 1
+        },
+        {
+          "idx": 7138,
+          "expert": 226,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 6936,
+          "expert": 24
+        },
+        {
+          "row": 0,
+          "idx": 6942,
+          "expert": 30
+        },
+        {
+          "row": 0,
+          "idx": 6960,
+          "expert": 48
+        },
+        {
+          "row": 0,
+          "idx": 7138,
+          "expert": 226
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r1_p0_l05_early_layer",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 0,
+      "layer": 5,
+      "rows": 1,
+      "profile": "early_layer",
+      "activation_seed": 1531276034317089543,
+      "unique_experts": 6,
+      "total_jobs": 6,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 1304,
+          "expert": 24,
+          "multiplicity": 1
+        },
+        {
+          "idx": 1383,
+          "expert": 103,
+          "multiplicity": 1
+        },
+        {
+          "idx": 1435,
+          "expert": 155,
+          "multiplicity": 1
+        },
+        {
+          "idx": 1479,
+          "expert": 199,
+          "multiplicity": 1
+        },
+        {
+          "idx": 1501,
+          "expert": 221,
+          "multiplicity": 1
+        },
+        {
+          "idx": 1526,
+          "expert": 246,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 1304,
+          "expert": 24
+        },
+        {
+          "row": 0,
+          "idx": 1383,
+          "expert": 103
+        },
+        {
+          "row": 0,
+          "idx": 1435,
+          "expert": 155
+        },
+        {
+          "row": 0,
+          "idx": 1479,
+          "expert": 199
+        },
+        {
+          "row": 0,
+          "idx": 1501,
+          "expert": 221
+        },
+        {
+          "row": 0,
+          "idx": 1526,
+          "expert": 246
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r2_p164_l39_heavy_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 164,
+      "layer": 39,
+      "rows": 2,
+      "profile": "heavy_jobs",
+      "activation_seed": 5690893286227648375,
+      "unique_experts": 16,
+      "total_jobs": 16,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 9998,
+          "expert": 14,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10000,
+          "expert": 16,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10044,
+          "expert": 60,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10051,
+          "expert": 67,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10070,
+          "expert": 86,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10084,
+          "expert": 100,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10087,
+          "expert": 103,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10091,
+          "expert": 107,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10114,
+          "expert": 130,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10145,
+          "expert": 161,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10148,
+          "expert": 164,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10168,
+          "expert": 184,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10183,
+          "expert": 199,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10211,
+          "expert": 227,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10222,
+          "expert": 238,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10238,
+          "expert": 254,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 10000,
+          "expert": 16
+        },
+        {
+          "row": 0,
+          "idx": 10051,
+          "expert": 67
+        },
+        {
+          "row": 0,
+          "idx": 10084,
+          "expert": 100
+        },
+        {
+          "row": 0,
+          "idx": 10087,
+          "expert": 103
+        },
+        {
+          "row": 0,
+          "idx": 10114,
+          "expert": 130
+        },
+        {
+          "row": 0,
+          "idx": 10148,
+          "expert": 164
+        },
+        {
+          "row": 0,
+          "idx": 10211,
+          "expert": 227
+        },
+        {
+          "row": 0,
+          "idx": 10222,
+          "expert": 238
+        },
+        {
+          "row": 1,
+          "idx": 9998,
+          "expert": 14
+        },
+        {
+          "row": 1,
+          "idx": 10044,
+          "expert": 60
+        },
+        {
+          "row": 1,
+          "idx": 10070,
+          "expert": 86
+        },
+        {
+          "row": 1,
+          "idx": 10091,
+          "expert": 107
+        },
+        {
+          "row": 1,
+          "idx": 10145,
+          "expert": 161
+        },
+        {
+          "row": 1,
+          "idx": 10168,
+          "expert": 184
+        },
+        {
+          "row": 1,
+          "idx": 10183,
+          "expert": 199
+        },
+        {
+          "row": 1,
+          "idx": 10238,
+          "expert": 254
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r2_p64_l34_median_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 64,
+      "layer": 34,
+      "rows": 2,
+      "profile": "median_jobs",
+      "activation_seed": 8726339274373858637,
+      "unique_experts": 3,
+      "total_jobs": 6,
+      "max_multiplicity": 2,
+      "experts": [
+        {
+          "idx": 8732,
+          "expert": 28,
+          "multiplicity": 2
+        },
+        {
+          "idx": 8850,
+          "expert": 146,
+          "multiplicity": 2
+        },
+        {
+          "idx": 8936,
+          "expert": 232,
+          "multiplicity": 2
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 8732,
+          "expert": 28
+        },
+        {
+          "row": 0,
+          "idx": 8850,
+          "expert": 146
+        },
+        {
+          "row": 0,
+          "idx": 8936,
+          "expert": 232
+        },
+        {
+          "row": 1,
+          "idx": 8732,
+          "expert": 28
+        },
+        {
+          "row": 1,
+          "idx": 8850,
+          "expert": 146
+        },
+        {
+          "row": 1,
+          "idx": 8936,
+          "expert": 232
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r2_p139_l36_high_reuse",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 139,
+      "layer": 36,
+      "rows": 2,
+      "profile": "high_reuse",
+      "activation_seed": 4864521372350649817,
+      "unique_experts": 6,
+      "total_jobs": 12,
+      "max_multiplicity": 2,
+      "experts": [
+        {
+          "idx": 9229,
+          "expert": 13,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9308,
+          "expert": 92,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9335,
+          "expert": 119,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9345,
+          "expert": 129,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9430,
+          "expert": 214,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9458,
+          "expert": 242,
+          "multiplicity": 2
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 9229,
+          "expert": 13
+        },
+        {
+          "row": 0,
+          "idx": 9308,
+          "expert": 92
+        },
+        {
+          "row": 0,
+          "idx": 9335,
+          "expert": 119
+        },
+        {
+          "row": 0,
+          "idx": 9345,
+          "expert": 129
+        },
+        {
+          "row": 0,
+          "idx": 9430,
+          "expert": 214
+        },
+        {
+          "row": 0,
+          "idx": 9458,
+          "expert": 242
+        },
+        {
+          "row": 1,
+          "idx": 9229,
+          "expert": 13
+        },
+        {
+          "row": 1,
+          "idx": 9308,
+          "expert": 92
+        },
+        {
+          "row": 1,
+          "idx": 9335,
+          "expert": 119
+        },
+        {
+          "row": 1,
+          "idx": 9345,
+          "expert": 129
+        },
+        {
+          "row": 1,
+          "idx": 9430,
+          "expert": 214
+        },
+        {
+          "row": 1,
+          "idx": 9458,
+          "expert": 242
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r4_p1_l38_heavy_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 1,
+      "layer": 38,
+      "rows": 4,
+      "profile": "heavy_jobs",
+      "activation_seed": 611112131513608610,
+      "unique_experts": 26,
+      "total_jobs": 32,
+      "max_multiplicity": 3,
+      "experts": [
+        {
+          "idx": 9733,
+          "expert": 5,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9735,
+          "expert": 7,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9739,
+          "expert": 11,
+          "multiplicity": 3
+        },
+        {
+          "idx": 9751,
+          "expert": 23,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9766,
+          "expert": 38,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9777,
+          "expert": 49,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9780,
+          "expert": 52,
+          "multiplicity": 3
+        },
+        {
+          "idx": 9798,
+          "expert": 70,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9814,
+          "expert": 86,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9832,
+          "expert": 104,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9834,
+          "expert": 106,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9860,
+          "expert": 132,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9873,
+          "expert": 145,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9880,
+          "expert": 152,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9887,
+          "expert": 159,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9904,
+          "expert": 176,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9921,
+          "expert": 193,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9924,
+          "expert": 196,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9932,
+          "expert": 204,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9939,
+          "expert": 211,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9940,
+          "expert": 212,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9942,
+          "expert": 214,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9943,
+          "expert": 215,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9946,
+          "expert": 218,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9948,
+          "expert": 220,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9949,
+          "expert": 221,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 9733,
+          "expert": 5
+        },
+        {
+          "row": 0,
+          "idx": 9739,
+          "expert": 11
+        },
+        {
+          "row": 0,
+          "idx": 9780,
+          "expert": 52
+        },
+        {
+          "row": 0,
+          "idx": 9798,
+          "expert": 70
+        },
+        {
+          "row": 0,
+          "idx": 9880,
+          "expert": 152
+        },
+        {
+          "row": 0,
+          "idx": 9887,
+          "expert": 159
+        },
+        {
+          "row": 0,
+          "idx": 9939,
+          "expert": 211
+        },
+        {
+          "row": 0,
+          "idx": 9948,
+          "expert": 220
+        },
+        {
+          "row": 1,
+          "idx": 9739,
+          "expert": 11
+        },
+        {
+          "row": 1,
+          "idx": 9777,
+          "expert": 49
+        },
+        {
+          "row": 1,
+          "idx": 9780,
+          "expert": 52
+        },
+        {
+          "row": 1,
+          "idx": 9832,
+          "expert": 104
+        },
+        {
+          "row": 1,
+          "idx": 9860,
+          "expert": 132
+        },
+        {
+          "row": 1,
+          "idx": 9904,
+          "expert": 176
+        },
+        {
+          "row": 1,
+          "idx": 9932,
+          "expert": 204
+        },
+        {
+          "row": 1,
+          "idx": 9949,
+          "expert": 221
+        },
+        {
+          "row": 2,
+          "idx": 9735,
+          "expert": 7
+        },
+        {
+          "row": 2,
+          "idx": 9766,
+          "expert": 38
+        },
+        {
+          "row": 2,
+          "idx": 9780,
+          "expert": 52
+        },
+        {
+          "row": 2,
+          "idx": 9814,
+          "expert": 86
+        },
+        {
+          "row": 2,
+          "idx": 9873,
+          "expert": 145
+        },
+        {
+          "row": 2,
+          "idx": 9924,
+          "expert": 196
+        },
+        {
+          "row": 2,
+          "idx": 9940,
+          "expert": 212
+        },
+        {
+          "row": 2,
+          "idx": 9946,
+          "expert": 218
+        },
+        {
+          "row": 3,
+          "idx": 9739,
+          "expert": 11
+        },
+        {
+          "row": 3,
+          "idx": 9751,
+          "expert": 23
+        },
+        {
+          "row": 3,
+          "idx": 9766,
+          "expert": 38
+        },
+        {
+          "row": 3,
+          "idx": 9777,
+          "expert": 49
+        },
+        {
+          "row": 3,
+          "idx": 9834,
+          "expert": 106
+        },
+        {
+          "row": 3,
+          "idx": 9921,
+          "expert": 193
+        },
+        {
+          "row": 3,
+          "idx": 9942,
+          "expert": 214
+        },
+        {
+          "row": 3,
+          "idx": 9943,
+          "expert": 215
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r4_p6_l10_median_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 6,
+      "layer": 10,
+      "rows": 4,
+      "profile": "median_jobs",
+      "activation_seed": 8116773008448285165,
+      "unique_experts": 6,
+      "total_jobs": 9,
+      "max_multiplicity": 2,
+      "experts": [
+        {
+          "idx": 2604,
+          "expert": 44,
+          "multiplicity": 2
+        },
+        {
+          "idx": 2606,
+          "expert": 46,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2631,
+          "expert": 71,
+          "multiplicity": 2
+        },
+        {
+          "idx": 2650,
+          "expert": 90,
+          "multiplicity": 2
+        },
+        {
+          "idx": 2680,
+          "expert": 120,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2695,
+          "expert": 135,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 2604,
+          "expert": 44
+        },
+        {
+          "row": 0,
+          "idx": 2606,
+          "expert": 46
+        },
+        {
+          "row": 1,
+          "idx": 2631,
+          "expert": 71
+        },
+        {
+          "row": 1,
+          "idx": 2650,
+          "expert": 90
+        },
+        {
+          "row": 1,
+          "idx": 2695,
+          "expert": 135
+        },
+        {
+          "row": 2,
+          "idx": 2631,
+          "expert": 71
+        },
+        {
+          "row": 2,
+          "idx": 2650,
+          "expert": 90
+        },
+        {
+          "row": 3,
+          "idx": 2604,
+          "expert": 44
+        },
+        {
+          "row": 3,
+          "idx": 2680,
+          "expert": 120
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r4_p3_l19_high_reuse",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 3,
+      "layer": 19,
+      "rows": 4,
+      "profile": "high_reuse",
+      "activation_seed": 6853370706091622474,
+      "unique_experts": 5,
+      "total_jobs": 16,
+      "max_multiplicity": 4,
+      "experts": [
+        {
+          "idx": 4905,
+          "expert": 41,
+          "multiplicity": 4
+        },
+        {
+          "idx": 4908,
+          "expert": 44,
+          "multiplicity": 4
+        },
+        {
+          "idx": 4995,
+          "expert": 131,
+          "multiplicity": 4
+        },
+        {
+          "idx": 5072,
+          "expert": 208,
+          "multiplicity": 2
+        },
+        {
+          "idx": 5075,
+          "expert": 211,
+          "multiplicity": 2
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 4905,
+          "expert": 41
+        },
+        {
+          "row": 0,
+          "idx": 4908,
+          "expert": 44
+        },
+        {
+          "row": 0,
+          "idx": 4995,
+          "expert": 131
+        },
+        {
+          "row": 0,
+          "idx": 5072,
+          "expert": 208
+        },
+        {
+          "row": 1,
+          "idx": 4905,
+          "expert": 41
+        },
+        {
+          "row": 1,
+          "idx": 4908,
+          "expert": 44
+        },
+        {
+          "row": 1,
+          "idx": 4995,
+          "expert": 131
+        },
+        {
+          "row": 1,
+          "idx": 5072,
+          "expert": 208
+        },
+        {
+          "row": 2,
+          "idx": 4905,
+          "expert": 41
+        },
+        {
+          "row": 2,
+          "idx": 4908,
+          "expert": 44
+        },
+        {
+          "row": 2,
+          "idx": 4995,
+          "expert": 131
+        },
+        {
+          "row": 2,
+          "idx": 5075,
+          "expert": 211
+        },
+        {
+          "row": 3,
+          "idx": 4905,
+          "expert": 41
+        },
+        {
+          "row": 3,
+          "idx": 4908,
+          "expert": 44
+        },
+        {
+          "row": 3,
+          "idx": 4995,
+          "expert": 131
+        },
+        {
+          "row": 3,
+          "idx": 5075,
+          "expert": 211
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r8_p123_l39_heavy_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 123,
+      "layer": 39,
+      "rows": 8,
+      "profile": "heavy_jobs",
+      "activation_seed": 832332507368129436,
+      "unique_experts": 36,
+      "total_jobs": 55,
+      "max_multiplicity": 4,
+      "experts": [
+        {
+          "idx": 9994,
+          "expert": 10,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9995,
+          "expert": 11,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10013,
+          "expert": 29,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10034,
+          "expert": 50,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10039,
+          "expert": 55,
+          "multiplicity": 3
+        },
+        {
+          "idx": 10049,
+          "expert": 65,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10053,
+          "expert": 69,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10061,
+          "expert": 77,
+          "multiplicity": 3
+        },
+        {
+          "idx": 10064,
+          "expert": 80,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10065,
+          "expert": 81,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10066,
+          "expert": 82,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10071,
+          "expert": 87,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10074,
+          "expert": 90,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10079,
+          "expert": 95,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10080,
+          "expert": 96,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10092,
+          "expert": 108,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10107,
+          "expert": 123,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10108,
+          "expert": 124,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10115,
+          "expert": 131,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10120,
+          "expert": 136,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10122,
+          "expert": 138,
+          "multiplicity": 3
+        },
+        {
+          "idx": 10130,
+          "expert": 146,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10131,
+          "expert": 147,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10135,
+          "expert": 151,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10146,
+          "expert": 162,
+          "multiplicity": 3
+        },
+        {
+          "idx": 10150,
+          "expert": 166,
+          "multiplicity": 4
+        },
+        {
+          "idx": 10151,
+          "expert": 167,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10156,
+          "expert": 172,
+          "multiplicity": 3
+        },
+        {
+          "idx": 10157,
+          "expert": 173,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10162,
+          "expert": 178,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10194,
+          "expert": 210,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10200,
+          "expert": 216,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10202,
+          "expert": 218,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10203,
+          "expert": 219,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10206,
+          "expert": 222,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10222,
+          "expert": 238,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 10039,
+          "expert": 55
+        },
+        {
+          "row": 0,
+          "idx": 10061,
+          "expert": 77
+        },
+        {
+          "row": 0,
+          "idx": 10064,
+          "expert": 80
+        },
+        {
+          "row": 0,
+          "idx": 10120,
+          "expert": 136
+        },
+        {
+          "row": 0,
+          "idx": 10156,
+          "expert": 172
+        },
+        {
+          "row": 0,
+          "idx": 10194,
+          "expert": 210
+        },
+        {
+          "row": 0,
+          "idx": 10200,
+          "expert": 216
+        },
+        {
+          "row": 1,
+          "idx": 10013,
+          "expert": 29
+        },
+        {
+          "row": 1,
+          "idx": 10065,
+          "expert": 81
+        },
+        {
+          "row": 1,
+          "idx": 10115,
+          "expert": 131
+        },
+        {
+          "row": 1,
+          "idx": 10122,
+          "expert": 138
+        },
+        {
+          "row": 1,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 1,
+          "idx": 10150,
+          "expert": 166
+        },
+        {
+          "row": 2,
+          "idx": 10034,
+          "expert": 50
+        },
+        {
+          "row": 2,
+          "idx": 10061,
+          "expert": 77
+        },
+        {
+          "row": 2,
+          "idx": 10135,
+          "expert": 151
+        },
+        {
+          "row": 2,
+          "idx": 10150,
+          "expert": 166
+        },
+        {
+          "row": 2,
+          "idx": 10151,
+          "expert": 167
+        },
+        {
+          "row": 2,
+          "idx": 10156,
+          "expert": 172
+        },
+        {
+          "row": 2,
+          "idx": 10202,
+          "expert": 218
+        },
+        {
+          "row": 3,
+          "idx": 10053,
+          "expert": 69
+        },
+        {
+          "row": 3,
+          "idx": 10092,
+          "expert": 108
+        },
+        {
+          "row": 3,
+          "idx": 10108,
+          "expert": 124
+        },
+        {
+          "row": 3,
+          "idx": 10122,
+          "expert": 138
+        },
+        {
+          "row": 3,
+          "idx": 10150,
+          "expert": 166
+        },
+        {
+          "row": 3,
+          "idx": 10162,
+          "expert": 178
+        },
+        {
+          "row": 3,
+          "idx": 10194,
+          "expert": 210
+        },
+        {
+          "row": 4,
+          "idx": 9995,
+          "expert": 11
+        },
+        {
+          "row": 4,
+          "idx": 10039,
+          "expert": 55
+        },
+        {
+          "row": 4,
+          "idx": 10074,
+          "expert": 90
+        },
+        {
+          "row": 4,
+          "idx": 10079,
+          "expert": 95
+        },
+        {
+          "row": 4,
+          "idx": 10135,
+          "expert": 151
+        },
+        {
+          "row": 4,
+          "idx": 10146,
+          "expert": 162
+        },
+        {
+          "row": 4,
+          "idx": 10222,
+          "expert": 238
+        },
+        {
+          "row": 5,
+          "idx": 10071,
+          "expert": 87
+        },
+        {
+          "row": 5,
+          "idx": 10107,
+          "expert": 123
+        },
+        {
+          "row": 5,
+          "idx": 10108,
+          "expert": 124
+        },
+        {
+          "row": 5,
+          "idx": 10146,
+          "expert": 162
+        },
+        {
+          "row": 5,
+          "idx": 10150,
+          "expert": 166
+        },
+        {
+          "row": 5,
+          "idx": 10156,
+          "expert": 172
+        },
+        {
+          "row": 5,
+          "idx": 10203,
+          "expert": 219
+        },
+        {
+          "row": 6,
+          "idx": 10061,
+          "expert": 77
+        },
+        {
+          "row": 6,
+          "idx": 10066,
+          "expert": 82
+        },
+        {
+          "row": 6,
+          "idx": 10074,
+          "expert": 90
+        },
+        {
+          "row": 6,
+          "idx": 10115,
+          "expert": 131
+        },
+        {
+          "row": 6,
+          "idx": 10122,
+          "expert": 138
+        },
+        {
+          "row": 6,
+          "idx": 10131,
+          "expert": 147
+        },
+        {
+          "row": 6,
+          "idx": 10206,
+          "expert": 222
+        },
+        {
+          "row": 7,
+          "idx": 9994,
+          "expert": 10
+        },
+        {
+          "row": 7,
+          "idx": 10013,
+          "expert": 29
+        },
+        {
+          "row": 7,
+          "idx": 10039,
+          "expert": 55
+        },
+        {
+          "row": 7,
+          "idx": 10049,
+          "expert": 65
+        },
+        {
+          "row": 7,
+          "idx": 10080,
+          "expert": 96
+        },
+        {
+          "row": 7,
+          "idx": 10146,
+          "expert": 162
+        },
+        {
+          "row": 7,
+          "idx": 10157,
+          "expert": 173
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r8_p130_l15_median_jobs",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 130,
+      "layer": 15,
+      "rows": 8,
+      "profile": "median_jobs",
+      "activation_seed": 7962923396340763182,
+      "unique_experts": 11,
+      "total_jobs": 11,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 3852,
+          "expert": 12,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3854,
+          "expert": 14,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3891,
+          "expert": 51,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3904,
+          "expert": 64,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3917,
+          "expert": 77,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3924,
+          "expert": 84,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3945,
+          "expert": 105,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3961,
+          "expert": 121,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3977,
+          "expert": 137,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4005,
+          "expert": 165,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4094,
+          "expert": 254,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 3904,
+          "expert": 64
+        },
+        {
+          "row": 0,
+          "idx": 4094,
+          "expert": 254
+        },
+        {
+          "row": 1,
+          "idx": 3917,
+          "expert": 77
+        },
+        {
+          "row": 2,
+          "idx": 3961,
+          "expert": 121
+        },
+        {
+          "row": 2,
+          "idx": 3977,
+          "expert": 137
+        },
+        {
+          "row": 3,
+          "idx": 3924,
+          "expert": 84
+        },
+        {
+          "row": 4,
+          "idx": 3854,
+          "expert": 14
+        },
+        {
+          "row": 5,
+          "idx": 3945,
+          "expert": 105
+        },
+        {
+          "row": 6,
+          "idx": 3891,
+          "expert": 51
+        },
+        {
+          "row": 7,
+          "idx": 3852,
+          "expert": 12
+        },
+        {
+          "row": 7,
+          "idx": 4005,
+          "expert": 165
+        }
+      ]
+    },
+    {
+      "case_id": "code_01_r8_p123_l02_high_reuse",
+      "source_name": "routed-code-01.mthot.gz",
+      "round_index": 123,
+      "layer": 2,
+      "rows": 8,
+      "profile": "high_reuse",
+      "activation_seed": 4219373960571540748,
+      "unique_experts": 8,
+      "total_jobs": 16,
+      "max_multiplicity": 4,
+      "experts": [
+        {
+          "idx": 587,
+          "expert": 75,
+          "multiplicity": 1
+        },
+        {
+          "idx": 593,
+          "expert": 81,
+          "multiplicity": 1
+        },
+        {
+          "idx": 661,
+          "expert": 149,
+          "multiplicity": 3
+        },
+        {
+          "idx": 668,
+          "expert": 156,
+          "multiplicity": 1
+        },
+        {
+          "idx": 674,
+          "expert": 162,
+          "multiplicity": 2
+        },
+        {
+          "idx": 680,
+          "expert": 168,
+          "multiplicity": 1
+        },
+        {
+          "idx": 686,
+          "expert": 174,
+          "multiplicity": 3
+        },
+        {
+          "idx": 724,
+          "expert": 212,
+          "multiplicity": 4
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 661,
+          "expert": 149
+        },
+        {
+          "row": 0,
+          "idx": 686,
+          "expert": 174
+        },
+        {
+          "row": 1,
+          "idx": 661,
+          "expert": 149
+        },
+        {
+          "row": 1,
+          "idx": 674,
+          "expert": 162
+        },
+        {
+          "row": 2,
+          "idx": 661,
+          "expert": 149
+        },
+        {
+          "row": 2,
+          "idx": 668,
+          "expert": 156
+        },
+        {
+          "row": 3,
+          "idx": 680,
+          "expert": 168
+        },
+        {
+          "row": 3,
+          "idx": 724,
+          "expert": 212
+        },
+        {
+          "row": 4,
+          "idx": 674,
+          "expert": 162
+        },
+        {
+          "row": 4,
+          "idx": 724,
+          "expert": 212
+        },
+        {
+          "row": 5,
+          "idx": 593,
+          "expert": 81
+        },
+        {
+          "row": 5,
+          "idx": 724,
+          "expert": 212
+        },
+        {
+          "row": 6,
+          "idx": 686,
+          "expert": 174
+        },
+        {
+          "row": 6,
+          "idx": 724,
+          "expert": 212
+        },
+        {
+          "row": 7,
+          "idx": 587,
+          "expert": 75
+        },
+        {
+          "row": 7,
+          "idx": 686,
+          "expert": 174
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r1_p0_l24_heavy_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 0,
+      "layer": 24,
+      "rows": 1,
+      "profile": "heavy_jobs",
+      "activation_seed": 5192473434279350916,
+      "unique_experts": 8,
+      "total_jobs": 8,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 6185,
+          "expert": 41,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6223,
+          "expert": 79,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6228,
+          "expert": 84,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6252,
+          "expert": 108,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6258,
+          "expert": 114,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6263,
+          "expert": 119,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6341,
+          "expert": 197,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6386,
+          "expert": 242,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 6185,
+          "expert": 41
+        },
+        {
+          "row": 0,
+          "idx": 6223,
+          "expert": 79
+        },
+        {
+          "row": 0,
+          "idx": 6228,
+          "expert": 84
+        },
+        {
+          "row": 0,
+          "idx": 6252,
+          "expert": 108
+        },
+        {
+          "row": 0,
+          "idx": 6258,
+          "expert": 114
+        },
+        {
+          "row": 0,
+          "idx": 6263,
+          "expert": 119
+        },
+        {
+          "row": 0,
+          "idx": 6341,
+          "expert": 197
+        },
+        {
+          "row": 0,
+          "idx": 6386,
+          "expert": 242
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r1_p182_l18_median_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 182,
+      "layer": 18,
+      "rows": 1,
+      "profile": "median_jobs",
+      "activation_seed": 6751451871825824508,
+      "unique_experts": 3,
+      "total_jobs": 3,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 4767,
+          "expert": 159,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4803,
+          "expert": 195,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4860,
+          "expert": 252,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 4767,
+          "expert": 159
+        },
+        {
+          "row": 0,
+          "idx": 4803,
+          "expert": 195
+        },
+        {
+          "row": 0,
+          "idx": 4860,
+          "expert": 252
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r1_p118_l00_early_layer",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 118,
+      "layer": 0,
+      "rows": 1,
+      "profile": "early_layer",
+      "activation_seed": 7664942927512406416,
+      "unique_experts": 7,
+      "total_jobs": 7,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 12,
+          "expert": 12,
+          "multiplicity": 1
+        },
+        {
+          "idx": 84,
+          "expert": 84,
+          "multiplicity": 1
+        },
+        {
+          "idx": 107,
+          "expert": 107,
+          "multiplicity": 1
+        },
+        {
+          "idx": 134,
+          "expert": 134,
+          "multiplicity": 1
+        },
+        {
+          "idx": 136,
+          "expert": 136,
+          "multiplicity": 1
+        },
+        {
+          "idx": 157,
+          "expert": 157,
+          "multiplicity": 1
+        },
+        {
+          "idx": 253,
+          "expert": 253,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 12,
+          "expert": 12
+        },
+        {
+          "row": 0,
+          "idx": 84,
+          "expert": 84
+        },
+        {
+          "row": 0,
+          "idx": 107,
+          "expert": 107
+        },
+        {
+          "row": 0,
+          "idx": 134,
+          "expert": 134
+        },
+        {
+          "row": 0,
+          "idx": 136,
+          "expert": 136
+        },
+        {
+          "row": 0,
+          "idx": 157,
+          "expert": 157
+        },
+        {
+          "row": 0,
+          "idx": 253,
+          "expert": 253
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r2_p7_l39_heavy_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 7,
+      "layer": 39,
+      "rows": 2,
+      "profile": "heavy_jobs",
+      "activation_seed": 804860976935216442,
+      "unique_experts": 16,
+      "total_jobs": 16,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 9986,
+          "expert": 2,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9997,
+          "expert": 13,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10015,
+          "expert": 31,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10032,
+          "expert": 48,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10048,
+          "expert": 64,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10070,
+          "expert": 86,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10076,
+          "expert": 92,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10100,
+          "expert": 116,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10129,
+          "expert": 145,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10135,
+          "expert": 151,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10170,
+          "expert": 186,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10178,
+          "expert": 194,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10179,
+          "expert": 195,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10210,
+          "expert": 226,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10219,
+          "expert": 235,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10228,
+          "expert": 244,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 9986,
+          "expert": 2
+        },
+        {
+          "row": 0,
+          "idx": 10015,
+          "expert": 31
+        },
+        {
+          "row": 0,
+          "idx": 10070,
+          "expert": 86
+        },
+        {
+          "row": 0,
+          "idx": 10100,
+          "expert": 116
+        },
+        {
+          "row": 0,
+          "idx": 10129,
+          "expert": 145
+        },
+        {
+          "row": 0,
+          "idx": 10178,
+          "expert": 194
+        },
+        {
+          "row": 0,
+          "idx": 10210,
+          "expert": 226
+        },
+        {
+          "row": 0,
+          "idx": 10219,
+          "expert": 235
+        },
+        {
+          "row": 1,
+          "idx": 9997,
+          "expert": 13
+        },
+        {
+          "row": 1,
+          "idx": 10032,
+          "expert": 48
+        },
+        {
+          "row": 1,
+          "idx": 10048,
+          "expert": 64
+        },
+        {
+          "row": 1,
+          "idx": 10076,
+          "expert": 92
+        },
+        {
+          "row": 1,
+          "idx": 10135,
+          "expert": 151
+        },
+        {
+          "row": 1,
+          "idx": 10170,
+          "expert": 186
+        },
+        {
+          "row": 1,
+          "idx": 10179,
+          "expert": 195
+        },
+        {
+          "row": 1,
+          "idx": 10228,
+          "expert": 244
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r2_p60_l09_median_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 60,
+      "layer": 9,
+      "rows": 2,
+      "profile": "median_jobs",
+      "activation_seed": 2158621734801165295,
+      "unique_experts": 5,
+      "total_jobs": 5,
+      "max_multiplicity": 1,
+      "experts": [
+        {
+          "idx": 2353,
+          "expert": 49,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2446,
+          "expert": 142,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2491,
+          "expert": 187,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2494,
+          "expert": 190,
+          "multiplicity": 1
+        },
+        {
+          "idx": 2547,
+          "expert": 243,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 2353,
+          "expert": 49
+        },
+        {
+          "row": 0,
+          "idx": 2491,
+          "expert": 187
+        },
+        {
+          "row": 0,
+          "idx": 2547,
+          "expert": 243
+        },
+        {
+          "row": 1,
+          "idx": 2446,
+          "expert": 142
+        },
+        {
+          "row": 1,
+          "idx": 2494,
+          "expert": 190
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r2_p14_l26_high_reuse",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 14,
+      "layer": 26,
+      "rows": 2,
+      "profile": "high_reuse",
+      "activation_seed": 3961482748480060664,
+      "unique_experts": 7,
+      "total_jobs": 14,
+      "max_multiplicity": 2,
+      "experts": [
+        {
+          "idx": 6681,
+          "expert": 25,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6686,
+          "expert": 30,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6735,
+          "expert": 79,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6753,
+          "expert": 97,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6797,
+          "expert": 141,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6843,
+          "expert": 187,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6864,
+          "expert": 208,
+          "multiplicity": 2
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 6681,
+          "expert": 25
+        },
+        {
+          "row": 0,
+          "idx": 6686,
+          "expert": 30
+        },
+        {
+          "row": 0,
+          "idx": 6735,
+          "expert": 79
+        },
+        {
+          "row": 0,
+          "idx": 6753,
+          "expert": 97
+        },
+        {
+          "row": 0,
+          "idx": 6797,
+          "expert": 141
+        },
+        {
+          "row": 0,
+          "idx": 6843,
+          "expert": 187
+        },
+        {
+          "row": 0,
+          "idx": 6864,
+          "expert": 208
+        },
+        {
+          "row": 1,
+          "idx": 6681,
+          "expert": 25
+        },
+        {
+          "row": 1,
+          "idx": 6686,
+          "expert": 30
+        },
+        {
+          "row": 1,
+          "idx": 6735,
+          "expert": 79
+        },
+        {
+          "row": 1,
+          "idx": 6753,
+          "expert": 97
+        },
+        {
+          "row": 1,
+          "idx": 6797,
+          "expert": 141
+        },
+        {
+          "row": 1,
+          "idx": 6843,
+          "expert": 187
+        },
+        {
+          "row": 1,
+          "idx": 6864,
+          "expert": 208
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r4_p22_l36_heavy_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 22,
+      "layer": 36,
+      "rows": 4,
+      "profile": "heavy_jobs",
+      "activation_seed": 8287881716518271460,
+      "unique_experts": 19,
+      "total_jobs": 32,
+      "max_multiplicity": 4,
+      "experts": [
+        {
+          "idx": 9224,
+          "expert": 8,
+          "multiplicity": 3
+        },
+        {
+          "idx": 9230,
+          "expert": 14,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9234,
+          "expert": 18,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9239,
+          "expert": 23,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9246,
+          "expert": 30,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9267,
+          "expert": 51,
+          "multiplicity": 2
+        },
+        {
+          "idx": 9291,
+          "expert": 75,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9292,
+          "expert": 76,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9295,
+          "expert": 79,
+          "multiplicity": 3
+        },
+        {
+          "idx": 9302,
+          "expert": 86,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9344,
+          "expert": 128,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9347,
+          "expert": 131,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9365,
+          "expert": 149,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9386,
+          "expert": 170,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9389,
+          "expert": 173,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9396,
+          "expert": 180,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9402,
+          "expert": 186,
+          "multiplicity": 3
+        },
+        {
+          "idx": 9404,
+          "expert": 188,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9468,
+          "expert": 252,
+          "multiplicity": 4
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 9224,
+          "expert": 8
+        },
+        {
+          "row": 0,
+          "idx": 9230,
+          "expert": 14
+        },
+        {
+          "row": 0,
+          "idx": 9239,
+          "expert": 23
+        },
+        {
+          "row": 0,
+          "idx": 9246,
+          "expert": 30
+        },
+        {
+          "row": 0,
+          "idx": 9302,
+          "expert": 86
+        },
+        {
+          "row": 0,
+          "idx": 9396,
+          "expert": 180
+        },
+        {
+          "row": 0,
+          "idx": 9402,
+          "expert": 186
+        },
+        {
+          "row": 0,
+          "idx": 9468,
+          "expert": 252
+        },
+        {
+          "row": 1,
+          "idx": 9224,
+          "expert": 8
+        },
+        {
+          "row": 1,
+          "idx": 9234,
+          "expert": 18
+        },
+        {
+          "row": 1,
+          "idx": 9291,
+          "expert": 75
+        },
+        {
+          "row": 1,
+          "idx": 9295,
+          "expert": 79
+        },
+        {
+          "row": 1,
+          "idx": 9365,
+          "expert": 149
+        },
+        {
+          "row": 1,
+          "idx": 9402,
+          "expert": 186
+        },
+        {
+          "row": 1,
+          "idx": 9404,
+          "expert": 188
+        },
+        {
+          "row": 1,
+          "idx": 9468,
+          "expert": 252
+        },
+        {
+          "row": 2,
+          "idx": 9234,
+          "expert": 18
+        },
+        {
+          "row": 2,
+          "idx": 9246,
+          "expert": 30
+        },
+        {
+          "row": 2,
+          "idx": 9267,
+          "expert": 51
+        },
+        {
+          "row": 2,
+          "idx": 9295,
+          "expert": 79
+        },
+        {
+          "row": 2,
+          "idx": 9344,
+          "expert": 128
+        },
+        {
+          "row": 2,
+          "idx": 9389,
+          "expert": 173
+        },
+        {
+          "row": 2,
+          "idx": 9402,
+          "expert": 186
+        },
+        {
+          "row": 2,
+          "idx": 9468,
+          "expert": 252
+        },
+        {
+          "row": 3,
+          "idx": 9224,
+          "expert": 8
+        },
+        {
+          "row": 3,
+          "idx": 9230,
+          "expert": 14
+        },
+        {
+          "row": 3,
+          "idx": 9267,
+          "expert": 51
+        },
+        {
+          "row": 3,
+          "idx": 9292,
+          "expert": 76
+        },
+        {
+          "row": 3,
+          "idx": 9295,
+          "expert": 79
+        },
+        {
+          "row": 3,
+          "idx": 9347,
+          "expert": 131
+        },
+        {
+          "row": 3,
+          "idx": 9386,
+          "expert": 170
+        },
+        {
+          "row": 3,
+          "idx": 9468,
+          "expert": 252
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r4_p41_l23_median_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 41,
+      "layer": 23,
+      "rows": 4,
+      "profile": "median_jobs",
+      "activation_seed": 8149833365160608233,
+      "unique_experts": 7,
+      "total_jobs": 10,
+      "max_multiplicity": 3,
+      "experts": [
+        {
+          "idx": 5922,
+          "expert": 34,
+          "multiplicity": 1
+        },
+        {
+          "idx": 5925,
+          "expert": 37,
+          "multiplicity": 3
+        },
+        {
+          "idx": 5971,
+          "expert": 83,
+          "multiplicity": 2
+        },
+        {
+          "idx": 6006,
+          "expert": 118,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6073,
+          "expert": 185,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6100,
+          "expert": 212,
+          "multiplicity": 1
+        },
+        {
+          "idx": 6116,
+          "expert": 228,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 5922,
+          "expert": 34
+        },
+        {
+          "row": 0,
+          "idx": 5925,
+          "expert": 37
+        },
+        {
+          "row": 1,
+          "idx": 5925,
+          "expert": 37
+        },
+        {
+          "row": 1,
+          "idx": 5971,
+          "expert": 83
+        },
+        {
+          "row": 2,
+          "idx": 5971,
+          "expert": 83
+        },
+        {
+          "row": 2,
+          "idx": 6073,
+          "expert": 185
+        },
+        {
+          "row": 2,
+          "idx": 6116,
+          "expert": 228
+        },
+        {
+          "row": 3,
+          "idx": 5925,
+          "expert": 37
+        },
+        {
+          "row": 3,
+          "idx": 6006,
+          "expert": 118
+        },
+        {
+          "row": 3,
+          "idx": 6100,
+          "expert": 212
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r4_p31_l21_high_reuse",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 31,
+      "layer": 21,
+      "rows": 4,
+      "profile": "high_reuse",
+      "activation_seed": 2782648234669768834,
+      "unique_experts": 4,
+      "total_jobs": 11,
+      "max_multiplicity": 3,
+      "experts": [
+        {
+          "idx": 5455,
+          "expert": 79,
+          "multiplicity": 2
+        },
+        {
+          "idx": 5505,
+          "expert": 129,
+          "multiplicity": 3
+        },
+        {
+          "idx": 5587,
+          "expert": 211,
+          "multiplicity": 3
+        },
+        {
+          "idx": 5601,
+          "expert": 225,
+          "multiplicity": 3
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 5455,
+          "expert": 79
+        },
+        {
+          "row": 0,
+          "idx": 5505,
+          "expert": 129
+        },
+        {
+          "row": 0,
+          "idx": 5587,
+          "expert": 211
+        },
+        {
+          "row": 1,
+          "idx": 5505,
+          "expert": 129
+        },
+        {
+          "row": 1,
+          "idx": 5587,
+          "expert": 211
+        },
+        {
+          "row": 1,
+          "idx": 5601,
+          "expert": 225
+        },
+        {
+          "row": 2,
+          "idx": 5455,
+          "expert": 79
+        },
+        {
+          "row": 2,
+          "idx": 5587,
+          "expert": 211
+        },
+        {
+          "row": 2,
+          "idx": 5601,
+          "expert": 225
+        },
+        {
+          "row": 3,
+          "idx": 5505,
+          "expert": 129
+        },
+        {
+          "row": 3,
+          "idx": 5601,
+          "expert": 225
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r8_p97_l39_heavy_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 97,
+      "layer": 39,
+      "rows": 8,
+      "profile": "heavy_jobs",
+      "activation_seed": 6869959074681479291,
+      "unique_experts": 29,
+      "total_jobs": 64,
+      "max_multiplicity": 8,
+      "experts": [
+        {
+          "idx": 9984,
+          "expert": 0,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9994,
+          "expert": 10,
+          "multiplicity": 1
+        },
+        {
+          "idx": 9997,
+          "expert": 13,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10036,
+          "expert": 52,
+          "multiplicity": 6
+        },
+        {
+          "idx": 10045,
+          "expert": 61,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10057,
+          "expert": 73,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10061,
+          "expert": 77,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10066,
+          "expert": 82,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10073,
+          "expert": 89,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10074,
+          "expert": 90,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10094,
+          "expert": 110,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10124,
+          "expert": 140,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10128,
+          "expert": 144,
+          "multiplicity": 6
+        },
+        {
+          "idx": 10130,
+          "expert": 146,
+          "multiplicity": 8
+        },
+        {
+          "idx": 10132,
+          "expert": 148,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10135,
+          "expert": 151,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10137,
+          "expert": 153,
+          "multiplicity": 8
+        },
+        {
+          "idx": 10146,
+          "expert": 162,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10150,
+          "expert": 166,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10154,
+          "expert": 170,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10155,
+          "expert": 171,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10162,
+          "expert": 178,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10168,
+          "expert": 184,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10172,
+          "expert": 188,
+          "multiplicity": 2
+        },
+        {
+          "idx": 10190,
+          "expert": 206,
+          "multiplicity": 7
+        },
+        {
+          "idx": 10198,
+          "expert": 214,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10202,
+          "expert": 218,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10232,
+          "expert": 248,
+          "multiplicity": 1
+        },
+        {
+          "idx": 10237,
+          "expert": 253,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 9984,
+          "expert": 0
+        },
+        {
+          "row": 0,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 0,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 0,
+          "idx": 10132,
+          "expert": 148
+        },
+        {
+          "row": 0,
+          "idx": 10135,
+          "expert": 151
+        },
+        {
+          "row": 0,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 0,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 0,
+          "idx": 10198,
+          "expert": 214
+        },
+        {
+          "row": 1,
+          "idx": 9994,
+          "expert": 10
+        },
+        {
+          "row": 1,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 1,
+          "idx": 10073,
+          "expert": 89
+        },
+        {
+          "row": 1,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 1,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 1,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 1,
+          "idx": 10150,
+          "expert": 166
+        },
+        {
+          "row": 1,
+          "idx": 10232,
+          "expert": 248
+        },
+        {
+          "row": 2,
+          "idx": 10061,
+          "expert": 77
+        },
+        {
+          "row": 2,
+          "idx": 10124,
+          "expert": 140
+        },
+        {
+          "row": 2,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 2,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 2,
+          "idx": 10135,
+          "expert": 151
+        },
+        {
+          "row": 2,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 2,
+          "idx": 10162,
+          "expert": 178
+        },
+        {
+          "row": 2,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 3,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 3,
+          "idx": 10094,
+          "expert": 110
+        },
+        {
+          "row": 3,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 3,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 3,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 3,
+          "idx": 10172,
+          "expert": 188
+        },
+        {
+          "row": 3,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 3,
+          "idx": 10202,
+          "expert": 218
+        },
+        {
+          "row": 4,
+          "idx": 9997,
+          "expert": 13
+        },
+        {
+          "row": 4,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 4,
+          "idx": 10066,
+          "expert": 82
+        },
+        {
+          "row": 4,
+          "idx": 10124,
+          "expert": 140
+        },
+        {
+          "row": 4,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 4,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 4,
+          "idx": 10154,
+          "expert": 170
+        },
+        {
+          "row": 4,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 5,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 5,
+          "idx": 10057,
+          "expert": 73
+        },
+        {
+          "row": 5,
+          "idx": 10073,
+          "expert": 89
+        },
+        {
+          "row": 5,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 5,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 5,
+          "idx": 10146,
+          "expert": 162
+        },
+        {
+          "row": 5,
+          "idx": 10155,
+          "expert": 171
+        },
+        {
+          "row": 5,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 6,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 6,
+          "idx": 10045,
+          "expert": 61
+        },
+        {
+          "row": 6,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 6,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 6,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 6,
+          "idx": 10146,
+          "expert": 162
+        },
+        {
+          "row": 6,
+          "idx": 10190,
+          "expert": 206
+        },
+        {
+          "row": 6,
+          "idx": 10237,
+          "expert": 253
+        },
+        {
+          "row": 7,
+          "idx": 10036,
+          "expert": 52
+        },
+        {
+          "row": 7,
+          "idx": 10074,
+          "expert": 90
+        },
+        {
+          "row": 7,
+          "idx": 10128,
+          "expert": 144
+        },
+        {
+          "row": 7,
+          "idx": 10130,
+          "expert": 146
+        },
+        {
+          "row": 7,
+          "idx": 10137,
+          "expert": 153
+        },
+        {
+          "row": 7,
+          "idx": 10168,
+          "expert": 184
+        },
+        {
+          "row": 7,
+          "idx": 10172,
+          "expert": 188
+        },
+        {
+          "row": 7,
+          "idx": 10190,
+          "expert": 206
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r8_p175_l18_median_jobs",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 175,
+      "layer": 18,
+      "rows": 8,
+      "profile": "median_jobs",
+      "activation_seed": 6230413188692119800,
+      "unique_experts": 13,
+      "total_jobs": 17,
+      "max_multiplicity": 3,
+      "experts": [
+        {
+          "idx": 4624,
+          "expert": 16,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4625,
+          "expert": 17,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4631,
+          "expert": 23,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4661,
+          "expert": 53,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4701,
+          "expert": 93,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4724,
+          "expert": 116,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4732,
+          "expert": 124,
+          "multiplicity": 3
+        },
+        {
+          "idx": 4737,
+          "expert": 129,
+          "multiplicity": 3
+        },
+        {
+          "idx": 4774,
+          "expert": 166,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4793,
+          "expert": 185,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4813,
+          "expert": 205,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4851,
+          "expert": 243,
+          "multiplicity": 1
+        },
+        {
+          "idx": 4862,
+          "expert": 254,
+          "multiplicity": 1
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 4701,
+          "expert": 93
+        },
+        {
+          "row": 0,
+          "idx": 4732,
+          "expert": 124
+        },
+        {
+          "row": 0,
+          "idx": 4862,
+          "expert": 254
+        },
+        {
+          "row": 1,
+          "idx": 4737,
+          "expert": 129
+        },
+        {
+          "row": 1,
+          "idx": 4793,
+          "expert": 185
+        },
+        {
+          "row": 2,
+          "idx": 4737,
+          "expert": 129
+        },
+        {
+          "row": 2,
+          "idx": 4851,
+          "expert": 243
+        },
+        {
+          "row": 3,
+          "idx": 4661,
+          "expert": 53
+        },
+        {
+          "row": 3,
+          "idx": 4732,
+          "expert": 124
+        },
+        {
+          "row": 4,
+          "idx": 4737,
+          "expert": 129
+        },
+        {
+          "row": 4,
+          "idx": 4813,
+          "expert": 205
+        },
+        {
+          "row": 5,
+          "idx": 4724,
+          "expert": 116
+        },
+        {
+          "row": 5,
+          "idx": 4732,
+          "expert": 124
+        },
+        {
+          "row": 6,
+          "idx": 4625,
+          "expert": 17
+        },
+        {
+          "row": 6,
+          "idx": 4631,
+          "expert": 23
+        },
+        {
+          "row": 7,
+          "idx": 4624,
+          "expert": 16
+        },
+        {
+          "row": 7,
+          "idx": 4774,
+          "expert": 166
+        }
+      ]
+    },
+    {
+      "case_id": "zh_01_r8_p97_l14_high_reuse",
+      "source_name": "routed-zh-01.mthot.gz",
+      "round_index": 97,
+      "layer": 14,
+      "rows": 8,
+      "profile": "high_reuse",
+      "activation_seed": 68928745194118401,
+      "unique_experts": 4,
+      "total_jobs": 23,
+      "max_multiplicity": 8,
+      "experts": [
+        {
+          "idx": 3713,
+          "expert": 129,
+          "multiplicity": 1
+        },
+        {
+          "idx": 3738,
+          "expert": 154,
+          "multiplicity": 6
+        },
+        {
+          "idx": 3753,
+          "expert": 169,
+          "multiplicity": 8
+        },
+        {
+          "idx": 3817,
+          "expert": 233,
+          "multiplicity": 8
+        }
+      ],
+      "jobs": [
+        {
+          "row": 0,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 0,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 1,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 1,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 1,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 2,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 2,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 2,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 3,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 3,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 3,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 4,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 4,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 4,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 5,
+          "idx": 3713,
+          "expert": 129
+        },
+        {
+          "row": 5,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 5,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 6,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 6,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 6,
+          "idx": 3817,
+          "expert": 233
+        },
+        {
+          "row": 7,
+          "idx": 3738,
+          "expert": 154
+        },
+        {
+          "row": 7,
+          "idx": 3753,
+          "expert": 169
+        },
+        {
+          "row": 7,
+          "idx": 3817,
+          "expert": 233
+        }
+      ]
+    }
+  ]
+}

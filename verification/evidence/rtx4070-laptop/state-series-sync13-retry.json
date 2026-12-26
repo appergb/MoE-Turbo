@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "command": "state-series",
+  "reference": {
+    "input": 16384,
+    "input_sha256": "046da880646eea642346ae55b601af6e0e8a9b38a6c0ffb6c008d4765a3526ba",
+    "limit": 16,
+    "model": "qwen4-35b-a3b-heretic-v3",
+    "weights_sha256": "2a4ad35f9f6339b41c2d37e474d9a1f9a8ae0956de0eed71ed4f93557253958c",
+    "draft_sha256": "a7b0df5f2de7bfa80da81cbc1508469845190b821ffab3e8110cc40165f9cd9b",
+    "tokens": 16,
+    "output_sha256": "bfeb27b37c56bf8ec3273131d3fa35c3c4994051424d37707d5a90a62f90bcdf",
+    "seed": 42,
+    "temperature": 0,
+    "binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4"
+  },
+  "reference_state": {
+    "gdn": "3c3f358014a118cf3d6ed4aa239a58d6521ae0b644783e0710a5d6dac78f3f16",
+    "conv": "f39b89966eee3a5508e2eccd0a9038b8998be2d452a391f0ea63244078dde209",
+    "qsa_index_tail": "9b6c6b64cf63d18d13054602ba7cd082b7556b37a29f6216bab731947372d31b",
+    "kv": "ba1c5db1ae7ddb25aa390f302626e967389f0454f9934f07b9c248a6f4906e3c",
+    "state_raw": "59e66791e3e8a131e46441157dc5898b28c14d6a25c10f3e6a02855c9f718462"
+  },
+  "binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+  "plan_changes": {},
+  "required": [
+    "gdn",
+    "conv",
+    "kv",
+    "qsa_index_tail",
+    "ple",
+    "state_raw"
+  ],
+  "trials": [
+    {
+      "trial": 1,
+      "verdict": "pass",
+      "state": {
+        "gdn": "3c3f358014a118cf3d6ed4aa239a58d6521ae0b644783e0710a5d6dac78f3f16",
+        "conv": "f39b89966eee3a5508e2eccd0a9038b8998be2d452a391f0ea63244078dde209",
+        "qsa_index_tail": "9b6c6b64cf63d18d13054602ba7cd082b7556b37a29f6216bab731947372d31b",
+        "kv": "ba1c5db1ae7ddb25aa390f302626e967389f0454f9934f07b9c248a6f4906e3c",
+        "state_raw": "59e66791e3e8a131e46441157dc5898b28c14d6a25c10f3e6a02855c9f718462"
+      },
+      "output_sha256": "bfeb27b37c56bf8ec3273131d3fa35c3c4994051424d37707d5a90a62f90bcdf"
+    },
+    {
+      "trial": 2,
+      "verdict": "pass",
+      "state": {
+        "gdn": "3c3f358014a118cf3d6ed4aa239a58d6521ae0b644783e0710a5d6dac78f3f16",
+        "conv": "f39b89966eee3a5508e2eccd0a9038b8998be2d452a391f0ea63244078dde209",
+        "qsa_index_tail": "9b6c6b64cf63d18d13054602ba7cd082b7556b37a29f6216bab731947372d31b",
+        "kv": "ba1c5db1ae7ddb25aa390f302626e967389f0454f9934f07b9c248a6f4906e3c",
+        "state_raw": "59e66791e3e8a131e46441157dc5898b28c14d6a25c10f3e6a02855c9f718462"
+      },
+      "output_sha256": "bfeb27b37c56bf8ec3273131d3fa35c3c4994051424d37707d5a90a62f90bcdf"
+    }
+  ],
+  "matches": 2,
+  "verdict": "pass",
+  "exit_code": 0
+}

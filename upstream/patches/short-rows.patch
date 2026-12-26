@@ -1,0 +1,65 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index de07895..fe0c098 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -15,6 +15,7 @@
+ #include "basinkv.hpp"
+ #include "demote_reclaim.hpp"
+ #include "moe_turbo_history.hpp"
++#include "moe_turbo_short_rows_policy.hpp"
+ #include "moe_turbo_q4_tiles_policy.hpp"
+ #include "moe_turbo_q8_projection_policy.hpp"
+ #include "gdn/policy.hpp"
+@@ -1860,6 +1861,20 @@ Engine::~Engine() {
+                      static_cast<unsigned long long>(selected.fallback_gu_launches),
+                      static_cast<unsigned long long>(selected.fallback_down_launches));
+     }
++    if (moe_turbo::short_rows::enabled()) {
++        const auto sr = moe_turbo::short_rows::snapshot_stats();
++        std::fprintf(stderr,
++                     "moe-turbo: short_rows gu=%llu (single=%llu grouped=%llu) down=%llu (s1=%llu multi=%llu) "
++                     "fallback_gu=%llu fallback_down=%llu\n",
++                     static_cast<unsigned long long>(sr.gu_launches),
++                     static_cast<unsigned long long>(sr.gu_single_launches),
++                     static_cast<unsigned long long>(sr.gu_grouped_launches),
++                     static_cast<unsigned long long>(sr.down_launches),
++                     static_cast<unsigned long long>(sr.down_single_step_launches),
++                     static_cast<unsigned long long>(sr.down_multi_step_launches),
++                     static_cast<unsigned long long>(sr.fallback_gu_launches),
++                     static_cast<unsigned long long>(sr.fallback_down_launches));
++    }
+     if (graph_stats_ && (pass_hits_ > 0 || pass_captures_ > 0)) {
+         std::fprintf(stderr,
+                      "strata-poly: pass-graph stats: cap=%zu hits=%lld captures=%lld (%.2f ms) "
+diff --git a/engine/src/poly/moe_grouped.cu b/engine/src/poly/moe_grouped.cu
+index cc726fb..9893f9a 100644
+--- a/engine/src/poly/moe_grouped.cu
++++ b/engine/src/poly/moe_grouped.cu
+@@ -17,6 +17,8 @@
+ #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
+ #include "moe_turbo_q4_tiles_layout.hpp"
+ #include "moe_turbo_q4_tiles_policy.hpp"
++#include "moe_turbo_short_rows_codec.hpp"
++#include "moe_turbo_short_rows_policy.hpp"
+ #endif
+ 
+ #include <cuda_fp16.h>
+@@ -2101,6 +2103,7 @@ void launch_down_q3(int d_type, dim3 grid, size_t sh, cudaStream_t s,
+ }
+ 
+ #include "moe_turbo_q4_tiles.cuh"
++#include "moe_turbo_short_rows.cuh"
+ #endif
+ 
+ }  // namespace
+@@ -2261,6 +2264,10 @@ bool poly_moe_fused_run(int gu_type, int d_type, const PolyMoeFusedArgs& a, void
+                             grid_gu, grid_dn, sh_gu, sh_dn, chunk_nt, use_tile8, tiled, s)) {
+         return true;
+     }
++    if (try_launch_short_rows(gu_type, d_type, slots, a, grp, use_grp, up_off, gu_row, d_row, rr,
++                              grid_gu, grid_dn, sh_gu, sh_dn, chunk_nt, use_tile8, tiled, s)) {
++        return true;
++    }
+     if (poly_moe_fused_q3_opt_enabled()) {
+         const int nt512_ov = g_nt512_override.load(std::memory_order_relaxed);
+         const int tier = (nt512_ov < 0 && a.n_embd == 2048 && a.n_ff == 512) ? sm_nt512_tier() : 1;

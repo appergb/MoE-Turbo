@@ -1,0 +1,158 @@
+diff --git a/engine/src/poly/guesses.hpp b/engine/src/poly/guesses.hpp
+--- a/engine/src/poly/guesses.hpp
++++ b/engine/src/poly/guesses.hpp
+@@ -18,6 +18,7 @@
+ 
+ #include "poly_tree.hpp"
+ #include "strata/spec/draft_policy.hpp"
++#include "inference/speculation/runtime.hpp"
+ #if defined(STRATA_GPU_METAL)
+ #include "../../metal/src/poly/hw_topo.hpp"
+ #endif
+@@ -56,6 +57,12 @@
+ ///   discard verify/draft latency samples.
+ inline bool is_stream_warmup_round(int warmup_rounds, bool all_cached, int64_t decode_step,
+                                    int64_t swaps_now, int64_t swaps0) noexcept {
++    if (warmup_rounds <= 0 && !all_cached) {
++        const auto& spec_cfg = moe_turbo::speculation::active_env_config();
++        if (spec_cfg.uses_stream_warmup_filter()) {
++            return moe_turbo::speculation::is_streaming_warmup(spec_cfg, decode_step, swaps_now, swaps0);
++        }
++    }
+     if (warmup_rounds <= 0 || all_cached) return swaps_now > swaps0;
+     return decode_step <= static_cast<int64_t>(warmup_rounds);
+ }
+@@ -310,6 +317,7 @@
+         } else {
+             gate = Gate{};
+         }
++        if (spec_runtime_.active()) spec_runtime_.soft_reset_for_request();
+     }
+ 
+     /// A round begins.  `blocks`: the block may be asked in it.  `at_once`: the first draft call makes the whole
+@@ -329,6 +337,9 @@
+         mtp_cum_ = 1.0f;
+         last_n_ = 0;
+         one_ = (!fixed_ && at_[1]) ? ms_[1] : policy.cost_ms(1);   // a token alone is the measure, old or not
++        if (spec_runtime_.active() && at_once_) {
++            return spec_runtime_.begin(blocks, fixed_, policy.all_cached(), one_);
++        }
+         // For fast at-once block drafters (e.g. DFlash2 with ask_ms < 0.25 * one_) already beating single-token
+         // throughput, seed Gate's AR baseline from one_ instead of forcing two un-speculated AR probe rounds
+         // (~44 ms) on rounds 25-26 of short generations. Periodic 96-round probes and slow-drafter gating stay intact.
+@@ -395,6 +406,9 @@
+         if (dcut_force_max()) return n;
+         const int cap = (conf_cut > 0.0f) ? df2_conf_cap(p, n, conf_cut) : n;
+         if (cap <= 0) return 0;
++        if (spec_runtime_.active()) {
++            return spec_runtime_.choose_block(p, cap, ask_ms, prefetched);
++        }
+ 
+         // Estimate marginal verify cost per extra token from fresh measured latencies
+         const double step = fixed_ ? (0.25 * one_) : estimate_step_ms(n + 1);
+@@ -450,6 +464,7 @@
+ 
+     /// Update online per-position acceptance calibration after verifying `sent` draft tokens and accepting `right`.
+     void observe_block(int sent, int right) {
++        if (spec_runtime_.active()) spec_runtime_.observe_block(last_p_, last_n_, sent, right);
+         const int tested = std::min({sent, last_n_, right + 1});
+         for (int i = 0; i < tested; ++i) {
+             const double q = std::clamp(double(last_p_[i]), 0.01, 0.999);
+@@ -459,12 +474,19 @@
+         }
+     }
+ 
+-    bool has_ask_ms() const { return fresh(asked_at_) && ask_ms_ > 0.0; }
+-    double ask_ms() const { return (!fixed_ && fresh(asked_at_)) ? ask_ms_ : 0.0; }
++    bool has_ask_ms() const {
++        if (spec_runtime_.active()) return spec_runtime_.has_ask_ms();
++        return fresh(asked_at_) && ask_ms_ > 0.0;
++    }
++    double ask_ms() const {
++        if (spec_runtime_.active()) return spec_runtime_.ask_ms();
++        return (!fixed_ && fresh(asked_at_)) ? ask_ms_ : 0.0;
++    }
+     double round_ask_ms() const { return round_ask_ms_; }
+ 
+     /// Estimated verify window cost (ms) for `t` tokens using live measured latencies + `ask_base` draft cost.
+     double estimate_window_ms(int t, double ask_base = -1.0) const {
++        if (spec_runtime_.active()) return spec_runtime_.estimate_window_ms(t, ask_base);
+         const double ab = ask_base >= 0.0 ? ask_base : ((!fixed_ && fresh(asked_at_)) ? ask_ms_ : 0.0);
+         if (t <= 1) return ab + one_;
+         if (!fixed_ && knows(t)) return ab + ms_[t];
+@@ -484,11 +506,20 @@
+     }
+ 
+     /// Online calibrated per-position multiplier for depth `d` (0-based draft depth).
+-    double depth_cal(int d) const { return cal(std::clamp(d, 0, kMaxD - 1)); }
++    double depth_cal(int d) const {
++        if (spec_runtime_.active()) return spec_runtime_.depth_cal(d);
++        return cal(std::clamp(d, 0, kMaxD - 1));
++    }
+ 
+     /// MTP window > 4 cumulative confidence rule (separate DraftCumTable::Mtp bins + per-request adaptive threshold).
+-    void reset_mtp_request() { mtp_adapt_.reset(); }
+-    void set_mtp_cpu_scale(float cpu_scale) { mtp_adapt_.set_scales(cpu_scale); }
++    void reset_mtp_request() {
++        mtp_adapt_.reset();
++        if (spec_runtime_.active()) spec_runtime_.soft_reset_for_request();
++    }
++    void set_mtp_cpu_scale(float cpu_scale) {
++        mtp_adapt_.set_scales(cpu_scale);
++        spec_runtime_.set_cpu_scale(cpu_scale);
++    }
+     float mtp_threshold() const { return mtp_adapt_.th(); }
+ 
+     /// Whether asking the MTP block for draft `n` pays under BOTH the separate MTP cumulative confidence policy
+@@ -553,6 +584,7 @@
+     /// STRATA_POLY_DCUT_MIN_SLOPE is unset (default 0.16).
+     void set_default_min_slope(double v) noexcept {
+         if (v > 0.0 && v < 0.9) default_min_slope_ = v;
++        spec_runtime_.set_default_min_slope(v);
+     }
+ 
+     static bool dcut_enabled() {
+@@ -579,6 +611,7 @@
+     /// Record actual host wait time spent finishing an async fused draft (e.g. async finish_fused_draft)
+     /// without perturbing ask_ms_ (which tracks full standalone draft latency). Updates prefetched_wait_ms_ EMA.
+     void add_fused_wait_ms(double ms) {
++        if (spec_runtime_.active()) spec_runtime_.observe_fused_wait(ms);
+         if (ms > 0.0) round_ask_ms_ += ms;
+         if (!fixed_) {
+             const double w = std::max(0.0, ms);
+@@ -710,7 +743,17 @@
+     /// which took many rounds' time and would otherwise pollute `ms_[t]` or falsely trip `gate`.
+     /// `fused`: true when the window also ran the next round's draft block inside the same GPU sync.
+     /// `warmup`: true when cold experts were swapped into VRAM during this round (Magnitude 60f1ffe3e).
+-    double end(int t, int wrote, double ms, bool recorded, bool fused = false, bool warmup = false) {
++    double end(int t, int wrote, double ms, bool recorded, bool fused = false, bool warmup = false,
++               bool history = false) {
++        if (spec_runtime_.active() && at_once_) {
++            if (recorded || warmup) {
++                ask_ms_ = prev_ask_ms_;
++                asked_at_ = prev_asked_at_;
++                prefetched_wait_ms_ = prev_prefetched_wait_ms_;
++                prefetched_at_ = prev_prefetched_at_;
++            }
++            return spec_runtime_.end(t, wrote, ms, round_ask_ms_, asked_ > 0, recorded, fused, warmup, history);
++        }
+         if (recorded || warmup) {
+             ask_ms_ = prev_ask_ms_;
+             asked_at_ = prev_asked_at_;
+@@ -732,7 +775,7 @@
+                                    ? std::min(round_ask_ms_, 2.0 * ask_ms_ * (at_once_ ? 1 : asked_))
+                                    : round_ask_ms_;
+         const double seen_ms = sample + ask_cap + fused_draft_ms;
+-        if (blocks_) gate.saw(asked_ > 0, wrote, seen_ms);
++        if (blocks_ && !history) gate.saw(asked_ > 0, wrote, seen_ms);
+         return seen_ms;
+     }
+ 
+@@ -820,6 +863,7 @@
+     int t16_seen_[3] = {};
+     int t16_high_streak_[3] = {};
+     bool t16_measured_[3] = {};
++    moe_turbo::speculation::Runtime spec_runtime_{};
+ };
+ 
+ /// Select the highest expected-tokens/ms fixed Tree16 ICB bucket B in {4, 8, 12} (<= bt16.n and <= max_allowed)

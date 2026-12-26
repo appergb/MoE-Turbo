@@ -1,0 +1,130 @@
+diff --git a/engine/src/poly/cpu_experts.hpp b/engine/src/poly/cpu_experts.hpp
+--- a/engine/src/poly/cpu_experts.hpp
++++ b/engine/src/poly/cpu_experts.hpp
+@@ -19,6 +19,7 @@
+ #include <thread>
+ #include <vector>
+ 
++namespace moe_turbo { struct ExpertLookahead; }
+ namespace moe_turbo::scheduling {
+ struct StageTeam;
+ }  // namespace moe_turbo::scheduling
+@@ -179,6 +180,7 @@
+                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
+                  const std::function<void()>* meanwhile = nullptr, const uint8_t* late = nullptr,
+                  const std::function<void(int)>* wait = nullptr, float situ_beta = 0.f, float situ_lb = 0.f,
+-                 bool ungated_sqrelu = false, bool warm_next = false);
++                 bool ungated_sqrelu = false, bool warm_next = false,
++                 const moe_turbo::ExpertLookahead* ahead = nullptr);
+ 
+ }  // namespace strata::poly
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -1050,7 +1050,9 @@
+ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, int gu_type, int u_type, int d_type,
+                  int n_embd, int n_ff, const float* x, float limit, bool gelu, float* out,
+                  const std::function<void()>* meanwhile, const uint8_t* late, const std::function<void(int)>* wait,
+-                 float situ_beta, float situ_lb, bool ungated_sqrelu, bool warm_next) {
++                 float situ_beta, float situ_lb, bool ungated_sqrelu, bool warm_next,
++                 const moe_turbo::ExpertLookahead* ahead) {
++    const bool stripe = warm_next && !ungated_sqrelu && moe_turbo::stripe_prefetch();
+     const Rows tg = rows_of(gu_type), tu = rows_of(u_type), td = rows_of(d_type);
+     const size_t gu_row = Q::row_bytes(gu_type, n_embd);
+     const size_t u_row = Q::row_bytes(u_type, n_embd);
+@@ -1291,7 +1293,13 @@
+         const int r0 = (t % gu_tasks) * per, r1 = std::min(n_ff, r0 + per);
+         if (warm_next && !ungated_sqrelu && t / gu_tasks + 1 < n_run) {
+             const int j = byp[runp[orderp[t / gu_tasks + 1]]];
+-            if (!late || !late[j]) moe_turbo::warm_pair(experts[j], r0, r1 - r0, gu_row, u_row);
++            if (!late || !late[j])
++                moe_turbo::warm_pair(experts[j], r0, r1 - r0, gu_row, u_row, stripe ? 2048 : 256);
++        } else if (stripe && !any_lut_d) {
++            const int j = byp[runp[0]];
++            if (!late || !late[j])
++                moe_turbo::ExpertLookahead::stripe(experts[j].down, (size_t) n_embd * d_row,
++                    65536, t % gu_tasks, gu_tasks, moe_turbo::ExpertLookahead::read);
+         }
+         if (!ungated_sqrelu && e.tmac_gate && e.tmac_up) {
+             const size_t g_tile_b = Q::tmac_tile_bytes(n_embd, e.tmac_gu_fmt);
+@@ -1472,6 +1480,7 @@
+     }
+     const int d_tasks = (n_embd + d_per - 1) / d_per;
+     const auto down_task = [&](int t) {
++        if (stripe && ahead) ahead->next_layer(t, d_tasks);
+         const int r0 = t * d_per, r1 = std::min(n_embd, r0 + d_per);
+         const int span = r1 - r0;
+         if (any_lut_d) {
+@@ -1569,7 +1578,7 @@
+         for (int u = 0; u < n_run; ++u) {
+             if (warm_next && u + 1 < n_run) {
+                 const auto* next = experts[byp[runp[u + 1]]].down;
+-                if (next) moe_turbo::warm_lines(next + (size_t) r0 * d_row, (size_t) span * d_row);
++                if (next) moe_turbo::warm_lines(next + (size_t) r0 * d_row, (size_t) span * d_row, stripe ? 1024 : 256);
+             }
+             const uint8_t* down_base = experts[byp[runp[u]]].down;
+             const int i0 = runp[u], i1 = runp[u + 1];
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -3817,7 +3817,7 @@
+     bool picks_like_alone(const Layer& L) const;
+     std::function<void(int)> make_pool_wait(const Layer& WL, int wil, const CpuExpert* jobs);
+     void run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n_host, int rows, const float* hx,
+-                              float* out);
++                              float* out, const moe_turbo::ExpertLookahead* ahead = nullptr);
+     void bell_serve();
+ #if !defined(STRATA_GPU_METAL)
+     void bell_serve_aside(); ///< bell_serve() with the rings answered on bell_aside_ (STRATA_POLY_BELL_THREAD=1)
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -27407,7 +27407,7 @@
+ }
+ 
+ void Engine::run_cpu_experts_pool(const Layer& L, int il, CpuExpert* host, int n_host, int rows, const float* hx,
+-                                  float* out) {
++                                  float* out, const moe_turbo::ExpertLookahead* ahead) {
+     uint8_t late[kBellJobs];
+     bool any_late = false;
+     std::function<void(int)> wait;
+@@ -27426,7 +27426,7 @@
+     }
+     cpu_experts(*workers_, host, n_host, rows, (int) L.gu_type, (int) L.u_type, (int) L.d_type, n_embd_, n_ff_exp_, hx,
+                 clamp_exp_[(size_t) il], gelu_, out, nullptr, any_late ? late : nullptr, any_late ? &wait : nullptr,
+-                situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport));
++                situ_beta_, situ_lb_, false, moe_turbo::host_hints(opt_.transport), ahead);
+ }
+ 
+ void Engine::sync_st(const char* what) {
+@@ -27580,6 +27580,7 @@
+ #endif
+     const Clock::time_point t0 = Clock::now();
+     if (n_host > 0) {
++        moe_turbo::ExpertLookahead ahead;
+         if (opt_.transport == moe_turbo::Pipeline::forecast && n_expert_ == 256 && n_layer_ == 40 &&
+             !split_ && !pool_ && !stage_uncached_ && !cold_lut_active() && il >= 0 && il < 40) {
+             if (hinted_layer_ == il && std::find(bell->e, bell->e + n, hinted_expert_) != bell->e + n)
+@@ -27594,15 +27595,19 @@
+                     if (!packed) packed = bulk_pin_gu(il + 1, prediction);
+                     const auto* gate = packed ? packed : next.exp_gate + id * next.gu_stride;
+                     const auto* up = packed ? packed + next.gu_bytes : next.exp_up + id * next.u_stride;
+-                    moe_turbo::warm_lines(gate, next.gu_bytes, 512);
+-                    moe_turbo::warm_lines(up, next.u_bytes, 512);
++                    if (moe_turbo::stripe_prefetch()) {
++                        ahead = {gate, up, next.gu_bytes, next.u_bytes};
++                    } else {
++                        moe_turbo::warm_lines(gate, next.gu_bytes, 512);
++                        moe_turbo::warm_lines(up, next.u_bytes, 512);
++                    }
+                     ++stats_.host_hints;
+                     hinted_layer_ = il + 1;
+                     hinted_expert_ = prediction;
+                 }
+             }
+         }
+-        run_cpu_experts_pool(L, il, host, n_host, rows, hx, hcpu);
++        run_cpu_experts_pool(L, il, host, n_host, rows, hx, hcpu, ahead.gate ? &ahead : nullptr);
+         if (in_step_ && rows > 1) ++stats_.multi_bell_serves;
+         stats_.cpu_ms += ms_since(t0);
+         stats_.cpu_experts += n_host;

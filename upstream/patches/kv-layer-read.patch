@@ -1,0 +1,40 @@
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -18130,7 +18130,8 @@
+     if (auto* tier = tier_for(seq)) {
+         const int target = CS.next_attn_slot;
+         const int next = target >= 0 && slots_[(size_t) target].hk_ent ? slots_[(size_t) target].hk_mirror_slot : -1;
+-        disk = tier->resolver(CS.hk_mirror_slot, m == n ? next : -1, next_rows, recording_);
++        disk = tier->resolver(CS.hk_mirror_slot, m == n ? next : -1, next_rows, recording_,
++                              n, next, st_, kv_stream_);
+     }
+ #endif
+     moe_hk_translate(ids_in, qsa_sel_cap_, cnt_in, m, hk_ids_,
+diff --git a/engine/src/poly/qwen4_hostkv.cu b/engine/src/poly/qwen4_hostkv.cu
+--- a/engine/src/poly/qwen4_hostkv.cu
++++ b/engine/src/poly/qwen4_hostkv.cu
+@@ -352,11 +352,12 @@
+         const int rb = L.plane[p].row_bytes;
+         const uint8_t* chunk_ptr = L.plane[p].host_chunks[chunk_idx];
+         if (!chunk_ptr) {
+-            if (!cold.packed || !cold.blocks || cold.blocks[i] != blk) __trap();
++            const int position = cold.position(i, blk);
++            if (position < 0) __trap();
+             const bool fp16 = L.n_planes == 2;
+             const int offset = fp16 ? p * 4096 : (p < 2 ? p * 2048 : 4096 + (p - 2) * 128);
+             const int block_bytes = fp16 ? 8192 : 4352;
+-            copy_vec16(L.plane[p].dev + dr * rb, cold.packed + (size_t) i * block_bytes + offset,
++            copy_vec16(L.plane[p].dev + dr * rb, cold.packed + (size_t) position * block_bytes + offset,
+                        (size_t) 4 * rb, threadIdx.x, blockDim.x);
+             continue;
+         }
+@@ -715,7 +716,7 @@
+                                                  ring_base, cache_base, sets, d_epoch, L.ent, S.mark, S.miss_blk,
+                                                  S.counters, S.miss_cap, ahead);
+     checked("hk_probe_shared");
+-    moe::kv::StagedRows cold{};
++    moe::kv::StagedRows cold = disk.prefix;
+     if (disk.read) {
+         int32_t* hints = nullptr;
+ #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__)

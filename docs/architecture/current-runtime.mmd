@@ -1,0 +1,20 @@
+flowchart LR
+    A[客户端 / Agent] --> P[协议适配层\nOpenAI · Anthropic · Gemini\n流式 · 取消 · 工具调用]
+    P --> C[Windows Composition Root\nwindows/launch/composition.py]
+    C --> S[会话与缓存编排\n前缀缓存 · ToolOrders · KV 会话]
+    C --> M[模型执行计划\n硬件探测 · placement · precision]
+    S --> E[PolyStrata 执行适配器]
+    M --> E
+    E --> R[Qwen4-35B-A3B Runtime]
+    R --> D[Decode / Prefill 调度]
+    D --> X[MoE 路由与专家驻留\nGPU 热专家 · CPU 冷专家]
+    D --> K[KV 分层存储\n显存热点 · 锁页温层 · NVMe 冷层]
+    D --> T[DFlash2 线性投机\n目标模型逐 token 验证]
+    X --> Q[CUDA 算子\nQ4/Q6 短行 · Q8 投影 · GR/GDN]
+    X --> W[专家预取与 Doorbell\n早通知 · CPU/GPU 重叠]
+    K --> I[Windows I/O 适配器\nPLE · IOCP · 直读 · 映射预热]
+    W --> I
+    Q --> G[NVIDIA CUDA / WDDM]
+    I --> H[DDR4/DDR5 · 锁页内存 · NVMe]
+    R --> V[视觉能力\n视觉编码器 · 视觉缓存]
+    C --> O[只读监控面板\n纯黑终端风 · 性能 · 稳定性]

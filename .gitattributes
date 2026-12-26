@@ -1,0 +1,5 @@
+* text=auto
+*.cmd text eol=crlf
+*.patch text eol=lf
+*.gz binary
+verification/evidence/rtx4070-laptop/* -text

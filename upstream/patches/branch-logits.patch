@@ -1,0 +1,51 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -44543,6 +44543,7 @@
+         bool& active;
+         bool armed = false;
+         bool synced = false;
++        std::vector<float> logits;
+         ~DivergeWindowGuard() {
+             active = false;
+             if (armed && !synced) {
+@@ -44631,6 +44632,17 @@
+     } else {
+         lin(output_, h, wlogits_, t);
+         finish_logits(wlogits_, t);
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++        if (diverge_guard.armed) {
++            // Fused drafting can reuse wlogits_. Snapshot the final target scores first.
++            if (n_vocab_ <= 0 || !wlogits_ || t > wlogits_rows_)
++                throw std::runtime_error("branch-diverge: full logits unavailable");
++            diverge_guard.logits.resize((size_t) t * (size_t) n_vocab_);
++            ck(cudaStreamSynchronize(cs(st_)), "branch-diverge logits sync");
++            ck(cudaMemcpy(diverge_guard.logits.data(), wlogits_, diverge_guard.logits.size() * sizeof(float),
++                          cudaMemcpyDeviceToHost), "branch-diverge logits");
++        }
++#endif
+         if (picks) {
+             likeliest_rows(wlogits_, n_vocab_, t, d_picks_, st_);
+ #if defined(STRATA_GPU_METAL)
+@@ -44658,14 +44670,14 @@
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+     if (diverge_guard.armed) {
+         auto& rec = moe_turbo::speculation::divergence::process_runtime().recorder();
++        if (diverge_guard.logits.empty())
++            throw std::runtime_error("branch-diverge: picks-only head has no raw logits");
+         for (int u = 0; u < t; ++u) {
+-            if (picks && h_picks_) {
+-                rec.record_row_pick(u, h_picks_[u].token, h_picks_[u].prob);
+-            } else if (!picks && !use_topk && h_wlogits_ && n_vocab_ > 0) {
+-                const float* row_l = h_wlogits_ + (size_t) u * (size_t) n_vocab_;
+-                const int32_t tok = most_likely(row_l, n_vocab_);
+-                rec.record_row_pick(u, tok, tok >= 0 && tok < n_vocab_ ? row_l[tok] : 0.0f);
+-            }
++            const float* row_l = diverge_guard.logits.data() + (size_t) u * (size_t) n_vocab_;
++            const int32_t tok = picks && h_picks_ ? h_picks_[u].token : most_likely(row_l, n_vocab_);
++            if (tok < 0 || tok >= n_vocab_)
++                throw std::runtime_error("branch-diverge: invalid target token");
++            rec.record_row_pick(u, tok, row_l[tok]);
+         }
+         diverge_guard.synced = true;
+         diverge_capture_active_ = false;

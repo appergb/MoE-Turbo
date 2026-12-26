@@ -1,0 +1,14 @@
+{
+  "llvm-mingw": {
+    "version": "20261215",
+    "crt": "ucrt",
+    "target": "x86_64",
+    "filename": "llvm-mingw-20261215-ucrt-x86_64.zip",
+    "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
+    "sha256": "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797",
+    "size": 190743735,
+    "root": "llvm-mingw-20261215-ucrt-x86_64",
+    "license": "Apache-2.0 WITH LLVM-exception (LLVM) and component licenses in LICENSE.TXT",
+    "verified": "2026-12-26: GitHub Releases API asset digest and a full download of the archive both report the same SHA-256 and size."
+  }
+}

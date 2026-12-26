@@ -1,0 +1,183 @@
+{
+  "diagnostic_only": true,
+  "scope": "process_including_warmup",
+  "cpu_gpu_overlap": true,
+  "gpu_ack_wait_ms": 3314.817024,
+  "gpu_payload_merge_ms": 280.152064,
+  "gpu_wait_fraction": 0.9220710784592983,
+  "gpu_return_calls": 20351,
+  "cpu_dispatch_calls": 20351,
+  "cpu_routes_per_group": 1.3149857358617218,
+  "cpu_logical_weight_bytes": 351072247808,
+  "cpu_stage_ms": {
+    "prep": 101.8515,
+    "gate": 3505.6227,
+    "down": 2469.8591
+  },
+  "gpu_by_rows": [
+    {
+      "rows": 1,
+      "calls": 763,
+      "bytes": 6250496,
+      "wait_ns": 50707456,
+      "merge_ns": 3899392,
+      "longest_ns": 1651712
+    },
+    {
+      "rows": 2,
+      "calls": 2843,
+      "bytes": 46579712,
+      "wait_ns": 176311296,
+      "merge_ns": 20238336,
+      "longest_ns": 1974272
+    },
+    {
+      "rows": 3,
+      "calls": 5730,
+      "bytes": 140820480,
+      "wait_ns": 522023936,
+      "merge_ns": 55677952,
+      "longest_ns": 4917248
+    },
+    {
+      "rows": 4,
+      "calls": 2535,
+      "bytes": 83066880,
+      "wait_ns": 416950272,
+      "merge_ns": 30594048,
+      "longest_ns": 4989952
+    },
+    {
+      "rows": 5,
+      "calls": 2820,
+      "bytes": 115507200,
+      "wait_ns": 593931264,
+      "merge_ns": 48899072,
+      "longest_ns": 4648960
+    },
+    {
+      "rows": 6,
+      "calls": 1753,
+      "bytes": 86163456,
+      "wait_ns": 401422336,
+      "merge_ns": 31660032,
+      "longest_ns": 6108160
+    },
+    {
+      "rows": 7,
+      "calls": 1916,
+      "bytes": 109871104,
+      "wait_ns": 560714752,
+      "merge_ns": 41385984,
+      "longest_ns": 6187008
+    },
+    {
+      "rows": 8,
+      "calls": 1831,
+      "bytes": 119996416,
+      "wait_ns": 518430720,
+      "merge_ns": 41332736,
+      "longest_ns": 4684800
+    },
+    {
+      "rows": 15,
+      "calls": 160,
+      "bytes": 19660800,
+      "wait_ns": 74324992,
+      "merge_ns": 6464512,
+      "longest_ns": 3794944
+    }
+  ],
+  "cpu_by_rows": [
+    {
+      "rows": 1,
+      "calls": 763,
+      "routes": 2765,
+      "groups": 2765,
+      "weight_bytes": 5806301184,
+      "prep_ns": 1011000,
+      "gate_ns": 56797800,
+      "down_ns": 38381900
+    },
+    {
+      "rows": 2,
+      "calls": 2843,
+      "routes": 14779,
+      "groups": 12878,
+      "weight_bytes": 26872528896,
+      "prep_ns": 6378000,
+      "gate_ns": 244293400,
+      "down_ns": 167779300
+    },
+    {
+      "rows": 3,
+      "calls": 5730,
+      "routes": 42040,
+      "groups": 34174,
+      "weight_bytes": 71568310272,
+      "prep_ns": 17975100,
+      "gate_ns": 648418900,
+      "down_ns": 475291600
+    },
+    {
+      "rows": 4,
+      "calls": 2535,
+      "routes": 25019,
+      "groups": 19231,
+      "weight_bytes": 40294105088,
+      "prep_ns": 9487900,
+      "gate_ns": 436356900,
+      "down_ns": 305107300
+    },
+    {
+      "rows": 5,
+      "calls": 2820,
+      "routes": 35789,
+      "groups": 25613,
+      "weight_bytes": 54053216256,
+      "prep_ns": 20467700,
+      "gate_ns": 588281200,
+      "down_ns": 410566100
+    },
+    {
+      "rows": 6,
+      "calls": 1753,
+      "routes": 22400,
+      "groups": 17175,
+      "weight_bytes": 36226662400,
+      "prep_ns": 11044700,
+      "gate_ns": 399583600,
+      "down_ns": 292916800
+    },
+    {
+      "rows": 7,
+      "calls": 1916,
+      "routes": 36581,
+      "groups": 25930,
+      "weight_bytes": 54751657984,
+      "prep_ns": 18325700,
+      "gate_ns": 538185500,
+      "down_ns": 367035500
+    },
+    {
+      "rows": 8,
+      "calls": 1831,
+      "routes": 33944,
+      "groups": 25169,
+      "weight_bytes": 53306580992,
+      "prep_ns": 12664700,
+      "gate_ns": 524940800,
+      "down_ns": 360230000
+    },
+    {
+      "rows": 15,
+      "calls": 160,
+      "routes": 6091,
+      "groups": 3917,
+      "weight_bytes": 8192884736,
+      "prep_ns": 4496700,
+      "gate_ns": 68764600,
+      "down_ns": 52550600
+    }
+  ]
+}

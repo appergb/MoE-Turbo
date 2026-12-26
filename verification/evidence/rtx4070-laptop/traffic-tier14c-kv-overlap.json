@@ -1,0 +1,91 @@
+{
+  "scope": "engine_lifetime",
+  "kv_read": [
+    {
+      "rows": 8192,
+      "batch": 1024,
+      "context": 65536
+    }
+  ],
+  "kv_ahead": [
+    {
+      "exact": 3414771,
+      "forecast": 0,
+      "used_next": 3414771,
+      "misses": 54893572
+    }
+  ],
+  "kv_layers": [
+    {
+      "requested": 60,
+      "issued": 60,
+      "ready": 54,
+      "joined": 0,
+      "wasted": 6,
+      "fallback": 0,
+      "peak": 201326592,
+      "reads": 231,
+      "bytes": 3875536896,
+      "pipelined": 165,
+      "ready_fraction_of_hints": 0.9,
+      "ready_fraction_of_requests": 0.9
+    }
+  ],
+  "kv_cold": [
+    {
+      "sealed": 66,
+      "restored": 0,
+      "reads": 19326,
+      "demanded": 20648,
+      "hints": 12221,
+      "used": 12221,
+      "ready": 11335,
+      "joined": 1310,
+      "io_bytes": 169050112,
+      "reused": 12,
+      "hint_reads": 11366,
+      "overlapped": 2919,
+      "block_bytes": 8192,
+      "peak_live": 553648128,
+      "staging": 8426768,
+      "shared": 0,
+      "non_reused_demand": 20636,
+      "late_hint_joins": 886,
+      "on_demand_blocks": 8415,
+      "ready_fraction_of_hints": 0.9275018410932002,
+      "ready_fraction_of_non_reused_demand": 0.5492828067454933,
+      "ready_fraction_of_all_demand": 0.5489635800077489
+    }
+  ],
+  "kv_anticipate": [
+    {
+      "demanded": 20648,
+      "reuse": 12,
+      "ready": 11335,
+      "late_join": 886,
+      "on_demand": 8415,
+      "issued": 12221,
+      "wasted_evict": 0,
+      "wasted_inval": 0,
+      "cancelled": 0,
+      "io_ops": 19326,
+      "io_bytes": 169050112,
+      "gap_bytes": 0,
+      "coalesced": 1310,
+      "staging_peak": 1540096,
+      "inflight_peak": 64,
+      "hot_prot_hits": 0,
+      "hot_prot_saved": 16736,
+      "gate_throttles": 0,
+      "exact_sub_ready": 2891,
+      "exact_qkv_ready": 8444,
+      "temporal_ready": 0,
+      "spatial_ready": 0,
+      "gap_ready": 0,
+      "shared": 0,
+      "unresolved": 0,
+      "ready_fraction_of_all_demand": 0.5489635800077489,
+      "ready_fraction_of_hints": 0.9275018410932002
+    }
+  ]
+}

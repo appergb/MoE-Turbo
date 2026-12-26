@@ -1,0 +1,59 @@
+{
+  "scope": "engine_lifetime",
+  "kv_read": [
+    {
+      "rows": 32768,
+      "batch": 1024,
+      "context": 262144
+    }
+  ],
+  "kv_ahead": [
+    {
+      "exact": 35621827,
+      "forecast": 0,
+      "used_next": 35621827,
+      "misses": 374767067
+    }
+  ],
+  "kv_layers": [
+    {
+      "requested": 240,
+      "issued": 210,
+      "ready": 189,
+      "joined": 0,
+      "wasted": 21,
+      "fallback": 0,
+      "peak": 704643072,
+      "reads": 3231,
+      "bytes": 54207184896,
+      "pipelined": 2970,
+      "ready_fraction_of_hints": 0.9,
+      "ready_fraction_of_requests": 0.7875
+    }
+  ],
+  "kv_cold": [
+    {
+      "sealed": 264,
+      "restored": 0,
+      "reads": 30858,
+      "demanded": 36002,
+      "hints": 3378,
+      "used": 3166,
+      "ready": 3150,
+      "joined": 1630,
+      "io_bytes": 266141696,
+      "reused": 3726,
+      "hint_reads": 3229,
+      "overlapped": 3349,
+      "block_bytes": 8192,
+      "peak_live": 1660944384,
+      "staging": 8425744,
+      "non_reused_demand": 32276,
+      "late_hint_joins": 16,
+      "on_demand_blocks": 29110,
+      "ready_fraction_of_hints": 0.9325044404973357,
+      "ready_fraction_of_non_reused_demand": 0.09759573677035568,
+      "ready_fraction_of_all_demand": 0.08749513915893561
+    }
+  ]
+}

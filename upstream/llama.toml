@@ -1,0 +1,19 @@
+release = "b13710"
+revision = "5090ef2882aa8c665218b633b840ef48afd186c0"
+dll_sha256 = "349754bae53f566bfd12384619b4d2c07cacae1303e821aedcaf96a0246fab3d"
+license = "MIT"
+
+[llama-cpu]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-win-cpu-x64.zip"
+sha256 = "bcb60afc6f5d6ef4bb534fc150429d91862a2d1596aa6a7994a03464664593b8"
+size = 27791539
+
+[llama-vulkan]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-win-vulkan-x64.zip"
+sha256 = "0fc304dd213c509effb10065311497023d1e708f69e0a7aee3a666812d4fd0e4"
+size = 31191983
+
+[llama-cuda]
+url = "https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-win-cuda-12.4-x64.zip"
+sha256 = "97bdaa66c17187efb644b7b517676edbca0a5f364fa2e70edc69fe622f33b727"
+size = 392403365

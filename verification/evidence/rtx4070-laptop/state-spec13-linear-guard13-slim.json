@@ -1,0 +1,1311 @@
+{
+  "candidate": {
+    "checkpoint_dtype": "f32",
+    "checkpoint_packed": false,
+    "emission": 1,
+    "event_count": 0,
+    "events": {
+      "qsa": 0,
+      "router": 0
+    },
+    "events_enabled": false,
+    "extra_sections": [
+      {
+        "bytes": 8,
+        "kind": "ple_prev_tokens",
+        "layer": null,
+        "offset_bytes": 0,
+        "pass": null
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 3,
+        "offset_bytes": 8,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 7,
+        "offset_bytes": 1544,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 11,
+        "offset_bytes": 3080,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 15,
+        "offset_bytes": 4616,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 19,
+        "offset_bytes": 6152,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 23,
+        "offset_bytes": 7688,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 27,
+        "offset_bytes": 9224,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 31,
+        "offset_bytes": 10760,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 35,
+        "offset_bytes": 12296,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 39,
+        "offset_bytes": 13832,
+        "pass": 0
+      }
+    ],
+    "gdn_state_bf16": false,
+    "kv_format": 0,
+    "meta": ".work\\state-probe\\guard13-slim\\meta.json",
+    "path": ".work\\state-probe\\guard13-slim",
+    "position": 16575,
+    "problems": [],
+    "row_bytes": 25600,
+    "row_format_tag": "",
+    "row_piece_rows": 256,
+    "rows_bytes": 424320000,
+    "state_bytes": 66173960,
+    "state_sections": [
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 0,
+        "offset_floats": 0,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 0,
+        "offset_floats": 24576,
+        "pass": 0
+      },
+      {
+        "floats": 73728,
+        "kind": "ple_hist",
+        "layer": 1,
+        "offset_floats": 548864,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 1,
+        "offset_floats": 622592,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 1,
+        "offset_floats": 647168,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 2,
+        "offset_floats": 1171456,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 2,
+        "offset_floats": 1196032,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 4,
+        "offset_floats": 1720320,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 4,
+        "offset_floats": 1744896,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 5,
+        "offset_floats": 2269184,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 5,
+        "offset_floats": 2293760,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 6,
+        "offset_floats": 2818048,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 6,
+        "offset_floats": 2842624,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 8,
+        "offset_floats": 3366912,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 8,
+        "offset_floats": 3391488,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 9,
+        "offset_floats": 3915776,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 9,
+        "offset_floats": 3940352,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 10,
+        "offset_floats": 4464640,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 10,
+        "offset_floats": 4489216,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 12,
+        "offset_floats": 5013504,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 12,
+        "offset_floats": 5038080,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 13,
+        "offset_floats": 5562368,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 13,
+        "offset_floats": 5586944,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 14,
+        "offset_floats": 6111232,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 14,
+        "offset_floats": 6135808,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 16,
+        "offset_floats": 6660096,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 16,
+        "offset_floats": 6684672,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 17,
+        "offset_floats": 7208960,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 17,
+        "offset_floats": 7233536,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 18,
+        "offset_floats": 7757824,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 18,
+        "offset_floats": 7782400,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 20,
+        "offset_floats": 8306688,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 20,
+        "offset_floats": 8331264,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 21,
+        "offset_floats": 8855552,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 21,
+        "offset_floats": 8880128,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 22,
+        "offset_floats": 9404416,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 22,
+        "offset_floats": 9428992,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 24,
+        "offset_floats": 9953280,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 24,
+        "offset_floats": 9977856,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 25,
+        "offset_floats": 10502144,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 25,
+        "offset_floats": 10526720,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 26,
+        "offset_floats": 11051008,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 26,
+        "offset_floats": 11075584,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 28,
+        "offset_floats": 11599872,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 28,
+        "offset_floats": 11624448,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 29,
+        "offset_floats": 12148736,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 29,
+        "offset_floats": 12173312,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 30,
+        "offset_floats": 12697600,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 30,
+        "offset_floats": 12722176,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 32,
+        "offset_floats": 13246464,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 32,
+        "offset_floats": 13271040,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 33,
+        "offset_floats": 13795328,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 33,
+        "offset_floats": 13819904,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 34,
+        "offset_floats": 14344192,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 34,
+        "offset_floats": 14368768,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 36,
+        "offset_floats": 14893056,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 36,
+        "offset_floats": 14917632,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 37,
+        "offset_floats": 15441920,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 37,
+        "offset_floats": 15466496,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 38,
+        "offset_floats": 15990784,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 38,
+        "offset_floats": 16015360,
+        "pass": 0
+      }
+    ]
+  },
+  "categories": [
+    {
+      "candidate_sha256": "32ee78982138df3ea9badbfa778f6bce81dcf2aaa8d2acae7175dbe65d851827",
+      "failures": [
+        "gdn differs"
+      ],
+      "first_mismatch": {
+        "byte_offset": 0,
+        "candidate": {
+          "floats": 524288,
+          "sha256": "15e107f01d949ccacf3530d9b99b72f034c82cd3b330d811b8dfd946aa0a9852"
+        },
+        "first_section_error": {
+          "candidate_nonfinite": 0,
+          "changed_finite_pairs": 524288,
+          "dtype": "f32",
+          "elements": 524288,
+          "finite_pairs": 524288,
+          "max_absolute": 0.6222945600748062,
+          "reference_nonfinite": 0,
+          "relative_l2": 0.5075769546721711,
+          "rms": 0.011690098656243405
+        },
+        "kind": "value",
+        "layer_key": "L0P0",
+        "offset_unit": "bytes into the layer's serialized state slice",
+        "reference": {
+          "floats": 524288,
+          "sha256": "9953890c12893bba553b368a3d7e2a76726256b2e0a9f60100ddcf98302197d6"
+        }
+      },
+      "name": "gdn",
+      "reference_sha256": "a0c6b52f530760101da64dbe0bbde03548d7af82dfc6fcba2cf54459114b5aab",
+      "required": true,
+      "status": "different"
+    },
+    {
+      "candidate_sha256": "fe3f9c2a549d8b4a8626e946b17c01dfd3db58b5f50f8a87be3c7231770c6c9c",
+      "failures": [
+        "conv differs"
+      ],
+      "first_mismatch": {
+        "byte_offset": 0,
+        "candidate": {
+          "floats": 24576,
+          "sha256": "c93eee2bed0704fc4e4974c336bb4ea4977af73b56edee6c034656a97de94352"
+        },
+        "first_section_error": {
+          "candidate_nonfinite": 0,
+          "changed_finite_pairs": 24576,
+          "dtype": "f32",
+          "elements": 24576,
+          "finite_pairs": 24576,
+          "max_absolute": 15.48931074142456,
+          "reference_nonfinite": 0,
+          "relative_l2": 0.8016228161152242,
+          "rms": 1.846991784976094
+        },
+        "kind": "value",
+        "layer_key": "L0P0",
+        "offset_unit": "bytes into the layer's serialized state slice",
+        "reference": {
+          "floats": 24576,
+          "sha256": "179b8247cb41591ae61892f0f34fa7487aa2b392418275c4c85a08781651cbc1"
+        }
+      },
+      "name": "conv",
+      "reference_sha256": "50b2d7f27043e806720702fbb9ad7c39111aa29bdcbe8d9075e85b82986c19df",
+      "required": true,
+      "status": "different"
+    },
+    {
+      "candidate_sha256": "6927d0b46b0a19790ecb00a4c772c46206debe5147f87bc666494f88f9d911f3",
+      "failures": [
+        "qsa_index_tail differs"
+      ],
+      "first_mismatch": {
+        "byte_offset": 0,
+        "candidate": {
+          "bytes": 1536,
+          "sha256": "058843f1bf2ad5f936d6d49de435fb86586b1ad40b6321b5aac849cbdb8208ce"
+        },
+        "first_section_error": {
+          "candidate_nonfinite": 0,
+          "changed_finite_pairs": 384,
+          "dtype": "f32",
+          "elements": 384,
+          "finite_pairs": 384,
+          "max_absolute": 3.7173608541488647,
+          "reference_nonfinite": 0,
+          "relative_l2": 1.1037131610006194,
+          "rms": 1.0242949487088584
+        },
+        "kind": "value",
+        "layer_key": "L3P0",
+        "offset_unit": "bytes into the layer's serialized state slice",
+        "reference": {
+          "bytes": 1536,
+          "sha256": "f2a9dddab9b95cc2e7364c999ee3d1d607e77200a85268d3f66a5556d6b489bc"
+        }
+      },
+      "name": "qsa_index_tail",
+      "reference_sha256": "54a2e4e938b4684d8be4fba5b5580e189e6e9260e2b026c573a928327d7e403f",
+      "required": true,
+      "status": "different"
+    },
+    {
+      "failures": [
+        "ple differs"
+      ],
+      "first_mismatch": {
+        "candidate": "{\"dtype\":\"f32\",\"floats\":73728,\"layers\":{\"L1P0\":{\"floats\":73728,\"sha256\":\"0512b7f7108f6e8e3e54c70ce89f5d2fc1a15fb8febb089105630b6360cdf815\"}},\"sha256\":\"5ccc5da17...",
+        "field": "hist",
+        "kind": "value",
+        "reference": "{\"dtype\":\"f32\",\"floats\":73728,\"layers\":{\"L1P0\":{\"floats\":73728,\"sha256\":\"bf31b86da743ef6f75a8bfaabfd871d590ca72e812270e70517ae96c5fe1d8c2\"}},\"sha256\":\"56cefc072..."
+      },
+      "name": "ple",
+      "required": false,
+      "status": "different"
+    },
+    {
+      "candidate_sha256": "0d451e5e4bcc0955846231b9538d8129d8bcc92dd322c6dfcbd02776ef49c253",
+      "failures": [
+        "kv differs"
+      ],
+      "first_mismatch": {
+        "byte_in_piece": 0,
+        "byte_offset": 0,
+        "candidate_sha256": "0d451e5e4bcc0955846231b9538d8129d8bcc92dd322c6dfcbd02776ef49c253",
+        "first_row_error": {
+          "candidate_nonfinite": 0,
+          "changed_finite_pairs": 106,
+          "dtype": "f16",
+          "elements": 512,
+          "finite_pairs": 512,
+          "max_absolute": 0.001953125,
+          "reference_nonfinite": 0,
+          "relative_l2": 0.00011406572905091193,
+          "rms": 0.00015146034589016
+        },
+        "kind": "value",
+        "reference_sha256": "b0612923067dc625f976668dd05e45faff10e4f1f61c39ebc4eec1c255f720b0",
+        "row_piece_index": 0,
+        "storage_location": {
+          "byte_in_row": 0,
+          "layer": 3,
+          "plane": "key",
+          "position": 0
+        }
+      },
+      "name": "kv",
+      "reference_sha256": "b0612923067dc625f976668dd05e45faff10e4f1f61c39ebc4eec1c255f720b0",
+      "required": true,
+      "status": "different"
+    },
+    {
+      "candidate_sha256": "a45b1a92d917660934bd5b86137d16f752f781c6f08a8eb2a012f2197b8dc5e3",
+      "failures": [
+        "state_raw differs"
+      ],
+      "first_mismatch": {
+        "byte_offset": 0,
+        "candidate_sha256": "a45b1a92d917660934bd5b86137d16f752f781c6f08a8eb2a012f2197b8dc5e3",
+        "kind": "value",
+        "reference_sha256": "ec2c1d04ffb6c07d7fb5d789e87a683c050f8b39eda8e31a7daca092e1d8f98f"
+      },
+      "name": "state_raw",
+      "reference_sha256": "ec2c1d04ffb6c07d7fb5d789e87a683c050f8b39eda8e31a7daca092e1d8f98f",
+      "required": false,
+      "status": "different"
+    }
+  ],
+  "command": "compare",
+  "compatibility": {
+    "mismatches": [
+      {
+        "candidate": "07fbbcf0b784fb267120290b4c1f40afea3f70fef3af83e8dfb15d3734f9df50",
+        "field": "output_sha256",
+        "first_different_output_token_1based": 2,
+        "reference": "cd9848a96d22423fe83a3feb1f8a3169888f570dbfae53d91936efe5b2337a95"
+      }
+    ],
+    "ok": false
+  },
+  "exit_code": 1,
+  "failures": [
+    "capture configuration or position differs; bytes are not comparable",
+    "category 'gdn' differs",
+    "category 'conv' differs",
+    "category 'qsa_index_tail' differs",
+    "category 'ple' differs",
+    "category 'kv' differs",
+    "category 'state_raw' differs"
+  ],
+  "first_mismatch": {
+    "candidate": "07fbbcf0b784fb267120290b4c1f40afea3f70fef3af83e8dfb15d3734f9df50",
+    "category": "compatibility",
+    "field": "output_sha256",
+    "first_different_output_token_1based": 2,
+    "reference": "cd9848a96d22423fe83a3feb1f8a3169888f570dbfae53d91936efe5b2337a95"
+  },
+  "issue_total": 0,
+  "issues": [],
+  "reference": {
+    "checkpoint_dtype": "f32",
+    "checkpoint_packed": false,
+    "emission": 1,
+    "event_count": 0,
+    "events": {
+      "qsa": 0,
+      "router": 0
+    },
+    "events_enabled": false,
+    "extra_sections": [
+      {
+        "bytes": 8,
+        "kind": "ple_prev_tokens",
+        "layer": null,
+        "offset_bytes": 0,
+        "pass": null
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 3,
+        "offset_bytes": 8,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 7,
+        "offset_bytes": 1544,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 11,
+        "offset_bytes": 3080,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 15,
+        "offset_bytes": 4616,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 19,
+        "offset_bytes": 6152,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 23,
+        "offset_bytes": 7688,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 27,
+        "offset_bytes": 9224,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 31,
+        "offset_bytes": 10760,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 35,
+        "offset_bytes": 12296,
+        "pass": 0
+      },
+      {
+        "bytes": 1536,
+        "kind": "qsa_index_tail",
+        "layer": 39,
+        "offset_bytes": 13832,
+        "pass": 0
+      }
+    ],
+    "gdn_state_bf16": false,
+    "kv_format": 0,
+    "meta": ".work\\state-probe\\spec13-linear\\meta.json",
+    "path": ".work\\state-probe\\spec13-linear",
+    "position": 16575,
+    "problems": [],
+    "row_bytes": 25600,
+    "row_format_tag": "",
+    "row_piece_rows": 256,
+    "rows_bytes": 424320000,
+    "state_bytes": 66173960,
+    "state_sections": [
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 0,
+        "offset_floats": 0,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 0,
+        "offset_floats": 24576,
+        "pass": 0
+      },
+      {
+        "floats": 73728,
+        "kind": "ple_hist",
+        "layer": 1,
+        "offset_floats": 548864,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 1,
+        "offset_floats": 622592,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 1,
+        "offset_floats": 647168,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 2,
+        "offset_floats": 1171456,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 2,
+        "offset_floats": 1196032,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 4,
+        "offset_floats": 1720320,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 4,
+        "offset_floats": 1744896,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 5,
+        "offset_floats": 2269184,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 5,
+        "offset_floats": 2293760,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 6,
+        "offset_floats": 2818048,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 6,
+        "offset_floats": 2842624,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 8,
+        "offset_floats": 3366912,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 8,
+        "offset_floats": 3391488,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 9,
+        "offset_floats": 3915776,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 9,
+        "offset_floats": 3940352,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 10,
+        "offset_floats": 4464640,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 10,
+        "offset_floats": 4489216,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 12,
+        "offset_floats": 5013504,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 12,
+        "offset_floats": 5038080,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 13,
+        "offset_floats": 5562368,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 13,
+        "offset_floats": 5586944,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 14,
+        "offset_floats": 6111232,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 14,
+        "offset_floats": 6135808,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 16,
+        "offset_floats": 6660096,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 16,
+        "offset_floats": 6684672,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 17,
+        "offset_floats": 7208960,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 17,
+        "offset_floats": 7233536,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 18,
+        "offset_floats": 7757824,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 18,
+        "offset_floats": 7782400,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 20,
+        "offset_floats": 8306688,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 20,
+        "offset_floats": 8331264,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 21,
+        "offset_floats": 8855552,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 21,
+        "offset_floats": 8880128,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 22,
+        "offset_floats": 9404416,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 22,
+        "offset_floats": 9428992,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 24,
+        "offset_floats": 9953280,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 24,
+        "offset_floats": 9977856,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 25,
+        "offset_floats": 10502144,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 25,
+        "offset_floats": 10526720,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 26,
+        "offset_floats": 11051008,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 26,
+        "offset_floats": 11075584,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 28,
+        "offset_floats": 11599872,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 28,
+        "offset_floats": 11624448,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 29,
+        "offset_floats": 12148736,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 29,
+        "offset_floats": 12173312,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 30,
+        "offset_floats": 12697600,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 30,
+        "offset_floats": 12722176,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 32,
+        "offset_floats": 13246464,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 32,
+        "offset_floats": 13271040,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 33,
+        "offset_floats": 13795328,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 33,
+        "offset_floats": 13819904,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 34,
+        "offset_floats": 14344192,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 34,
+        "offset_floats": 14368768,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 36,
+        "offset_floats": 14893056,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 36,
+        "offset_floats": 14917632,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 37,
+        "offset_floats": 15441920,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 37,
+        "offset_floats": 15466496,
+        "pass": 0
+      },
+      {
+        "floats": 24576,
+        "kind": "conv",
+        "layer": 38,
+        "offset_floats": 15990784,
+        "pass": 0
+      },
+      {
+        "floats": 524288,
+        "kind": "gdn_recurrent",
+        "layer": 38,
+        "offset_floats": 16015360,
+        "pass": 0
+      }
+    ]
+  },
+  "schema_version": 1,
+  "thresholds": {
+    "exact_bytes": true,
+    "exact_events": true,
+    "required": [
+      "gdn",
+      "conv",
+      "kv",
+      "qsa_index_tail"
+    ]
+  },
+  "verdict": "fail",
+  "workload": {
+    "candidate": {
+      "binary": "196268e21d7eb0b757e2267cfcb5b9cdcbd01a83a79a2355ee5245f14501ca39",
+      "draft_sha256": "a7b0df5f2de7bfa80da81cbc1508469845190b821ffab3e8110cc40165f9cd9b",
+      "input": 16384,
+      "input_sha256": "08ddbae5dc5f11885e4784f592bece7f5a6c90ac3b81ce0da874f8d97d618903",
+      "limit": 192,
+      "model": "qwen4-35b-a3b-heretic-v3",
+      "output_sha256": "07fbbcf0b784fb267120290b4c1f40afea3f70fef3af83e8dfb15d3734f9df50",
+      "seed": 42,
+      "temperature": 0,
+      "tokens": 192,
+      "weights_sha256": "2a4ad35f9f6339b41c2d37e474d9a1f9a8ae0956de0eed71ed4f93557253958c"
+    },
+    "plan_changes": {
+      "kv_whole": [
+        true,
+        false
+      ]
+    },
+    "reference": {
+      "binary": "68ebf0bb8d873f35e618fe8f204bd273cd05a784c57027f0b703b4e925d0ccd4",
+      "draft_sha256": "a7b0df5f2de7bfa80da81cbc1508469845190b821ffab3e8110cc40165f9cd9b",
+      "input": 16384,
+      "input_sha256": "08ddbae5dc5f11885e4784f592bece7f5a6c90ac3b81ce0da874f8d97d618903",
+      "limit": 192,
+      "model": "qwen4-35b-a3b-heretic-v3",
+      "output_sha256": "cd9848a96d22423fe83a3feb1f8a3169888f570dbfae53d91936efe5b2337a95",
+      "seed": 42,
+      "temperature": 0,
+      "tokens": 192,
+      "weights_sha256": "2a4ad35f9f6339b41c2d37e474d9a1f9a8ae0956de0eed71ed4f93557253958c"
+    }
+  }
+}

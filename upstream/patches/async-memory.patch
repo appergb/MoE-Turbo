@@ -1,0 +1,97 @@
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -994,7 +994,7 @@
+     const int t0 = blockIdx.y * BM, d0 = blockIdx.x * BD;
+     auto cp16 = [](void* s, const void* gp, bool ok) {
+         asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"((uint32_t) __cvta_generic_to_shared(s)),
+-                     "l"(gp), "r"(ok ? 16 : 0));
++                     "l"(gp), "r"(ok ? 16 : 0) : "memory");
+     };
+     // the epilogue's first half (tokens warp*16 + g: one 128-byte line per token and stream) into L2
+     {
+@@ -1016,16 +1016,16 @@
+             const int u = tid + i * 256, col = u >> 2, part = u & 3, c = col / BD, dl = col - c * BD;
+             cp16(ws + s * NC * KS + col * KS + part * 8, wup + ((size_t) c * n_embd + d0 + dl) * K + k0 + part * 8, true);
+         }
+-        asm volatile("cp.async.commit_group;\n" ::);
++        asm volatile("cp.async.commit_group;\n" ::: "memory");
+     };
+     issue(0, 0);
+     int s = 0;
+     for (int k0 = 0; k0 < K; k0 += KC) {
+         if (k0 + KC < K) {
+             issue(s ^ 1, k0 + KC);
+-            asm volatile("cp.async.wait_group 1;\n" ::);
++            asm volatile("cp.async.wait_group 1;\n" ::: "memory");
+         } else {
+-            asm volatile("cp.async.wait_group 0;\n" ::);
++            asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+         }
+         __syncthreads();
+         const uint16_t* X = xs + s * BM * KS;
+@@ -1068,7 +1068,7 @@
+             const int t = t0 + (tl >> 3) * 16 + 8 * ih + (tl & 7);
+             cp16(buf + tl * RQS + cc * 32 + part * 4, r + ((size_t) (t < n ? t : 0) * H + ch * 2 + cc) * n_embd + d0 + part * 4, t < n);
+         }
+-        asm volatile("cp.async.commit_group;\n" ::);
++        asm volatile("cp.async.commit_group;\n" ::: "memory");
+     };
+     issue_r(0);
+     issue_r(1);
+@@ -1088,8 +1088,8 @@
+ #pragma unroll
+         for (int ch = 0; ch < 2; ++ch) {
+             const int qi = i * 2 + ch;
+-            if (qi < 3) asm volatile("cp.async.wait_group 1;\n" ::);
+-            else asm volatile("cp.async.wait_group 0;\n" ::);
++            if (qi < 3) asm volatile("cp.async.wait_group 1;\n" ::: "memory");
++            else asm volatile("cp.async.wait_group 0;\n" ::: "memory");
+             __syncthreads();
+             const float* buf = rq + (qi & 1) * 64 * RQS + (warp * 8 + g) * RQS;
+ #pragma unroll
+diff --git a/engine/src/poly/qwen4_qsa_tc.cu b/engine/src/poly/qwen4_qsa_tc.cu
+--- a/engine/src/poly/qwen4_qsa_tc.cu
++++ b/engine/src/poly/qwen4_qsa_tc.cu
+@@ -312,22 +312,22 @@
+ __device__ __forceinline__ void cp_async_zfill(void* smem, const void* gmem, bool valid) {
+     const unsigned sa = smem_addr(smem);
+     if constexpr (BYTES == 16) {
+-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 16 : 0));
++        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 16 : 0) : "memory");
+     } else {
+-        asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 8 : 0));
++        asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(sa), "l"(gmem), "r"(valid ? 8 : 0) : "memory");
+     }
+ }
+ __device__ __forceinline__ void cp_async16(void* smem, const void* gmem) {
+     const unsigned s = smem_addr(smem);
+-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem));
+-}
+-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(s), "l"(gmem) : "memory");
++}
++__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+ template <int N>
+ __device__ __forceinline__ void cp_async_wait() {
+-    asm volatile("cp.async.wait_group %0;\n" ::"n"(N));
++    asm volatile("cp.async.wait_group %0;\n" ::"n"(N) : "memory");
+ }
+ __device__ __forceinline__ void cp_async_wait_all() {
+-    asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::);
++    asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::: "memory");
+ }
+ __device__ __forceinline__ void v_wait(int pending) {
+     switch (pending) {
+diff --git a/engine/src/poly/qwen4_gdn_prompt.cu b/engine/src/poly/qwen4_gdn_prompt.cu
+--- a/engine/src/poly/qwen4_gdn_prompt.cu
++++ b/engine/src/poly/qwen4_gdn_prompt.cu
+@@ -132,7 +132,7 @@
+                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+ }
+ __device__ __forceinline__ void cp16(void* dst, const void* src, int bytes) {
+-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes) : "memory");
+ }
+ __device__ __forceinline__ void mbar_init(uint64_t* b, unsigned count) {
+     asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(count) : "memory");

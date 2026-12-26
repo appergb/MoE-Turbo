@@ -1,0 +1,108 @@
+{
+  "reference": {
+    "mode": "original",
+    "stage_lends": 0,
+    "slack_hits": 0,
+    "pool_mib": 4010,
+    "cached": 2009,
+    "arena_mib": 4009,
+    "shrinks": [
+      [
+        0,
+        601882624,
+        "2009->1748"
+      ],
+      [
+        0,
+        356515840,
+        "1748->1594"
+      ],
+      [
+        0,
+        67108864,
+        "1594->1565"
+      ],
+      [
+        0,
+        811597824,
+        "1565->1214"
+      ]
+    ],
+    "loan_sizes": [
+      601
+    ],
+    "raw_bytes": 593004544,
+    "floor": 601393152,
+    "requests": 1,
+    "epochs": 69,
+    "qsa_calls": 140,
+    "qsa_owned": 0,
+    "ask": 1666,
+    "land": 1659,
+    "loan": 601,
+    "upload": 69
+  },
+  "candidate": {
+    "mode": "select",
+    "stage_lends": 0,
+    "slack_hits": 0,
+    "pool_mib": 4010,
+    "cached": 2009,
+    "arena_mib": 4009,
+    "shrinks": [
+      [
+        0,
+        601882624,
+        "2009->1748"
+      ],
+      [
+        0,
+        356515840,
+        "1748->1594"
+      ],
+      [
+        0,
+        67108864,
+        "1594->1565"
+      ],
+      [
+        0,
+        811597824,
+        "1565->1214"
+      ]
+    ],
+    "loan_sizes": [
+      601
+    ],
+    "raw_bytes": 601393152,
+    "floor": 601393152,
+    "requests": 1,
+    "epochs": 69,
+    "qsa_calls": 140,
+    "qsa_owned": 0,
+    "ask": 1666,
+    "land": 1659,
+    "loan": 601,
+    "upload": 69
+  },
+  "first_native_difference": null,
+  "first_exact_difference": null,
+  "first_selector_difference": null,
+  "state_equal": true,
+  "first_state_difference": null,
+  "input": 16384,
+  "limit": 192,
+  "mode": "select",
+  "events": false,
+  "binary": "7afe7ff76f0511b5bc467d523083de50407a4937d845827a3dbf727db0f8ef77",
+  "input_sha256": "9b84eb53565653f97fe6ba04e8e72816238bf57bfad7661b480f2bde31092601",
+  "output_sha256": [
+    "0135ded957c8ecfca227fcd8cdf917252c3c07f250dcb75385d652c5577f3fe9",
+    "0135ded957c8ecfca227fcd8cdf917252c3c07f250dcb75385d652c5577f3fe9"
+  ],
+  "matches_15b_output": [
+    false,
+    false
+  ],
+  "verdict": "layout_control_only"
+}

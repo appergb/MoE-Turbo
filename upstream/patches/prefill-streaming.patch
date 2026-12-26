@@ -1,0 +1,273 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -30,6 +30,7 @@
+ #include "inference/experts/early_dispatch/cuda/api.hpp"
+ #include "inference/experts/early_dispatch/runtime.hpp"
+ #include "inference/prefill/gather/runtime.hpp"
++#include "inference/prefill/streaming/runtime.hpp"
+ #include "inference/speculation/projection/verify_q8_api.hpp"
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
+ #endif
+@@ -34398,6 +34399,7 @@
+         const bool need_ring_events = cuda_agg_ring_stage_ >= 2
+ #if !defined(STRATA_USE_HIP)
+                                       || moe_turbo::prefill::aggregate::async_ring_enabled()
++                                      || moe_turbo::prefill::streaming::streaming_enabled()
+ #endif
+             ;
+         if (need_ring_events) {
+@@ -41616,6 +41618,40 @@
+                                                       cuda_agg_ring_stage_, max_exp_bytes, kTail);
+     }
+ #if !defined(STRATA_USE_HIP)
++    bool streaming_stage_cap_applied = false;
++    if (moe_turbo::prefill::streaming::streaming_enabled()) {
++        namespace strm = moe_turbo::prefill::streaming;
++        const bool explicit_cap = strm::process_runtime().config().stage_cap_mib > 0;
++        if (stage_cap_bytes == 0 || explicit_cap) {
++            size_t max_exp_bytes = 0;
++            const int lim = std::min(hi_, n_layer_);
++            for (int il = lo_; il < lim; ++il) {
++                const Layer& L = layers_[(size_t) il];
++                if (L.moe && L.mmq) {
++                    max_exp_bytes = std::max(max_exp_bytes, L.gu_step + L.d_bytes);
++                }
++            }
++            strm::StageCapRequest creq{};
++            creq.cuda_backend = true;
++            creq.cuda_agg_plan_ok = cuda_agg_plan_ok;
++            creq.all_cached = all_cached();
++            creq.full_mirror_active = !mirror_of_.empty();
++            creq.has_upload_stream = (up_ != nullptr);
++            creq.win_outer_or_single = (cuda_agg_wins.size() == 1 || want_win_outer);
++            creq.engine_ring_stage = cuda_agg_ring_stage_;
++            creq.engine_ring_cap_mib = cuda_agg_ring_stage_cap_mib_;
++            creq.natural_wide_bytes =
++                two_layers_stage || !stage_wide1_ ? stage_wide_ : std::min(stage_wide_, stage_wide1_);
++            creq.narrow_bytes = stage_narrow_;
++            creq.max_expert_bytes = max_exp_bytes;
++            creq.tail_bytes = kTail;
++            const strm::StageCapResult cres = strm::process_runtime().resolve_stage_cap(creq);
++            if (cres.applied) {
++                stage_cap_bytes = cres.target_stage_bytes;
++                streaming_stage_cap_applied = true;
++            }
++        }
++    }
+     if (stage_cap_bytes == 0 && moe_turbo::prefill::aggregate::async_ring_enabled()) {
+         namespace agg = moe_turbo::prefill::aggregate;
+         size_t max_exp_bytes = 0;
+@@ -42879,9 +42915,97 @@
+                                 win_ring_on ? n_layer_ : 0};
+ 
+ #if !defined(STRATA_USE_HIP)
++                    namespace strm = moe_turbo::prefill::streaming;
++                    strm::EligibilityDecision stream_win_dec{};
++                    if (strm::streaming_enabled()) {
++                        strm::WindowEligibilityRequest wreq{};
++                        wreq.cuda_backend = true;
++                        wreq.win_outer = true;
++                        wreq.win_is_agg = win_is_agg;
++                        wreq.all_cached = all_cached();
++                        wreq.full_mirror_active = !mirror_of_.empty();
++                        wreq.stage_decode_lent = stage_decode_lent_;
++                        wreq.has_stage = (stage_ != nullptr);
++                        wreq.has_upload_stream = (up_ != nullptr);
++                        wreq.has_host_bounce =
++                            (h_stage_[0] != nullptr && h_stage_[1] != nullptr && ev_stage_[0] != nullptr &&
++                             ev_stage_[1] != nullptr && stagers_ != nullptr);
++                        wreq.engine_ring_stage = cuda_agg_ring_stage_;
++                        wreq.n_layers = n_layer_;
++                        wreq.stage_addr = reinterpret_cast<std::uintptr_t>(stage_);
++                        wreq.stage_bytes = stage_bytes_;
++                        stream_win_dec = strm::process_runtime().evaluate_window(wreq);
++                    }
++#include "inference/prefill/streaming/adapters/cuda_backend.inc"
++                    // Declared AFTER hybrid_stream_backend so ~HybridRingStreamer joins the worker first.
++                    std::unique_ptr<strm::HybridRingStreamer> hybrid_streamer;
++                    if (stream_win_dec.eligible) {
++                        hybrid_streamer = strm::process_runtime().create_streamer(
++                            hybrid_stream_backend, stream_win_dec.ring_slots, stream_win_dec.slot_stride, n_layer_);
++                    }
++                    strm::HybridRingStreamer::WindowScope hybrid_stream_scope{hybrid_streamer.get()};
++                    std::vector<int> stream_layer_per_slot(hybrid_streamer ? (size_t) n_layer_ : 0, -1);
++                    std::vector<uint8_t> stream_layer_fb_logged(stream_layer_per_slot.size(), 0u);
++                    auto eval_stream_layer_per_slot = [&](int target_il, bool record_telemetry) -> int {
++                        if (!hybrid_streamer || target_il < 0 || target_il >= n_layer_) return 0;
++                        int& cached = stream_layer_per_slot[(size_t) target_il];
++                        if (cached > 0) return cached;
++                        if (cached == 0 && (!record_telemetry || stream_layer_fb_logged[(size_t) target_il])) return 0;
++                        const Layer& TL = layers_[(size_t) target_il];
++                        strm::LayerEligibilityRequest lreq{};
++                        lreq.is_moe = TL.moe;
++                        lreq.has_mmq = TL.mmq;
++                        lreq.ring_slots = stream_win_dec.ring_slots;
++                        lreq.slot_stride = stream_win_dec.slot_stride;
++                        lreq.gu_step = TL.gu_step;
++                        lreq.d_bytes = TL.d_bytes;
++                        lreq.chunk_bytes = chunk_bytes_;
++                        lreq.tail_bytes = kTail;
++                        const strm::EligibilityDecision ldec =
++                            record_telemetry
++                                ? strm::process_runtime().evaluate_layer(lreq)
++                                : strm::process_runtime().gate().evaluate_layer(strm::process_runtime().config(), lreq);
++                        if (!ldec.eligible && record_telemetry) stream_layer_fb_logged[(size_t) target_il] = 1u;
++                        cached = ldec.eligible ? ldec.per_slot : 0;
++                        return cached;
++                    };
++                    const bool stream_uncapped_ahead =
++                        (cuda_agg_ring_stage_cap_mib_ > 0) || streaming_stage_cap_applied;
++                    const strm::HybridRingStreamer::PlannerFn stream_layer_planner = [&](int target_il) {
++                        strm::LayerPlanView view{};
++                        const int per = eval_stream_layer_per_slot(target_il, /*record_telemetry=*/false);
++                        if (per <= 0) return view;
++                        Layer& TL = layers_[(size_t) target_il];
++                        plan_ahead(TL, target_il, /*uncapped=*/stream_uncapped_ahead);
++                        if (!host_dropped_.empty()) {
++                            for (int32_t ex : TL.ahead) clear_host_dropped(target_il, (size_t) ex);
++                        }
++                        view.experts = TL.ahead.data();
++                        view.count = (int) TL.ahead.size();
++                        view.per_slot = per;
++                        view.eligible = true;
++                        return view;
++                    };
++                    auto fold_stream_metrics = [&]() {
++                        if (!hybrid_streamer) return;
++                        const auto dm = hybrid_streamer->drain_metrics();
++                        stats_.htod_bytes += dm.transfer.total_htod_bytes();
++                        stats_.htod_count += dm.transfer.total_htod_count();
++                        stats_.stage_wait_ms += dm.main_ready_wait_ms;
++                    };
++                    auto hybrid_stream_drain_for_non_ring = [&]() {
++                        if (!hybrid_streamer) return;
++                        hybrid_streamer->drain_for_non_ring();
++                        fold_stream_metrics();
++                        staged_il_ = -1;
++                        staged_.clear();
++                        ring_il_ = -1;
++                        ring_staging_ = false;
++                    };
++
+                     namespace agg = moe_turbo::prefill::aggregate;
+                     agg::EligibilityDecision exact_win_dec{};
+-                    if (agg::async_ring_enabled()) {
++                    if (!stream_win_dec.eligible && agg::async_ring_enabled()) {
+                         agg::WindowEligibilityRequest wreq{};
+                         wreq.cuda_backend = true;
+                         wreq.win_outer = true;
+@@ -43038,6 +43162,10 @@
+                         if (turn && cur_step > 0 && !(*turn)(cur_step, total_steps)) {
+                             agg_set_deferred_tail(false, nullptr);
+ #if !defined(STRATA_USE_HIP)
++                            if (hybrid_streamer) {
++                                hybrid_stream_scope.cancel_nothrow();
++                                fold_stream_metrics();
++                            }
+                             if (exact_ring_sched) exact_ring_sched->shutdown();
+                             defer_save_flush.flush(/*sync_stream=*/true);
+ #endif
+@@ -43060,7 +43188,54 @@
+                             prefetch_next_moe_layer(il);
+                         }
+                         if (win_is_agg && il < n_layer_ && layers_[(size_t) il].moe && layers_[(size_t) il].mmq) {
++#if !defined(STRATA_USE_HIP)
++                            if (hybrid_streamer && eval_stream_layer_per_slot(il, /*record_telemetry=*/true) > 0) {
++                                ring_pipe.drain_for_non_ring();
++                                exact_ring_drain_for_non_ring();
++                                staged_il_ = -1;
++                                staged_.clear();
++                                ring_il_ = -1;
++                                ring_staging_ = false;
++                                const int num_chunks = hybrid_streamer->prepare_layer(il, stream_layer_planner);
++                                const int next_stream_il =
++                                    (k + 1 < turns && il + 1 < n_layer_ &&
++                                     eval_stream_layer_per_slot(il + 1, /*record_telemetry=*/false) > 0)
++                                        ? (il + 1)
++                                        : -1;
++                                CudaAggRingStageHooks hooks;
++                                hooks.num_chunks = num_chunks;
++                                hooks.slot_stride = stream_win_dec.slot_stride;
++                                hooks.before_cached = [&](bool has_overflow) {
++                                    hybrid_streamer->before_cached(il, next_stream_il, has_overflow,
++                                                                   stream_layer_planner);
++                                };
++                                hooks.acquire_chunk = [&](int ci, bool has_overflow) -> CudaAggRingSlotChunk {
++                                    const strm::SlotChunk sc = hybrid_streamer->acquire_chunk(
++                                        il, ci, next_stream_il, has_overflow, stream_layer_planner);
++                                    return CudaAggRingSlotChunk{sc.slot, sc.offset, sc.count};
++                                };
++                                hooks.release_chunk = [&](int slot, bool has_overflow) {
++                                    hybrid_streamer->release_chunk(il, slot, next_stream_il, has_overflow,
++                                                                   stream_layer_planner);
++                                };
++                                hooks.before_overflow = [&]() {
++                                    hybrid_streamer->reset_for_overflow();
++                                    fold_stream_metrics();
++                                    staged_il_ = -1;
++                                    staged_.clear();
++                                    ring_il_ = -1;
++                                    ring_staging_ = false;
++                                };
++                                prev_deferred = run_cuda_agg_window_layer(
++                                    layers_[(size_t) il], il, k, w, prev_deferred, /*allow_defer=*/true, slot_ptr,
++                                    [](int) {}, []() {}, [](int) {}, &hooks);
++                                hybrid_streamer->finish_layer(il);
++                                fold_stream_metrics();
++                            } else if (ring_pipe.layer_eligible(il)) {
++                                hybrid_stream_drain_for_non_ring();
++#else
+                             if (ring_pipe.layer_eligible(il)) {
++#endif
+                                 ring_pipe.prepare_layer(il);
+                                 const int next_ring_il =
+                                     (k + 1 < turns && il + 1 < n_layer_ && ring_pipe.layer_eligible(il + 1))
+@@ -43103,6 +43278,7 @@
+                                     exact_layer_dec = agg::process_runtime().evaluate_layer(lreq);
+                                 }
+                                 if (exact_layer_dec.eligible) {
++                                    hybrid_stream_drain_for_non_ring();
+                                     ring_pipe.drain_for_non_ring();
+                                     staged_il_ = -1;
+                                     staged_.clear();
+@@ -43116,6 +43292,7 @@
+                                         layers_[(size_t) il], il, k, w, prev_deferred, /*allow_defer=*/true, slot_ptr,
+                                         [](int) {}, []() {}, [](int) {}, nullptr, &exact_hooks);
+                                 } else {
++                                    hybrid_stream_drain_for_non_ring();
+                                     exact_ring_drain_for_non_ring();
+                                     ring_pipe.drain_for_non_ring();
+                                     prev_deferred = run_cuda_agg_window_layer(
+@@ -43134,6 +43311,7 @@
+                                 throw std::logic_error("cuda_agg: deferred tail active entering non-MoE or draft turn");
+                             }
+ #if !defined(STRATA_USE_HIP)
++                            hybrid_stream_drain_for_non_ring();
+                             exact_ring_drain_for_non_ring();
+ #endif
+                             ring_pipe.drain_for_non_ring();
+@@ -43146,6 +43324,7 @@
+                             const uint64_t keep_floor = std::max<uint64_t>(uint64_t(4) << 30, min_free_2x);
+                             if (!(cuda_agg_ring_stage_ > 0 &&
+                                   static_cast<uint64_t>(ram_available_phys()) >= keep_floor)) {
++                                hybrid_stream_drain_for_non_ring();
+                                 win_release_cold_layer_pages(il);
+                             }
+                         }
+@@ -43154,6 +43333,15 @@
+                     prev_deferred = false;
+                     agg_set_deferred_tail(false, nullptr);
+ #if !defined(STRATA_USE_HIP)
++                    if (hybrid_streamer) {
++                        hybrid_stream_scope.finish();
++                        fold_stream_metrics();
++                        staged_il_ = -1;
++                        staged_.clear();
++                        ring_il_ = -1;
++                        ring_staging_ = false;
++                    }
++                    if (strm::streaming_enabled()) strm::process_runtime().maybe_emit_trace_stderr();
+                     if (exact_ring_sched) exact_ring_sched->shutdown();
+                     if (agg::async_ring_enabled()) agg::process_runtime().maybe_emit_trace_stderr();
+                     if (residual_window.active()) {

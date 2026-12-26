@@ -1,0 +1,314 @@
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 53956b6..ba5ac63 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -37,6 +37,8 @@
+ #include "inference/prefill/streaming/runtime.hpp"
+ #include "inference/speculation/projection/verify_q8_api.hpp"
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
++#include "inference/speculation/front_l2_warm/cuda/api.hpp"
++#include "inference/speculation/front_l2_warm/runtime.hpp"
+ #include "inference/speculation/divergence/runtime.hpp"
+ #endif
+ #include "device_pick.hpp"
+@@ -1892,6 +1894,14 @@ Engine::Engine() {
+ Engine::~Engine() {
+     step_way_forget(this);
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    {
++        auto& fl2_rt = moe_turbo::speculation::front_l2_warm::process_runtime();
++        if (fl2_rt.enabled()) {
++            moe_turbo::speculation::front_l2_warm::DeviceCounters dev{};
++            const bool dev_ok = fl2_rt.trace_enabled() && strata::poly::front_l2_warm_read_counters(dev);
++            fl2_rt.report_to_file(stderr, dev_ok, dev);
++        }
++    }
+     strata::poly::verify_q8_report_telemetry();
+     {
+         auto& ed_rt = moe_turbo::experts::early_dispatch::process_runtime();
+@@ -20729,6 +20739,14 @@ void Engine::alloc() {
+             cudaEvent_t ev = nullptr;
+             ck(cudaEventCreateWithFlags(&ev, cudaEventDisableTiming), "cudaEventCreate");
+             ev_bell_ = ev;
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            if (moe_turbo::speculation::front_l2_warm::process_runtime().enabled()) {
++                const size_t fl2_bytes =
++                    moe_turbo::speculation::front_l2_warm::kDeviceStateWords * sizeof(uint32_t);
++                front_l2_dev_ = (uint32_t*) dmalloc(fl2_bytes, "front_l2_warm state");
++                zero_vram(front_l2_dev_, fl2_bytes);
++            }
++#endif
+         }
+ #else
+         const char* bell_env = std::getenv("STRATA_POLY_BELL");
+@@ -27371,19 +27389,103 @@ bool Engine::moe_card(Layer& L, int il, int n, bool defer_active, int prev_il, i
+ #else
+     if (rings) {
+         if (defer_active) {
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            {
++                auto& fl2_rt = moe_turbo::speculation::front_l2_warm::process_runtime();
++                if (fl2_rt.enabled()) {
++                    fl2_rt.note_fallback(moe_turbo::speculation::front_l2_warm::BypassReason::DeferActive);
++                }
++            }
++#endif
+             bell_apply_deferred(prev_il, prev_pass, il, n);
+         } else if (bell_chunk_rows_ > 0 && n > bell_chunk_rows_ && h_bell2_ && d_bell_seq2_) {
+             const int c0 = bell_chunk_rows_, c1 = n - c0;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            namespace fl2 = moe_turbo::speculation::front_l2_warm;
++            auto& fl2_rt = fl2::process_runtime();
++            bool fl2_dual_launched = false;
++            if (fl2_rt.enabled()) {
++#if defined(_WIN32)
++                const bool is_prof = (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile);
++#else
++                const bool is_prof = false;
++#endif
++                if (is_prof) {
++                    fl2_rt.note_fallback(fl2::BypassReason::ReturnProfileMode);
++                } else if (front_l2_dev_ == nullptr) {
++                    fl2_rt.note_fallback(fl2::BypassReason::MissingDevState);
++                } else {
++                    fl2::WarmPlan plan{};
++                    const fl2::BypassReason why = front_l2_warm_plan(il, n, plan);
++                    if (why != fl2::BypassReason::None) {
++                        fl2_rt.note_fallback(why);
++                    } else if (!plan.valid()) {
++                        fl2_rt.note_fallback(fl2::BypassReason::BudgetZero);
++                    } else if (strata::poly::front_l2_warm_bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, c0 * n_embd_,
++                                                                   plan, front_l2_dev_, 0,
++                                                                   fl2_rt.grid_blocks(), fl2_rt.trace_enabled(), st_)) {
++                        if (!strata::poly::front_l2_warm_bell_add(h_bell2_, d_bell_seq2_,
++                                                                  h_cpu_ + (size_t) c0 * n_embd_,
++                                                                  fo_ + (size_t) c0 * n_embd_, c1 * n_embd_,
++                                                                  plan, front_l2_dev_, 1,
++                                                                  fl2_rt.grid_blocks(), fl2_rt.trace_enabled(), st_)) {
++                            bell_add(h_bell2_, d_bell_seq2_, h_cpu_ + (size_t) c0 * n_embd_,
++                                     fo_ + (size_t) c0 * n_embd_, c1 * n_embd_, st_);
++                        }
++                        fl2_rt.note_scheduled(plan, /*dual_bell=*/true);
++                        fl2_dual_launched = true;
++                    } else {
++                        fl2_rt.note_fallback(fl2::BypassReason::LaunchFailed);
++                    }
++                }
++            }
++            if (!fl2_dual_launched) {
++                bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, c0 * n_embd_, st_);
++                bell_add(h_bell2_, d_bell_seq2_, h_cpu_ + (size_t) c0 * n_embd_, fo_ + (size_t) c0 * n_embd_,
++                         c1 * n_embd_, st_);
++            }
++#else
+             bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, c0 * n_embd_, st_);
+             bell_add(h_bell2_, d_bell_seq2_, h_cpu_ + (size_t) c0 * n_embd_, fo_ + (size_t) c0 * n_embd_,
+                      c1 * n_embd_, st_);
++#endif
+         } else {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++            namespace fl2 = moe_turbo::speculation::front_l2_warm;
+             namespace vq = moe_turbo::speculation::projection;
+             namespace ed = moe_turbo::experts::early_dispatch;
++            auto& fl2_rt = fl2::process_runtime();
+             auto& ed_rt = ed::process_runtime();
+             const bool vq_on = vq::enabled();
+-            if (vq_on && verify_q8_pending_.valid()) {
++            if (fl2_rt.enabled()) {
++#if defined(_WIN32)
++                const bool is_prof = (moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::profile);
++#else
++                const bool is_prof = false;
++#endif
++                bool launched = false;
++                if (is_prof) {
++                    fl2_rt.note_fallback(fl2::BypassReason::ReturnProfileMode);
++                } else if (front_l2_dev_ == nullptr) {
++                    fl2_rt.note_fallback(fl2::BypassReason::MissingDevState);
++                } else {
++                    fl2::WarmPlan plan{};
++                    const fl2::BypassReason why = front_l2_warm_plan(il, n, plan);
++                    if (why != fl2::BypassReason::None) {
++                        fl2_rt.note_fallback(why);
++                    } else if (!plan.valid()) {
++                        fl2_rt.note_fallback(fl2::BypassReason::BudgetZero);
++                    } else if (strata::poly::front_l2_warm_bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, n * n_embd_,
++                                                                   plan, front_l2_dev_, 0,
++                                                                   fl2_rt.grid_blocks(), fl2_rt.trace_enabled(), st_)) {
++                        fl2_rt.note_scheduled(plan, /*dual_bell=*/false);
++                        launched = true;
++                    } else {
++                        fl2_rt.note_fallback(fl2::BypassReason::LaunchFailed);
++                    }
++                }
++                if (!launched) bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_, n * n_embd_, st_);
++            } else if (vq_on && verify_q8_pending_.valid()) {
+                 const bool original_path =
+                     moe_turbo::dispatch::return_path() == moe_turbo::dispatch::ReturnPath::original;
+                 if (original_path && strata::poly::verify_q8_bell_add(h_bell_, d_bell_seq_, h_cpu_, fo_,
+@@ -28114,6 +28216,17 @@ void Engine::bell_unwind() {
+         h_bell2_->ack = bell_seen2_;
+         h_bell2_->ack_def = bell_seen2_;
+     }
++#if !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    if (front_l2_dev_) {
++        const size_t fl2_bytes = moe_turbo::speculation::front_l2_warm::kDeviceStateWords * sizeof(uint32_t);
++        if (st_) {
++            cudaMemsetAsync(front_l2_dev_, 0, fl2_bytes, cs(st_));
++            cudaStreamSynchronize(cs(st_));
++        } else {
++            cudaMemset(front_l2_dev_, 0, fl2_bytes);
++        }
++    }
++#endif
+     bell_pending_ = false;
+ #endif
+ }
+diff --git a/engine/src/poly/engine.hpp b/engine/src/poly/engine.hpp
+index 5c24b81..e367475 100644
+--- a/engine/src/poly/engine.hpp
++++ b/engine/src/poly/engine.hpp
+@@ -48,6 +48,9 @@
+ #include "wddm_hysteresis.hpp"
+ #include "wide_cap.hpp"
+ #include "inference/speculation/projection/verify_q8_types.hpp"
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++#include "inference/speculation/front_l2_warm/domain/types.hpp"
++#endif
+ 
+ #if !defined(STRATA_POLY_HAS_KV_COW)
+ #if defined(STRATA_GPU_METAL) || (!defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && \
+@@ -3877,6 +3880,18 @@ protected:
+     bool bell_counts_ = false;                    ///< a call since follow() last read d_use_ rang: picks to read
+     bool bell_pending_ = false;                   ///< a doorbell ring is queued on st_ and awaiting bell_serve() (#419)
+     moe_turbo::speculation::projection::PrefetchDesc verify_q8_pending_{};   ///< next-layer Q8 projection L2 prefetch plan (MOE_TURBO_VERIFY_Q8)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    uint32_t* front_l2_dev_ = nullptr;                                       ///< per-Engine 16 B L2 done-flag + anti-DCE sink (allocated only when enabled)
++    /// Build a local read-only L2 warm plan for immutable weights consumed immediately after
++    /// layer `il`'s MoE bell_add (`n` rows). Called inside moe_card() at actual launch/capture
++    /// time so head/card CUDA Graph key mismatches never carry or drop pending state.
++    virtual moe_turbo::speculation::front_l2_warm::BypassReason
++    front_l2_warm_plan(int /*il*/, int /*n*/,
++                       moe_turbo::speculation::front_l2_warm::WarmPlan& out) const noexcept {
++        out.clear();
++        return moe_turbo::speculation::front_l2_warm::BypassReason::UnsupportedType;
++    }
++#endif
+     virtual bool bell_on(int n) const;
+     bool bell_pending() const noexcept { return bell_pending_; }
+     /// Drain any pending doorbell rings on st_ before synchronizing the compute stream (#419).
+diff --git a/engine/src/poly/kernels.cu b/engine/src/poly/kernels.cu
+index 5c4fb38..d10c772 100644
+--- a/engine/src/poly/kernels.cu
++++ b/engine/src/poly/kernels.cu
+@@ -27,6 +27,7 @@
+ #include "inference/prefill/gather/runtime.hpp"
+ #include "inference/prefill/gather/kernels.cuh"
+ #include "inference/speculation/projection/verify_q8_prefetch.cuh"
++#include "inference/speculation/front_l2_warm/cuda/kernels.cuh"
+ #endif
+ #include <cuda_runtime.h>
+ #if defined(STRATA_USE_HIP)
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index de63811..686d782 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -44,6 +44,9 @@
+ #include "moe_grouped.hpp"
+ #include "prefill_q8_gemm.hpp"
+ #include "inference/speculation/projection/verify_q8_policy.hpp"
++#if !defined(STRATA_USE_HIP)
++#include "inference/speculation/front_l2_warm/runtime.hpp"
++#endif
+ #include "qwen4_gr_planes_mma.hpp"
+ #include "strata/kernels/dequant_bf16.hpp"
+ #endif
+@@ -14253,11 +14256,71 @@ void Qwen4::agg_set_deferred_tail(bool active, const float* tail_state) {
+     gr_part_ss_rows_ = 0;
+ }
+ 
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++moe_turbo::speculation::front_l2_warm::BypassReason
++Qwen4::front_l2_warm_plan(int il, int n,
++                          moe_turbo::speculation::front_l2_warm::WarmPlan& out) const noexcept {
++    namespace fl2 = moe_turbo::speculation::front_l2_warm;
++    out.clear();
++    const auto& fl2_rt = fl2::process_runtime();
++    if (!fl2_rt.enabled()) return fl2::BypassReason::Disabled;
++    if (!bell_) return fl2::BypassReason::NoBell;
++    if (loop_on() || split_ || next_ || il < 0 || il >= n_layer_) return fl2::BypassReason::LayerOrder;
++
++    auto add_dev = [](fl2::MatrixSpec* dst, int& cnt, int cap, const Dev& d) noexcept {
++        if (d.p != nullptr && cnt < cap) dst[cnt++] = fl2::MatrixSpec{d.p, (int) d.type, d.n_in, d.n_out};
++    };
++    const int next_il = il + 1;
++    fl2::MatrixSpec hc_mats[4]{};
++    fl2::MatrixSpec primary_mats[8]{};
++    fl2::MatrixSpec tail_mats[2]{};
++    int n_hc = 0, n_pri = 0, n_tail = 0;
++    fl2::PlanInputs pin{};
++    pin.rows = n;
++    if (next_il < n_layer_ && (size_t) next_il < blocks_.size() && runs(next_il)) {
++        pin.site = fl2::TargetSite::NextLayerFront;
++        const Block& NB = blocks_[(size_t) next_il];
++        add_dev(hc_mats, n_hc, 4, NB.hc_attn.down_inject.p ? NB.hc_attn.down_inject : NB.hc_attn.down);
++        add_dev(hc_mats, n_hc, 4, NB.hc_attn.up);
++        if (NB.gdn) {
++            if (NB.wqkv_gate.p != nullptr) {
++                add_dev(primary_mats, n_pri, 8, NB.wqkv_gate);
++                add_dev(primary_mats, n_pri, 8, NB.beta_alpha);
++            } else {
++                add_dev(primary_mats, n_pri, 8, NB.wqkv);
++                add_dev(primary_mats, n_pri, 8, NB.wz);
++                add_dev(primary_mats, n_pri, 8, NB.alpha);
++                add_dev(primary_mats, n_pri, 8, NB.beta);
++            }
++        } else {
++            add_dev(primary_mats, n_pri, 8, NB.wq);
++            add_dev(primary_mats, n_pri, 8, NB.wk);
++            add_dev(primary_mats, n_pri, 8, NB.wv);
++            add_dev(primary_mats, n_pri, 8, NB.idx_q_proj);
++            add_dev(primary_mats, n_pri, 8, NB.idx_k_proj);
++        }
++        add_dev(tail_mats, n_tail, 2, NB.wo);
++    } else if (next_il == n_layer_ && runs(il)) {
++        pin.site = fl2::TargetSite::OutputHead;
++        add_dev(hc_mats, n_hc, 4, out_hc_.down_inject.p ? out_hc_.down_inject : out_hc_.down);
++        add_dev(hc_mats, n_hc, 4, out_hc_.up);
++        add_dev(primary_mats, n_pri, 8, output_);
++    }
++    pin.hc_mats = hc_mats;
++    pin.n_hc = n_hc;
++    pin.primary_mats = primary_mats;
++    pin.n_primary = n_pri;
++    pin.tail_mats = tail_mats;
++    pin.n_tail = n_tail;
++    return fl2::build_warm_plan(fl2_rt.config(), pin, out);
++}
++#endif
++
+ void Qwen4::layer_head(Layer& L, int il, int n) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
+     {
+         namespace vq = moe_turbo::speculation::projection;
+-        if (vq::enabled()) {
++        if (vq::enabled() && !moe_turbo::speculation::front_l2_warm::process_runtime().enabled()) {
+             if (verify_q8_pending_.valid()) {
+                 vq::note_fallback(vq::Bypass::StalePending);
+                 verify_q8_pending_.clear();
+diff --git a/engine/src/poly/qwen4.hpp b/engine/src/poly/qwen4.hpp
+index 8c8a55c..be1a95f 100644
+--- a/engine/src/poly/qwen4.hpp
++++ b/engine/src/poly/qwen4.hpp
+@@ -367,6 +367,11 @@ protected:
+     bool agg_can_defer_tail(int il) const override;
+     void agg_set_deferred_tail(bool active, const float* tail_state) override;
+     void layer_head(Layer& L, int il, int n) override;
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP)
++    moe_turbo::speculation::front_l2_warm::BypassReason
++    front_l2_warm_plan(int il, int n,
++                       moe_turbo::speculation::front_l2_warm::WarmPlan& out) const noexcept override;
++#endif
+     bool layer_head_pack(Layer& L, int il, const Pack& pk, float* pack_r) override;
+     void layer_tail(Layer& L, int il, int n) override;
+     bool can_defer_step(int il) const override;

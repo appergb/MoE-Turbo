@@ -1,0 +1,772 @@
+diff --git a/engine/src/poly/cpu_experts.cpp b/engine/src/poly/cpu_experts.cpp
+index 9bab3e4..310456a 100644
+--- a/engine/src/poly/cpu_experts.cpp
++++ b/engine/src/poly/cpu_experts.cpp
+@@ -1,6 +1,7 @@
+ // src/poly/cpu_experts.cpp - see the header.
+ #include "cpu_experts.hpp"
+ #include "inference/experts/runahead/execution/same_layer.hpp"
++#include "inference/speculation/alignment/runtime.hpp"
+ #include "moe_turbo_host_tiles.hpp"
+ #include "moe_turbo_returned.hpp"
+ #include "moe_turbo_cost.hpp"
+@@ -300,6 +301,46 @@ int cpu_iq8_min_m(int type, bool has_dots) noexcept {
+ void products(const Rows& t, int n, int nr, int m, float (*s)[kUses], const uint8_t* w, size_t row_bytes,
+               const void* const* a, const float* const* dy = nullptr, const void* const* qp = nullptr,
+               const void* const* sd = nullptr) {
++    const auto q5k_align = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
++    if (t.weight_type == 13 && q5k_align != moe_turbo::speculation::alignment::CpuQ5kMode::Off) {
++        if (q5k_align == moe_turbo::speculation::alignment::CpuQ5kMode::RowDot) {
++            if (n > 0 && (n % 256) == 0 &&
++                row_bytes == static_cast<size_t>(n / 256) * moe_turbo_q4k::q4k_block_bytes(13) &&
++                moe_turbo_q4k::active_for(m > 1)) {
++                moe_turbo_q4k::run_q4k(13, n, nr, m, &s[0][0], kUses, w, row_bytes, a, /*q5k_rowdot_min=*/m == 1);
++                return;
++            }
++            if ((n % 256) == 0 && cpu_iq8_enabled() && cpu_iq8_supported(13)) {
++                for (int q = 0; q < nr; ++q) {
++                    cpu_iq8_dot_rows(13, n, m, s[q], w + (size_t) q * row_bytes, a);
++                }
++                return;
++            }
++        } else {
++            if (n > 0 && (n % 256) == 0 &&
++                row_bytes == static_cast<size_t>(n / 256) * moe_turbo_q4k::q4k_block_bytes(13) &&
++                moe_turbo_q4k::active_for(false)) {
++                for (int k = 0; k < m; ++k) {
++                    moe_turbo_q4k::run_q4k(13, n, nr, 1, &s[0][0] + k, kUses, w, row_bytes, &a[k],
++                                           /*q5k_rowdot_min=*/false);
++                }
++                return;
++            }
++            if (nr == 4 && t.x4) {
++                for (int k = 0; k < m; ++k) {
++                    float o[4];
++                    t.x4(n, o, w, row_bytes, a[k]);
++                    for (int q = 0; q < 4; ++q) s[q][k] = o[q];
++                }
++                return;
++            }
++            for (int q = 0; q < nr; ++q) {
++                const uint8_t* row = w + (size_t) q * row_bytes;
++                for (int k = 0; k < m; ++k) t.dot(n, s[q] + k, row, a[k]);
++            }
++            return;
++        }
++    }
+     if (moe_turbo_q4k::products_dispatch(t.weight_type, n, nr, m, &s[0][0], kUses, w, row_bytes, a)) return;
+     if (moe_turbo_q6k::products_dispatch(t.weight_type, n, nr, m, &s[0][0], kUses, w, row_bytes, a)) return;
+     if (m >= cpu_iq8_min_m(t.weight_type, t.dots != nullptr) && (n % 256) == 0 && cpu_iq8_enabled() &&
+@@ -1269,6 +1310,15 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+         if (i == 0 || experts[by[(size_t) i]].gate != experts[by[(size_t) i - 1]].gate) run.push_back(i);
+     const int n_run = (int) run.size();
+     run.push_back(n);
++    if (moe_turbo::speculation::alignment::alignment_trace_enabled() &&
++        (gu_type == 13 || u_type == 13 || d_type == 13)) {
++        std::uint64_t q5k_m1 = 0, q5k_multi = 0;
++        for (int u = 0; u < n_run; ++u) {
++            if (run[(size_t) u + 1] - run[(size_t) u] > 1) ++q5k_multi;
++            else ++q5k_m1;
++        }
++        moe_turbo::speculation::alignment::count_cpu_q5k_runs(q5k_m1, q5k_multi);
++    }
+     // the runs in the order their products are taken: the late experts' last, so their reads go on meanwhile
+     static thread_local std::vector<int> order;
+     order.resize((size_t) n_run);
+@@ -1656,17 +1706,26 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+             };
+             const uint8_t* down_base = experts[byp[runp[u]]].down;
+             const int i0 = runp[u], i1 = runp[u + 1];
++            const auto q5k_align_d = moe_turbo::speculation::alignment::active_alignment_config().cpu_q5k;
+             const int d_blck = moe_turbo_q4k::q4k_block_elems(d_type);
+             bool q4k_down = d_blck > 0 && !any_lut_d && hqp != nullptr && (n_ff % d_blck) == 0 &&
+                             d_row == static_cast<size_t>(n_ff / d_blck) * moe_turbo_q4k::q4k_block_bytes(d_type) &&
+                             moe_turbo_q4k::active_for(i1 - i0 > 1);
+             bool q5k_rowdot_min = false;
+-            if (q4k_down && d_type == 13) {
++            bool q5k_opt_per_tok = false;
++            if (d_type == 13 && q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::Opt) {
++                q4k_down = d_blck > 0 && !any_lut_d && hqp != nullptr && (n_ff % d_blck) == 0 &&
++                           d_row == static_cast<size_t>(n_ff / d_blck) * moe_turbo_q4k::q4k_block_bytes(13) &&
++                           moe_turbo_q4k::active_for(false);
++                q5k_opt_per_tok = q4k_down;
++            } else if (q4k_down && d_type == 13) {
+                 // Baseline down uses the 8-row min-lane style for the whole run when
+                 // (i1 - i0) reaches min_m, else the one-row opt style per token.  Our
+                 // multi-token Q5_K kernel implements the 8-row style; fall back when
+                 // the baseline would use the opt style for more than one token.
+-                const bool rowdot = moe_turbo_q4k::q5k_rowdot_baseline(n_ff, i1 - i0);
++                const bool rowdot =
++                    (q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::RowDot) ||
++                    moe_turbo_q4k::q5k_rowdot_baseline(n_ff, i1 - i0);
+                 if (rowdot)
+                     q5k_rowdot_min = true;
+                 else if (i1 - i0 > 1)
+@@ -1683,8 +1742,15 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                         const void* a[kUses];
+                         for (int k = 0; k < m; ++k) a[k] = hqp + (size_t) byp[i + k] * h_bytes;
+                         float o[4][kUses];
+-                        moe_turbo_q4k::run_q4k(d_type, n_ff, nr, m, &o[0][0], kUses, down, d_row, a,
+-                                               q5k_rowdot_min && m == 1);
++                        if (q5k_opt_per_tok) {
++                            for (int k = 0; k < m; ++k) {
++                                moe_turbo_q4k::run_q4k(13, n_ff, nr, 1, &o[0][0] + k, kUses, down, d_row, &a[k],
++                                                       false);
++                            }
++                        } else {
++                            moe_turbo_q4k::run_q4k(d_type, n_ff, nr, m, &o[0][0], kUses, down, d_row, a,
++                                                   q5k_rowdot_min && m == 1);
++                        }
+                         for (int q = 0; q < nr; ++q)
+                             for (int k = 0; k < m; ++k)
+                                 one[(size_t) (q0 + q) * n + (size_t) byp[i + k]] = o[q][k];
+@@ -1724,7 +1790,13 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                 pace_next_down(r, nr);
+                 const int q0 = r - r0;
+                 const uint8_t* down = down_base + (size_t) r * d_row;
+-                if (iq8_down && i1 - i0 >= cpu_iq8_min_m(d_type, td.dots != nullptr)) {
++                const int eff_iq8_min_m =
++                    (d_type == 13 && q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::RowDot)
++                        ? 1
++                        : ((d_type == 13 && q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::Opt)
++                               ? (kUses + 1)
++                               : cpu_iq8_min_m(d_type, td.dots != nullptr));
++                if (iq8_down && i1 - i0 >= eff_iq8_min_m) {
+                     for (int i = i0; i < i1;) {
+                         const int m = std::min(kUses, i1 - i);
+                         const void* a[kUses];
+@@ -1739,7 +1811,8 @@ void cpu_experts(Workers& workers, const CpuExpert* experts, int n, int rows, in
+                     r += nr;
+                     continue;
+                 }
+-                if (multirow_down && rows > 1 && td.dots && i1 - i0 > 1) {
++                if (multirow_down && rows > 1 && td.dots && i1 - i0 > 1 &&
++                    !(d_type == 13 && q5k_align_d == moe_turbo::speculation::alignment::CpuQ5kMode::Opt)) {
+                     for (int i = i0; i < i1;) {
+                         const int m = std::min(kUses, i1 - i);
+                         const void* a[kUses];
+diff --git a/engine/src/poly/main.cpp b/engine/src/poly/main.cpp
+index 9d4b940..8980554 100644
+--- a/engine/src/poly/main.cpp
++++ b/engine/src/poly/main.cpp
+@@ -25,6 +25,7 @@
+ #include "sampler.hpp"
+ #include "think_budget.hpp"
+ #include "guesses.hpp"
++#include "inference/speculation/alignment/runtime.hpp"
+ #include "inference/speculation/branches/runtime.hpp"
+ #include "inference/speculation/policy/history.hpp"
+ #include "host_ram_guard_policy.hpp"
+@@ -2162,6 +2163,9 @@ struct Session {
+             strata::poly::PolyTreeSpec16 pruned_tree16{};
+             moe_turbo::speculation::branches::Runtime branch_rt{};
+             branch_rt.reset_request();
++            moe_turbo::speculation::alignment::Runtime align_rt{};
++            align_rt.reset_request();
++            uint64_t align_round_seq = 0;
+             const int block_window = engine.guesses_at_once() ? most : mtp_window;
+             const bool use_leviathan = leviathan && s.temperature > 0.f && !follow;
+             const bool use_dcut = engine.guesses_at_once() && !engine.is_dmtp_active() && !use_leviathan &&
+@@ -2533,6 +2537,7 @@ struct Session {
+                 bool branch_spine_saturated = false;
+                 moe_turbo::speculation::branches::BranchPlan branch_round_plan{};
+                 bool has_branch_round_plan = false;
++                bool align_probe_clamped = false;
+                 bool branch_had_cand = false;
+                 bool branch_has_root_p1 = false;
+                 float branch_root_p1 = 0.0f;
+@@ -2808,6 +2813,20 @@ struct Session {
+                                     [&](int sz) { return guesses.estimate_window_ms(sz); },
+                                     [&](int dep) { return guesses.depth_cal(dep); });
+                                 has_branch_round_plan = true;
++                                if (branch_round_plan.use_branch &&
++                                    align_rt.should_clamp_probe_widening(branch_round_plan.probe_forced,
++                                                                         branch_round_plan.selected_nodes,
++                                                                         linear_budget)) {
++                                    align_probe_clamped = true;
++                                    const int safe_lin_d = std::clamp(
++                                        std::min(branch_round_plan.spine_len, std::max(0, linear_budget - 1)),
++                                        0, max_allowed - 1);
++                                    branch_round_plan.use_branch = false;
++                                    branch_round_plan.probe_forced = false;
++                                    branch_round_plan.selected_nodes = 1 + safe_lin_d;
++                                    branch_round_plan.fallback =
++                                        moe_turbo::speculation::branches::FallbackReason::LinearBudgetTooSmallForReplace;
++                                }
+                                 if (branch_round_plan.use_branch && branch_round_plan.selected_nodes >= 3) {
+                                     if (engine.can_tree_verify(branch_round_plan.selected_nodes)) {
+                                         pruned_tree = strata::poly::PolyTreeSpec{};
+@@ -3100,6 +3119,8 @@ struct Session {
+                     }
+                     if (trace_step) s_draft_ms += ms_since(draft_phase_t0);
+                     engine.clear_fused_draft();
++                    const int64_t align_t1_pos = engine.pos();
++                    const auto align_t1_before = align_rt.capture_counters();
+                     const Clock::time_point vt0 = trace_step ? Clock::now() : Clock::time_point{};
+                     if (step_card_picks) engine.eval_picks(grammar != nullptr);
+                     else if (use_eval_topk) engine.eval_topk();
+@@ -3107,6 +3128,19 @@ struct Session {
+                     const Clock::time_point ct0 = trace_step ? Clock::now() : Clock::time_point{};
+                     if (trace_step) s_verify_ms += std::chrono::duration<double, std::milli>(ct0 - vt0).count();
+                     kept.read(&t, 1);
++                    if (align_rt.trace_enabled()) {
++                        moe_turbo::speculation::alignment::RoundTraceEntry ae{};
++                        ae.round_idx = ++align_round_seq;
++                        ae.pos = align_t1_pos;
++                        ae.window_nodes = 1;
++                        ae.linear_budget = has_branch_round_plan ? branch_round_plan.linear_budget_nodes : 1;
++                        ae.probe_clamped = align_probe_clamped;
++                        ae.n_acc = 1;
++                        ae.cpath[0] = 0;
++                        ae.delta = moe_turbo::speculation::alignment::counter_delta(
++                            align_rt.capture_counters(), align_t1_before);
++                        align_rt.observe_and_maybe_log_round(ae, stderr);
++                    }
+                     t = step_card_picks ? pick_picked_eval() : pick_eval();
+                     if (trace_step) s_commit_ms += ms_since(ct0);
+                     policy.observe(false, 1, 0, 0, count(1, 1));
+@@ -3315,6 +3349,8 @@ struct Session {
+                 } else if (use_eval_topk) {
+                     engine.eval_topk();
+                 }
++                const int64_t align_win_pos = engine.pos();
++                const auto align_win_before = align_rt.capture_counters();
+                 bool fell_back_to_eval = false;
+                 while (true) {
+                     try {
+@@ -3362,6 +3398,19 @@ struct Session {
+                     }
+                 }
+                 if (fell_back_to_eval) {
++                    if (align_rt.trace_enabled()) {
++                        moe_turbo::speculation::alignment::RoundTraceEntry ae{};
++                        ae.round_idx = ++align_round_seq;
++                        ae.pos = align_win_pos;
++                        ae.window_nodes = 1;
++                        ae.linear_budget = has_branch_round_plan ? branch_round_plan.linear_budget_nodes : 1;
++                        ae.probe_clamped = align_probe_clamped;
++                        ae.n_acc = 1;
++                        ae.cpath[0] = 0;
++                        ae.delta = moe_turbo::speculation::alignment::counter_delta(
++                            align_rt.capture_counters(), align_win_before);
++                        align_rt.observe_and_maybe_log_round(ae, stderr);
++                    }
+                     finish_solo_step(1, 1);
+                     continue;
+                 }
+@@ -3457,6 +3506,28 @@ struct Session {
+                     }
+                     engine.keep(n_acc, &cpath);
+                     kept.read(acc_toks, n_acc);
++                    if (align_rt.trace_enabled()) {
++                        moe_turbo::speculation::alignment::RoundTraceEntry ae{};
++                        ae.round_idx = ++align_round_seq;
++                        ae.pos = align_win_pos;
++                        ae.window_nodes = use.t;
++                        ae.linear_budget = has_branch_round_plan ? branch_round_plan.linear_budget_nodes : use.t;
++                        ae.branched = true;
++                        ae.probe_forced = has_branch_round_plan && branch_round_plan.probe_forced;
++                        ae.probe_clamped = align_probe_clamped;
++                        ae.fork_depth = has_branch_round_plan ? branch_round_plan.fork_node : -1;
++                        ae.spine_len = has_branch_round_plan ? branch_round_plan.spine_len : 0;
++                        ae.branch_len = has_branch_round_plan ? branch_round_plan.branch_len : 0;
++                        ae.n_acc = n_acc;
++                        ae.took_alt = has_branch_round_plan && n_acc >= 2 &&
++                                      (int) cpath.idx[n_acc - 1] > branch_round_plan.spine_len;
++                        for (int ci = 0; ci < n_acc && ci < moe_turbo::speculation::alignment::kMaxTracePathLen; ++ci) {
++                            ae.cpath[(size_t) ci] = cpath.idx[ci];
++                        }
++                        ae.delta = moe_turbo::speculation::alignment::counter_delta(
++                            align_rt.capture_counters(), align_win_before);
++                        align_rt.observe_and_maybe_log_round(ae, stderr);
++                    }
+                 } else {
+                     if (branch_rt.active()) {
+                         moe_turbo::speculation::branches::BranchStepOutcome bout{};
+@@ -3481,6 +3552,22 @@ struct Session {
+                     engine.keep(right + 1);
+                     if (any_override) engine.clear_fused_draft();
+                     kept.read(w, right + 1);
++                    if (align_rt.trace_enabled()) {
++                        moe_turbo::speculation::alignment::RoundTraceEntry ae{};
++                        ae.round_idx = ++align_round_seq;
++                        ae.pos = align_win_pos;
++                        ae.window_nodes = use.t;
++                        ae.linear_budget = has_branch_round_plan ? branch_round_plan.linear_budget_nodes : use.t;
++                        ae.branched = false;
++                        ae.probe_clamped = align_probe_clamped;
++                        ae.n_acc = right + 1;
++                        for (int ci = 0; ci < ae.n_acc && ci < moe_turbo::speculation::alignment::kMaxTracePathLen; ++ci) {
++                            ae.cpath[(size_t) ci] = (int8_t) ci;
++                        }
++                        ae.delta = moe_turbo::speculation::alignment::counter_delta(
++                            align_rt.capture_counters(), align_win_before);
++                        align_rt.observe_and_maybe_log_round(ae, stderr);
++                    }
+                 }
+                 if (use_leviathan) {
+                     engine.keep(right + 1);
+@@ -3556,6 +3643,7 @@ struct Session {
+                 }
+             }
+             if (branch_rt.trace_enabled()) branch_rt.emit_trace_summary(stderr);
++            if (align_rt.trace_enabled()) align_rt.emit_summary(stderr);
+         }
+         flush_decode_window(true);
+         r.decode_ms = ms_since(t0);
+diff --git a/engine/src/poly/qwen4.cpp b/engine/src/poly/qwen4.cpp
+index 2f70c1b..b28e665 100644
+--- a/engine/src/poly/qwen4.cpp
++++ b/engine/src/poly/qwen4.cpp
+@@ -15,6 +15,7 @@
+ #include "gr_q8_pair_policy.hpp"
+ #include "guesses.hpp"
+ #include "hybrid_df2_policy.hpp"
++#include "inference/speculation/alignment/runtime.hpp"
+ #include "inference/speculation/branches/runtime.hpp"
+ #include "phase_prof.hpp"
+ #include "mmq.hpp"
+@@ -11834,14 +11835,18 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
+     }
+     if (!fused_qkv_store_done) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+-        const bool can_fused_attn_prep =
+-            qkv_proj_done && !tree_verify_ && !axes && !basinkv_on() && kv_ring() == 0 &&
++        const bool base_fused_attn_prep =
++            qkv_proj_done && !axes && !basinkv_on() && kv_ring() == 0 &&
+             !nvfp4_kv() && !q8 && (opt_.kv_format == KvFmt::kFp16 || opt_.kv_format == KvFmt::kAuto) &&
+             S.keys != nullptr && S.vals != nullptr &&
+             head_dim_ > 0 && head_dim_ <= 256 && (!use_qsa || (idx_dim_ > 0 && idx_dim_ <= 256));
++        const auto prep_mode = moe_turbo::speculation::alignment::active_attn_prep_mode(
++            tree_verify_, base_fused_attn_prep && !stable_decision_read, at != nullptr);
++        moe_turbo::speculation::alignment::count_attn_prep(prep_mode);
+         // Stable scoring keeps normalization and RoPE separate from the KV store.
+-        // The fused reduction can shift a candidate across the decision threshold.
+-        if (can_fused_attn_prep && !stable_decision_read) {
++        // The fused reduction can shift a candidate across the decision threshold; under CUDA tree_verify_,
++        // q4_attn_prep_f16_tree matches linear q4_attn_prep_f16's block_sum_256 reduction bit-for-bit.
++        if (prep_mode == moe_turbo::speculation::alignment::AttnPrepMode::LinearFused) {
+             q4_attn_prep_f16(qg_, kraw_, v_, fp(B.q_norm), fp(B.k_norm),
+                              q_, S.keys, S.vals,
+                              use_qsa ? idx_qraw_ : nullptr, use_qsa ? fp(B.idx_q_norm) : nullptr,
+@@ -11849,6 +11854,14 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
+                              head_dim_, n_head_, n_kv_, use_qsa ? idx_heads_ : 0, use_qsa ? idx_dim_ : 0,
+                              n_rot_, theta_scale_, pos, first, n, rms_eps_, st_, at);
+             if (use_qsa) idx_q_rope_done = true;
++        } else if (prep_mode == moe_turbo::speculation::alignment::AttnPrepMode::TreeFused) {
++            q4_attn_prep_f16_tree(qg_, kraw_, v_, fp(B.q_norm), fp(B.k_norm),
++                                  q_, S.keys, S.vals,
++                                  use_qsa ? idx_qraw_ : nullptr, use_qsa ? fp(B.idx_q_norm) : nullptr,
++                                  use_qsa ? idx_q_ : nullptr,
++                                  head_dim_, n_head_, n_kv_, use_qsa ? idx_heads_ : 0, use_qsa ? idx_dim_ : 0,
++                                  n_rot_, theta_scale_, pos, first, n, rms_eps_, st_, at);
++            if (use_qsa) idx_q_rope_done = true;
+         } else
+ #endif
+         {
+@@ -12185,10 +12198,12 @@ void Qwen4::attn(Block& B, CacheSlot& S, int il, int64_t pos, int n) {
+                 if (off != 0 || !d_tree_ || !qsa_tree_spec_pool_ || !d_tree_at_) {
+                     throw std::logic_error("Qwen4::attn CUDA tree sparse QSA: invalid chunk or missing buffers");
+                 }
++                const bool qsa_unif = moe_turbo::speculation::alignment::active_qsa_uniform_committed(true);
++                if (qsa_unif) moe_turbo::speculation::alignment::count_qsa_uniform_call();
+                 qsa_score_pool(idx_q_, idx_pool_ptr(S), score_, max_blocks, max_blocks,
+                                B.idx_block, pos, m, at_c
+ #if defined(STRATA_POLY_HAS_KV_COW)
+-                               , pfx_p
++                               , pfx_p, qsa_unif
+ #endif
+                                );
+                 q4_tree_qsa_score_spec(idx_q_, qsa_tree_spec_pool_, score_, d_tree_,
+diff --git a/engine/src/poly/qwen4.cu b/engine/src/poly/qwen4.cu
+index f0e427d..0e12a08 100644
+--- a/engine/src/poly/qwen4.cu
++++ b/engine/src/poly/qwen4.cu
+@@ -7,6 +7,7 @@
+ #include "moe_grouped.hpp"
+ #include "qwen4_gr_planes_mma.hpp"
+ #include "qwen4_kernels.hpp"
++#include "inference/speculation/alignment/runtime.hpp"
+ #if defined(STRATA_POLY_HIP_F16_WMMA) && defined(__linux__)
+ #include "npu_xdna_linear.hpp"
+ #endif
+@@ -1882,7 +1883,7 @@ __global__ void q4_idx_store_pool_seqs_kernel(
+ }
+ 
+ // Warp-per-block indexer scoring: score[t, b] = (1/sqrt(idx_dim)) * sum_h relu(q[t, h] . pool[b]).
+-template <bool TWO_SEG = false>
++template <bool TWO_SEG = false, bool UNIFORM_COMMITTED = false>
+ __global__ void __launch_bounds__(256)
+ q4_qsa_score_kernel(const float* __restrict__ idx_q, const float* __restrict__ idx_pool,
+                     const float* __restrict__ pfx_idx_pool, int pfx_blocks,
+@@ -1895,8 +1896,8 @@ q4_qsa_score_kernel(const float* __restrict__ idx_q, const float* __restrict__ i
+     const int t = blockIdx.y;
+     if (b >= max_blocks) return;
+ 
+-    const long long p = (at ? at[0] : pos) + t;
+-    const long long nv = (p + 1) / idx_block;
++    const long long p0 = at ? at[0] : pos;
++    const long long nv = UNIFORM_COMMITTED ? (p0 / idx_block) : ((p0 + t + 1) / idx_block);
+     if (b >= nv) {
+         if (lane == 0) score[(size_t) t * score_stride + b] = -INFINITY;
+         return;
+@@ -1932,7 +1933,7 @@ q4_qsa_score_kernel(const float* __restrict__ idx_q, const float* __restrict__ i
+ // Small-M (rows = 2..15) tiled warp-per-block indexer scoring for idx_dim == 128:
+ // Reads each 512B idx_pool[b] block ONCE into registers (vs rows x reads in q4_qsa_score_kernel!) and scores
+ // up to 8 rows per LDS pass with the exact same float4 + warp_sum order (0-ULP bit-exact to q4_qsa_score_kernel).
+-template <int MAX_R>
++template <int MAX_R, bool UNIFORM_COMMITTED = false>
+ __global__ void __launch_bounds__(256)
+ q4_qsa_score_small_tiled_kernel(const float* __restrict__ idx_q, const float* __restrict__ idx_pool,
+                                 float* __restrict__ score, int score_stride, int max_blocks,
+@@ -1946,7 +1947,7 @@ q4_qsa_score_small_tiled_kernel(const float* __restrict__ idx_q, const float* __
+     const int b = (int) blockIdx.x * 8 + warp;
+     const bool b_valid = (b < max_blocks);
+     const long long p0 = at ? at[0] : pos;
+-    const long long nv_max = (p0 + rows) / idx_block;
++    const long long nv_max = UNIFORM_COMMITTED ? (p0 / idx_block) : ((p0 + rows) / idx_block);
+     const float inv_sqrt_d = rsqrtf(128.0f);
+ 
+     float4 k4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+@@ -1971,7 +1972,7 @@ q4_qsa_score_small_tiled_kernel(const float* __restrict__ idx_q, const float* __
+             if (b_valid) {
+                 for (int lt = 0; lt < rc; ++lt) {
+                     const int t = r0 + lt;
+-                    const long long nv = (p0 + t + 1) / idx_block;
++                    const long long nv = UNIFORM_COMMITTED ? nv_max : ((p0 + t + 1) / idx_block);
+                     if (b >= nv) {
+                         if (h0 == 0 && lane == 0) score[(size_t) t * score_stride + b] = -INFINITY;
+                         continue;
+@@ -8387,30 +8388,38 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
+                   ) {
+     if (rows <= 0 || max_blocks <= 0) return;
+ #if defined(STRATA_POLY_HAS_KV_COW)
+-    (void) uniform_committed;
++    const bool unif = uniform_committed;
+     if (pfx && pfx->idx_pool && pfx->pfx_blocks > 0) {
+         const dim3 blocks(grid_div(max_blocks, 8), rows);
+-        q4_qsa_score_kernel<true><<<blocks, 256, 0, cs(stream)>>>(
+-            idx_q, idx_pool, (const float*) pfx->idx_pool, pfx->pfx_blocks,
+-            score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++        if (unif) {
++            q4_qsa_score_kernel<true, true><<<blocks, 256, 0, cs(stream)>>>(
++                idx_q, idx_pool, (const float*) pfx->idx_pool, pfx->pfx_blocks,
++                score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++        } else {
++            q4_qsa_score_kernel<true, false><<<blocks, 256, 0, cs(stream)>>>(
++                idx_q, idx_pool, (const float*) pfx->idx_pool, pfx->pfx_blocks,
++                score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++        }
+         launched("q4_qsa_score");
+         return;
+     }
++#else
++    constexpr bool unif = false;
+ #endif
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__)
+     if (q4_qsa_select_v2_enabled() &&
+         q4_qsa_score_v2(idx_q, idx_pool, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block,
+-                        pos, rows, stream, at)) {
++                        pos, rows, stream, at, unif)) {
+         return;
+     }
+ #elif defined(STRATA_USE_HIP) || defined(__HIPCC__)
+-    if (g_qsa_score_tiled &&
++    if (!unif && g_qsa_score_tiled &&
+         q4_qsa_score_hip(idx_q, idx_pool, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block,
+                          pos, rows, stream, at)) {
+         return;
+     }
+ #endif
+-    if (g_qsa_score_tiled && idx_dim == 128 && rows >= 16) {
++    if (!unif && g_qsa_score_tiled && idx_dim == 128 && rows >= 16) {
+         const dim3 tiles(grid_div(max_blocks, kScB), grid_div(rows, kScT));
+         q4_qsa_score_tiled_kernel<<<tiles, 256, 0, cs(stream)>>>(
+             idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_heads, idx_dim, idx_block, (long long) pos, at);
+@@ -8419,19 +8428,32 @@ void q4_qsa_score(const float* idx_q, const float* idx_pool, float* score, int s
+     }
+     if (g_qsa_score_tiled && idx_dim == 128 && rows >= 2 && rows < 16) {
+         const unsigned blocks = (unsigned) grid_div(max_blocks, 8);
+-        if (rows <= 4) {
+-            q4_qsa_score_small_tiled_kernel<4><<<blocks, 256, 0, cs(stream)>>>(
++        if (unif) {
++            if (rows <= 4) {
++                q4_qsa_score_small_tiled_kernel<4, true><<<blocks, 256, 0, cs(stream)>>>(
++                    idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_heads, idx_block, (long long) pos, at);
++            } else {
++                q4_qsa_score_small_tiled_kernel<8, true><<<blocks, 256, 0, cs(stream)>>>(
++                    idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_heads, idx_block, (long long) pos, at);
++            }
++        } else if (rows <= 4) {
++            q4_qsa_score_small_tiled_kernel<4, false><<<blocks, 256, 0, cs(stream)>>>(
+                 idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_heads, idx_block, (long long) pos, at);
+         } else {
+-            q4_qsa_score_small_tiled_kernel<8><<<blocks, 256, 0, cs(stream)>>>(
++            q4_qsa_score_small_tiled_kernel<8, false><<<blocks, 256, 0, cs(stream)>>>(
+                 idx_q, idx_pool, score, score_stride, max_blocks, rows, idx_heads, idx_block, (long long) pos, at);
+         }
+         launched("q4_qsa_score");
+         return;
+     }
+     const dim3 blocks(grid_div(max_blocks, 8), rows);
+-    q4_qsa_score_kernel<false><<<blocks, 256, 0, cs(stream)>>>(
+-        idx_q, idx_pool, nullptr, 0, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++    if (unif) {
++        q4_qsa_score_kernel<false, true><<<blocks, 256, 0, cs(stream)>>>(
++            idx_q, idx_pool, nullptr, 0, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++    } else {
++        q4_qsa_score_kernel<false, false><<<blocks, 256, 0, cs(stream)>>>(
++            idx_q, idx_pool, nullptr, 0, score, score_stride, max_blocks, idx_heads, idx_dim, idx_block, (long long) pos, at);
++    }
+     launched("q4_qsa_score");
+ }
+ 
+@@ -8987,7 +9009,7 @@ bool q4_hip_dense_attend_gated_try(const float* q, const uint16_t* keys, const u
+ #endif
+ 
+ namespace {
+-template <bool SEG>
++template <bool SEG, bool TREE_AT = false>
+ __global__ void __launch_bounds__(256)
+ q4_attn_prep_f16_kernel(const float* __restrict__ qg, const float* __restrict__ kraw, const float* __restrict__ v,
+                         const float* __restrict__ w_q_norm, const float* __restrict__ w_k_norm,
+@@ -9003,8 +9025,8 @@ q4_attn_prep_f16_kernel(const float* __restrict__ qg, const float* __restrict__
+     const int bx = (int) blockIdx.x;
+     const int tok = (int) blockIdx.y;
+     const int tid = (int) threadIdx.x;
+-    const long long dst_row = SEG ? at[2 * tok] : ((at ? at[0] : pos) + tok);
+-    const float p = SEG ? float(at[2 * tok + 1]) : float((at ? at[1] : first) + tok);
++    const long long dst_row = (SEG || TREE_AT) ? at[2 * tok] : ((at ? at[0] : pos) + tok);
++    const float p = (SEG || TREE_AT) ? float(at[2 * tok + 1]) : float((at ? at[1] : first) + tok);
+     const int half_rot = n_rot >> 1;
+ 
+     if (bx < n_head) {
+@@ -9096,13 +9118,31 @@ void q4_attn_prep_f16(const float* qg, const float* kraw, const float* v,
+     if (rows <= 0) return;
+     const int bx_total = n_head + n_kv + (idx_qraw ? idx_heads : 0);
+     const QsaSegRowMap empty_map{};
+-    q4_attn_prep_f16_kernel<false><<<dim3((unsigned) bx_total, (unsigned) rows), 256, 0, cs(stream)>>>(
++    q4_attn_prep_f16_kernel<false, false><<<dim3((unsigned) bx_total, (unsigned) rows), 256, 0, cs(stream)>>>(
+         qg, kraw, v, w_q_norm, w_k_norm, q_out, reinterpret_cast<half*>(keys), reinterpret_cast<half*>(vals),
+         nullptr, empty_map, nullptr, idx_qraw, w_idx_q_norm, idx_q_out,
+         dim, n_head, n_kv, idx_heads, idx_dim, n_rot, theta_scale, (long long) pos, (long long) first, eps, at);
+     launched("q4_attn_prep_f16");
+ }
+ 
++void q4_attn_prep_f16_tree(const float* qg, const float* kraw, const float* v,
++                           const float* w_q_norm, const float* w_k_norm,
++                           float* q_out, uint16_t* keys, uint16_t* vals,
++                           const float* idx_qraw, const float* w_idx_q_norm, float* idx_q_out,
++                           int dim, int n_head, int n_kv, int idx_heads, int idx_dim,
++                           int n_rot, float theta_scale, int64_t pos, int64_t first, int rows,
++                           float eps, void* stream, const long long* at) {
++    if (rows <= 0) return;
++    if (!at) throw std::invalid_argument("q4_attn_prep_f16_tree: device `at` table is required");
++    const int bx_total = n_head + n_kv + (idx_qraw ? idx_heads : 0);
++    const QsaSegRowMap empty_map{};
++    q4_attn_prep_f16_kernel<false, true><<<dim3((unsigned) bx_total, (unsigned) rows), 256, 0, cs(stream)>>>(
++        qg, kraw, v, w_q_norm, w_k_norm, q_out, reinterpret_cast<half*>(keys), reinterpret_cast<half*>(vals),
++        nullptr, empty_map, nullptr, idx_qraw, w_idx_q_norm, idx_q_out,
++        dim, n_head, n_kv, idx_heads, idx_dim, n_rot, theta_scale, (long long) pos, (long long) first, eps, at);
++    launched("q4_attn_prep_f16_tree");
++}
++
+ void q4_attn_prep_f16_seg(const float* qg, const float* kraw, const float* v,
+                           const float* w_q_norm, const float* w_k_norm,
+                           float* q_out, const QsaSegSlot* d_slots, QsaSegRowMap row_map,
+@@ -9882,7 +9922,10 @@ bool q4_gr_up_gate_mean_quant(int w_type, const void* w_up, const void* lo_xq, c
+             static std::atomic<int> gr_up_mma_cache[64] = {};
+             const bool gr_mma_kernel_sm80 = q4_kernel_sm80(gr_up_mma_cache, q4_gr_up_q6k_mma_nt_kernel<1>);
+             const int ov = g_gr_fast_override.load(std::memory_order_relaxed);
+-            if (((gr_mma_on && ov < 0) || ov == 3) && rows >= 3 && rows <= 16 && (n_embd % 16) == 0 &&
++            const bool gr_mma_want =
++                (ov == 3 && rows >= 3) ||
++                (ov < 0 && moe_turbo::speculation::alignment::active_gr_mma_q6k(gr_mma_on, rows));
++            if (gr_mma_want && rows >= 1 && rows <= 16 && (n_embd % 16) == 0 &&
+                 q4_device_sm80() && gr_mma_kernel_sm80) {
+                 if (rows <= 8) {
+                     launch_pdl(q4_gr_up_q6k_mma_nt_kernel<1>, dim3(n_embd >> 4), dim3(128), 0, cs(stream),
+@@ -9893,8 +9936,10 @@ bool q4_gr_up_gate_mean_quant(int w_type, const void* w_up, const void* lo_xq, c
+                 }
+                 launched("q4_gr_up_q6k_mma");
+                 finish_fast_mixed_q8();
++                moe_turbo::speculation::alignment::count_gr_mma(true);
+                 return true;
+             }
++            moe_turbo::speculation::alignment::count_gr_mma(false);
+ #endif
+             if (rows > 8) return false;
+             if (wide_sm) {
+diff --git a/engine/src/poly/qwen4_kernels.hpp b/engine/src/poly/qwen4_kernels.hpp
+index fe8b621..31bba0c 100644
+--- a/engine/src/poly/qwen4_kernels.hpp
++++ b/engine/src/poly/qwen4_kernels.hpp
+@@ -538,6 +538,16 @@ void q4_attn_prep_f16(const float* qg, const float* kraw, const float* v,
+                       int dim, int n_head, int n_kv, int idx_heads, int idx_dim,
+                       int n_rot, float theta_scale, int64_t pos, int64_t first, int rows,
+                       float eps, void* stream, const long long* at = nullptr);
++
++/// Tree-aware variant of q4_attn_prep_f16 reading per-node KV row from `at[2 * tok]` and RoPE turn from
++/// `at[2 * tok + 1]`, preserving bit-for-bit identical `block_sum_256` RMSNorm + RoPE + FP16 KV rounding.
++void q4_attn_prep_f16_tree(const float* qg, const float* kraw, const float* v,
++                           const float* w_q_norm, const float* w_k_norm,
++                           float* q_out, uint16_t* keys, uint16_t* vals,
++                           const float* idx_qraw, const float* w_idx_q_norm, float* idx_q_out,
++                           int dim, int n_head, int n_kv, int idx_heads, int idx_dim,
++                           int n_rot, float theta_scale, int64_t pos, int64_t first, int rows,
++                           float eps, void* stream, const long long* at);
+ #endif
+ /// A K/V cache's rows as up to four planes: K codes or values, K scales, V codes or values, V scales.  Plane i of row r
+ /// is rb[i] bytes at p[i] + r * rb[i]; a plane of 0 bytes is not there (FP16 and NVFP4 keep K and V in planes 0 and 2).
+@@ -1483,7 +1493,8 @@ void q4_qsa_select_v2_override(int mode);
+ /// Returns true if launched, false to fall back to stock q4_qsa_score.
+ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, int score_stride,
+                      int max_blocks, int idx_heads, int idx_dim, int idx_block,
+-                     int64_t pos, int rows, void* stream, const long long* at = nullptr);
++                     int64_t pos, int rows, void* stream, const long long* at = nullptr,
++                     bool uniform_committed = false);
+ 
+ /// Opt-in QSA top-k selector: partitioned 4096-block prompt top-k (rows > 16), sm_90+ 8-CTA cluster decode top-k,
+ /// and sm_89 1024-thread per-warp histogram register/wide decode top-k. Returns true if launched, false to fall back.
+diff --git a/engine/src/poly/qwen4_qsa_select.cu b/engine/src/poly/qwen4_qsa_select.cu
+index ecc4e23..3c63f4c 100644
+--- a/engine/src/poly/qwen4_qsa_select.cu
++++ b/engine/src/poly/qwen4_qsa_select.cu
+@@ -119,7 +119,7 @@ __device__ __forceinline__ float heads_score(float a0, float a1, float a2, float
+     return ((r + g1) + g2) + g3;
+ }
+ 
+-template <int NQ>
++template <int NQ, bool UNIFORM_COMMITTED = false>
+ __global__ void __launch_bounds__(SCORE_WARPS * 32)
+ block_scores_rg_kernel(const float* idx_q, const float* idx_pool, float* score,
+                        int score_stride, int max_blocks, int idx_block,
+@@ -129,7 +129,9 @@ block_scores_rg_kernel(const float* idx_q, const float* idx_pool, float* score,
+     const int q0 = (int) blockIdx.y * NQ;
+     if (q0 >= rows) return;
+     const int nq = min(NQ, rows - q0);
+-    const long long p_base = (at ? at[0] : pos) + q0;
++    const long long p0_comm = at ? at[0] : pos;
++    const long long n_comm = p0_comm / idx_block;
++    const long long p_base = p0_comm + q0;
+     idx_q += (size_t) q0 * IDX_HEADS * IDX_DIM;
+     score += (size_t) q0 * score_stride;
+ 
+@@ -144,7 +146,7 @@ block_scores_rg_kernel(const float* idx_q, const float* idx_pool, float* score,
+ #pragma unroll
+     for (int qi = 0; qi < NQ; ++qi) {
+         const int qc = qi < nq ? qi : nq - 1;
+-        nv[qi] = (qi < nq) ? ((p_base + qi + 1) / idx_block) : 0LL;
++        nv[qi] = (qi < nq) ? (UNIFORM_COMMITTED ? n_comm : ((p_base + qi + 1) / idx_block)) : 0LL;
+         if (nv[qi] > top_nv) top_nv = nv[qi];
+ #pragma unroll
+         for (int h = 0; h < IDX_HEADS; ++h) {
+@@ -1530,7 +1532,8 @@ void q4_qsa_select_v2_override(int mode) { g_qsa_select_v2_override.store(mode,
+ 
+ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, int score_stride,
+                      int max_blocks, int idx_heads, int idx_dim, int idx_block,
+-                     int64_t pos, int rows, void* stream, const long long* at) {
++                     int64_t pos, int rows, void* stream, const long long* at,
++                     bool uniform_committed) {
+     const int mode = select_v2_mode();
+     if (mode <= 0 || rows <= 0 || max_blocks <= 0) return false;
+     if (idx_dim != IDX_DIM || idx_heads != IDX_HEADS || idx_block <= 0) return false;
+@@ -1544,22 +1547,37 @@ bool q4_qsa_score_v2(const float* idx_q, const float* idx_pool, float* score, in
+     // register-resident FP32 scorer, bit-exact with stock q4_qsa_score_kernel, 0 dynamic SMEM, CUDA Graph capturable.
+     if (rows <= 16) {
+         const int gx = std::max(1, std::min(2 * sms, (max_blocks + SCORE_WARPS - 1) / SCORE_WARPS));
+-        if (rows <= 2) {
+-            launch_pdl(block_scores_rg_kernel<2>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
++        if (uniform_committed) {
++            if (rows <= 2) {
++                launch_pdl(block_scores_rg_kernel<2, true>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
++                           idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
++            } else if (rows <= 4) {
++                launch_pdl(block_scores_rg_kernel<4, true>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
++                           idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
++            } else {
++                const unsigned y_rows = (unsigned) ((rows + 3) / 4);
++                const unsigned gx_sub = std::max(1u, (unsigned) gx / y_rows);
++                launch_pdl(block_scores_rg_kernel<4, true>, dim3(gx_sub, y_rows), dim3(SCORE_WARPS * 32), 0, st,
++                           idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
++            }
++        } else if (rows <= 2) {
++            launch_pdl(block_scores_rg_kernel<2, false>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
+                        idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
+         } else if (rows <= 4) {
+-            launch_pdl(block_scores_rg_kernel<4>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
++            launch_pdl(block_scores_rg_kernel<4, false>, dim3((unsigned) gx, 1u), dim3(SCORE_WARPS * 32), 0, st,
+                        idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
+         } else {
+             const unsigned y_rows = (unsigned) ((rows + 3) / 4);
+             const unsigned gx_sub = std::max(1u, (unsigned) gx / y_rows);
+-            launch_pdl(block_scores_rg_kernel<4>, dim3(gx_sub, y_rows), dim3(SCORE_WARPS * 32), 0, st,
++            launch_pdl(block_scores_rg_kernel<4, false>, dim3(gx_sub, y_rows), dim3(SCORE_WARPS * 32), 0, st,
+                        idx_q, idx_pool, score, score_stride, max_blocks, idx_block, (long long) pos, at, rows);
+         }
+         checked_launch("q4_qsa_score_v2_rg");
+         return true;
+     }
+ 
++    if (uniform_committed) return false;
++
+     if (major < 8) return false;
+ 
+     if (mode == 2) {
+diff --git a/engine/src/poly/wide_mmvq.cu b/engine/src/poly/wide_mmvq.cu
+index 1a7d10b..bc399ab 100644
+--- a/engine/src/poly/wide_mmvq.cu
++++ b/engine/src/poly/wide_mmvq.cu
+@@ -7,6 +7,9 @@
+ 
+ #include "strata/kernels/dp4a.hpp"
+ #include "strata/kernels/pdl.hpp"
++#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_USE_HIP)
++#include "inference/speculation/alignment/runtime.hpp"
++#endif
+ 
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+@@ -1250,10 +1253,16 @@ bool run(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+             const char* v = std::getenv("STRATA_POLY_WIDE_MMA_FAST");
+             return !(v != nullptr && v[0] == '0');
+         }();
+-        if (fast_kq && ncols >= 3 && (n_in % kWideQK) == 0 &&
+-            (ggml_type == 12 || ggml_type == 13 || ggml_type == 14)) {
++        if ((n_in % kWideQK) == 0 && (ggml_type == 12 || ggml_type == 13 || ggml_type == 14)) {
++            if (!moe_turbo::speculation::alignment::active_wide_mma_fast(fast_kq, ncols)) {
++                moe_turbo::speculation::alignment::count_wide_mma(false);
++                return false;
++            }
+             const DevCaps dc = query_caps();
+-            if (dc.cap <= 0) return false;
++            if (dc.cap <= 0) {
++                moe_turbo::speculation::alignment::count_wide_mma(false);
++                return false;
++            }
+             const auto s = static_cast<cudaStream_t>(stream);
+             const unsigned gx = unsigned((n_out + 15) / 16);
+             if (ggml_type == 13) {
+@@ -1261,6 +1270,7 @@ bool run(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                            static_cast<const WideQ5KBlock*>(weights), static_cast<const WideQ81Block*>(x_q8_1), y,
+                            n_in, n_out, ncols);
+                 check_launch("q5k_fast");
++                moe_turbo::speculation::alignment::count_wide_mma(true);
+                 return true;
+             }
+             if (ggml_type == 12) {
+@@ -1268,12 +1278,14 @@ bool run(int ggml_type, const void* weights, const void* x_q8_1, float* y,
+                            static_cast<const WideQ4KBlock*>(weights), static_cast<const WideQ81Block*>(x_q8_1), y,
+                            n_in, n_out, ncols);
+                 check_launch("q4k_fast");
++                moe_turbo::speculation::alignment::count_wide_mma(true);
+                 return true;
+             }
+             launch_pdl(poly_q6k_mma_fast_kernel<1>, dim3(gx), dim3(128), 0, s,
+                        static_cast<const WideQ6KBlock*>(weights), static_cast<const WideQ81Block*>(x_q8_1), y,
+                        n_in, n_out, ncols);
+             check_launch("q6k_fast");
++            moe_turbo::speculation::alignment::count_wide_mma(true);
+             return true;
+         }
+         return false;

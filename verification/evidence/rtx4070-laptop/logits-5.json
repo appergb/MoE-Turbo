@@ -1,0 +1,546 @@
+{
+  "schema_version": 1,
+  "command": "logits",
+  "verdict": "fail",
+  "config": {
+    "variants": {
+      "heretic_bf16": ".work/captures/heretic_bf16.jsonl",
+      "heretic_fp16": ".work/captures/heretic_fp16.jsonl",
+      "llama_q8": ".work/captures/llama-q8-02.jsonl",
+      "native_q8": ".work/captures/native-q8-01.jsonl",
+      "official_bf16": ".work/captures/official_bf16.jsonl",
+      "official_fp16": ".work/captures/official_fp16.jsonl"
+    },
+    "comparisons": [
+      {
+        "kind": "model_difference",
+        "reference": "official_bf16",
+        "candidate": "heretic_bf16"
+      },
+      {
+        "kind": "precision_conversion",
+        "reference": "official_bf16",
+        "candidate": "official_fp16"
+      },
+      {
+        "kind": "precision_conversion",
+        "reference": "heretic_bf16",
+        "candidate": "heretic_fp16"
+      },
+      {
+        "kind": "combined",
+        "reference": "heretic_bf16",
+        "candidate": "native_q8"
+      },
+      {
+        "kind": "combined",
+        "reference": "official_bf16",
+        "candidate": "native_q8"
+      },
+      {
+        "kind": "combined",
+        "reference": "official_fp16",
+        "candidate": "native_q8"
+      },
+      {
+        "kind": "combined",
+        "reference": "heretic_fp16",
+        "candidate": "native_q8"
+      },
+      {
+        "kind": "engine",
+        "reference": "llama_q8",
+        "candidate": "native_q8"
+      }
+    ],
+    "thresholds": {
+      "max_kl": 0.0,
+      "max_mean_kl": 0.0,
+      "min_top1_agreement": 1.0,
+      "max_abs_logprob_diff": 0.0
+    },
+    "max_record_bytes": 67108864
+  },
+  "comparisons": [
+    {
+      "kind": "model_difference",
+      "reference": "official_bf16",
+      "candidate": "heretic_bf16",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "kl": {
+        "mean": 0.16134740207838466,
+        "max": 0.6171237874276226
+      },
+      "max_abs_logprob_diff": 6.022118484861728,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "code",
+        "position": 41,
+        "layer": null,
+        "reference_token": 2,
+        "candidate_token": 71093,
+        "reference_logprob": -0.64358707464255,
+        "candidate_logprob": -0.14144717810097163,
+        "reference_probability": 0.5254043750703284,
+        "candidate_probability": 0.8681010291187523,
+        "kl": 0.6171237874276226
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 3.6168109649045377,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.0002847858254564338
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.161347 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.8 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "precision_conversion",
+      "reference": "official_bf16",
+      "candidate": "official_fp16",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 3,
+        "total": 5,
+        "rate": 0.6
+      },
+      "kl": {
+        "mean": 0.5477758083689521,
+        "max": 2.234547768477965
+      },
+      "max_abs_logprob_diff": 8.104140848470731,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "code",
+        "position": 41,
+        "layer": null,
+        "reference_token": 2,
+        "candidate_token": 71093,
+        "reference_logprob": -0.64358707464255,
+        "candidate_logprob": -0.20408476137273723,
+        "reference_probability": 0.5254043750703284,
+        "candidate_probability": 0.8153932544065533,
+        "kl": 0.3691758307713087
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 3.330063461771001,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 1.1916031086637614e-05
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.547776 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.6 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "precision_conversion",
+      "reference": "heretic_bf16",
+      "candidate": "heretic_fp16",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "kl": {
+        "mean": 0.473053394495836,
+        "max": 2.0317913969828916
+      },
+      "max_abs_logprob_diff": 6.357564863894904,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "tool",
+        "position": 182,
+        "layer": null,
+        "reference_token": 40,
+        "candidate_token": 248058,
+        "reference_logprob": -0.19983147267240753,
+        "candidate_logprob": -0.05711035877750348,
+        "reference_probability": 0.8188687432110434,
+        "candidate_probability": 0.9444898308717132,
+        "kl": 2.0317913969828916
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 3.5236137347317076,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.00011680036380050602
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.473053 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.8 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "combined",
+      "reference": "heretic_bf16",
+      "candidate": "native_q8",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 3,
+        "total": 5,
+        "rate": 0.6
+      },
+      "kl": {
+        "mean": 1.1161989592096415,
+        "max": 3.7293566129773814
+      },
+      "max_abs_logprob_diff": 7.424102514908235,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "code",
+        "position": 41,
+        "layer": null,
+        "reference_token": 71093,
+        "candidate_token": 2,
+        "reference_logprob": -0.14144717810097163,
+        "candidate_logprob": -0.04455765808130252,
+        "reference_probability": 0.8681010291187523,
+        "candidate_probability": 0.9564204531355559,
+        "kl": 3.7293566129773814
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 4.19152560858506,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 5.158606222440155e-05
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 1.1162 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.6 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "combined",
+      "reference": "official_bf16",
+      "candidate": "native_q8",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "kl": {
+        "mean": 0.8046372752757167,
+        "max": 2.15081864186587
+      },
+      "max_abs_logprob_diff": 8.383599415970789,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "tool",
+        "position": 182,
+        "layer": null,
+        "reference_token": 40,
+        "candidate_token": 248058,
+        "reference_logprob": -0.08236888155168032,
+        "candidate_logprob": -0.11789490472462205,
+        "reference_probability": 0.9209321811393943,
+        "candidate_probability": 0.8887894552789976,
+        "kl": 2.15081864186587
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 4.004534023082783,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.00026320697565350627
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.804637 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.8 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "combined",
+      "reference": "official_fp16",
+      "candidate": "native_q8",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "kl": {
+        "mean": 0.7406704423736459,
+        "max": 3.359592836302133
+      },
+      "max_abs_logprob_diff": 8.927383495757265,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "code",
+        "position": 41,
+        "layer": null,
+        "reference_token": 71093,
+        "candidate_token": 2,
+        "reference_logprob": -0.20408476137273723,
+        "candidate_logprob": -0.04455765808130252,
+        "reference_probability": 0.8153932544065533,
+        "candidate_probability": 0.9564204531355559,
+        "kl": 3.359592836302133
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 4.107266289426743,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.000300575631972442
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.74067 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.8 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "combined",
+      "reference": "heretic_fp16",
+      "candidate": "native_q8",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 4,
+        "total": 5,
+        "rate": 0.8
+      },
+      "kl": {
+        "mean": 0.927475178355159,
+        "max": 4.289575355696324
+      },
+      "max_abs_logprob_diff": 7.054895194958643,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": {
+        "sample_id": "code",
+        "position": 41,
+        "layer": null,
+        "reference_token": 71093,
+        "candidate_token": 2,
+        "reference_logprob": -0.045541452585101894,
+        "candidate_logprob": -0.04455765808130252,
+        "reference_probability": 0.9554799946352437,
+        "candidate_probability": 0.9564204531355559,
+        "kl": 4.289575355696324
+      },
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 5.177393152291987,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.0001193461364769845
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.927475 exceeded max_mean_kl=0.0",
+        "top-1 agreement 0.8 below min_top1_agreement=1.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    },
+    {
+      "kind": "engine",
+      "reference": "llama_q8",
+      "candidate": "native_q8",
+      "verdict": "fail",
+      "thresholds": {
+        "max_kl": 0.0,
+        "max_mean_kl": 0.0,
+        "min_top1_agreement": 1.0,
+        "max_abs_logprob_diff": 0.0
+      },
+      "coverage": {
+        "complete": true,
+        "paired": 5,
+        "missing": 0,
+        "errors": 0,
+        "uncovered": 0,
+        "invalid": 0
+      },
+      "measured_positions": 5,
+      "top1_agreement": {
+        "matches": 5,
+        "total": 5,
+        "rate": 1.0
+      },
+      "kl": {
+        "mean": 0.15003656149339056,
+        "max": 0.5150725386699031
+      },
+      "max_abs_logprob_diff": 7.3877352691798635,
+      "kl_limit_exceeded_positions": 5,
+      "logprob_limit_exceeded_positions": 5,
+      "first_top1_divergence": null,
+      "first_logprob_divergence": {
+        "sample_id": "arithmetic",
+        "position": 35,
+        "layer": null,
+        "max_abs_logprob_diff": 4.561250626258779,
+        "reference_token": 19,
+        "candidate_token": 19,
+        "kl": 0.00010130367123840719
+      },
+      "failures": [
+        "5 positions exceeded max_kl=0.0",
+        "mean KL 0.150037 exceeded max_mean_kl=0.0",
+        "5 positions exceeded max_abs_logprob_diff=0.0"
+      ]
+    }
+  ],
+  "expected": {
+    "provided": true,
+    "path": ".runtime/reference/cases/expected.txt",
+    "missing_count": 0,
+    "missing_examples": []
+  },
+  "issues": {
+    "total": 0,
+    "counts": {},
+    "examples": []
+  },
+  "exit_code": 1
+}
