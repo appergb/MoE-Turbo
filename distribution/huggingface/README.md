@@ -28,8 +28,11 @@ From this repository, a Hugging Face maintainer can upload the directory as a
 small dataset or model resource repository without uploading the multi-gigabyte
 weights:
 
+The published resource repository is
+[`TRIPqing/moe-turbo-resources`](https://huggingface.co/TRIPqing/moe-turbo-resources).
+
 ```powershell
-hf upload appergb/moe-turbo-resources distribution/huggingface . --repo-type model
+hf upload TRIPqing/moe-turbo-resources distribution/huggingface . --repo-type model
 ```
 
 The same files are also shipped in the GitHub release assets. Model weights
