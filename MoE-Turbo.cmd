@@ -145,6 +145,7 @@ echo   doctor          检查环境并给出缺失项的处理建议
 echo   start           启动本地服务
 echo   stop            停止本地服务
 echo   status          查看服务状态和访问地址
+echo   desktop         在 Windows 桌面创建启动/关闭服务快捷方式
 echo   bench [参数]    运行离线基准（需先 stop；参数传给 windows.launch bench）
 echo   bench --acceptance  单请求 16K 速度验收与原始记录
 echo   fill [参数]     完整上下文冷前向与越界检查，需先 stop

@@ -115,7 +115,10 @@ def write_default_plan(root: Path, backend: str) -> bool:
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({"backend": backend}, ensure_ascii=False, indent=2) + "\n"
+    payload_data = {"backend": backend}
+    if os.name == "nt":
+        payload_data.update(context=262144, concurrency=1)
+    payload = json.dumps(payload_data, ensure_ascii=False, indent=2) + "\n"
     try:
         with path.open("x", encoding="utf-8") as handle:
             handle.write(payload)

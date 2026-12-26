@@ -60,7 +60,13 @@ def command(root: Path, action: str):
         limit = time.monotonic() + 300
         while time.monotonic() < limit:
             state = status(root)
-            if state.get("pid") == process.pid and state["phase"] == "ready":
+            # The setup CLI may re-exec into the project venv. In that case the
+            # operator records the inner serve process PID, while this launcher
+            # still owns the outer process. Readiness is therefore tied to the
+            # live launch process and the operator's ready phase, not PID equality.
+            poll = getattr(process, "poll", None)
+            alive = poll is None or poll() is None
+            if state["phase"] == "ready" and alive:
                 return state
             if process.poll() is not None:
                 raise RuntimeError("Service exited. See .work/logs/provider.log")

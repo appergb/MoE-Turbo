@@ -2,6 +2,8 @@
 
 本指南只覆盖 Windows 10/11 x64 的本地安装与启动。普通用户把项目放在 `D:\MoE-Turbo`，双击
 `MoE-Turbo.cmd` 即可；也可以在命令提示符里执行 `MoE-Turbo.cmd setup / doctor / start / stop / status / bench`。
+
+普通启动默认使用 256K 上下文。完整 1M 仍保留，但需要显式计划或 `fill --context 1048576`，不会在普通启动时自动打开。
 默认加载本地 `qwen4-35b-a3b-heretic-v3`（Heretic-v3 UD-Q4_K_XL）资产。
 
 设计约定：
@@ -46,6 +48,7 @@ MoE-Turbo.cmd help
 | `rebuild` | 从当前工作目录重新应用原生源码与补丁，用 MSVC 和 CUDA 增量编译，保持权重及运行计划不变。 |
 | `stop` | 停止后台本地服务。 |
 | `status` | 查看服务阶段、地址、日志和凭据路径。 |
+| `desktop` | 在 Windows 桌面生成启动和关闭服务的 EXE 快捷方式。包装器保存在项目内的 `.runtime\\desktop-shortcuts`，不会写入系统目录。 |
 | `bench` | 请先 `stop`。未指定 `--plan` 时使用本机计划，默认关闭前缀复用。可用 `--plan` 指定独立基准配置。结果写入 `reports\<名称>.jsonl`。 |
 | `fill` | 使用 `--plan` 或 `--context` 检查满窗冷前向与最大位置加一的拒绝行为。先执行 `stop`。不生成答案，召回通过 `bench --tasks recall-object` 独立验证。 |
 | `help` | 显示帮助。 |

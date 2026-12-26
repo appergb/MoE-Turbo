@@ -32,6 +32,7 @@ USAGE = """用法: MoE-Turbo.cmd [命令] [参数]
   start           启动本地服务（后台运行）
   stop            停止本地服务
   status          查看服务状态和访问地址
+  desktop         在 Windows 桌面创建启动/关闭服务快捷方式
   bench [参数]    运行离线基准，--acceptance 运行十轮单请求验收
   fill [参数]     在完整上下文执行冷前向并检查越界拒绝
   help            显示本帮助
@@ -157,6 +158,14 @@ def run_cli(args: list[str], root: Path) -> int:
         from .service import status_service
 
         return status_service(root)
+    if command in ("desktop", "shortcuts"):
+        if rest:
+            raise SetupError("desktop 不需要参数；运行 MoE-Turbo.cmd help 查看用法。")
+        from .desktop import create_desktop_shortcuts
+
+        start, stop = create_desktop_shortcuts(root)
+        print(f"已创建桌面快捷方式：{start.name}、{stop.name}")
+        return 0
     if command in ("bench", "fill"):
         from .service import bench_command
 

@@ -1,6 +1,6 @@
 [project]
 name = "moe-turbo"
-version = "0.1.0"
+version = "1.2.0"
 description = "Windows Qwen4-35B-A3B local inference provider"
 requires-python = ">=3.11,<3.14"
 dependencies = [

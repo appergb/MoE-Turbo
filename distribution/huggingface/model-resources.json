@@ -1,0 +1,22 @@
+{
+  "provider": "MoE-Turbo",
+  "model": "Qwen4-35B-A3B",
+  "default_local_profile": "qwen4-35b-a3b-heretic-v3",
+  "official": {
+    "repository": "Qwen/Qwen4-35B-A3B",
+    "url": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
+    "mirror_url": "https://hf-mirror.com/Qwen/Qwen4-35B-A3B"
+  },
+  "download_policy": {
+    "verify_revision": true,
+    "verify_sha256": true,
+    "keep_full_context_positions": 1048576,
+    "weights_uploaded_here": false
+  },
+  "local_manifest": "https://github.com/appergb/MoE-Turbo/blob/main/models/qwen4_35b_a3b/manifest.json",
+  "notes": [
+    "Community Heretic-v3 GGUF assets stay on their original upstream repository.",
+    "Use the local manifest to select the pinned revision and file checksums.",
+    "The mirror URL is an access path to Hugging Face, not a second weight host."
+  ]
+}

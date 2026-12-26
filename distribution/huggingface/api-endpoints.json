@@ -1,0 +1,26 @@
+{
+  "provider": "MoE-Turbo",
+  "version": "1.2.0",
+  "platform": "windows-10-11-x64",
+  "streaming": true,
+  "sdk_versions": {
+    "openai": ">=3.76,<4",
+    "anthropic": ">=2.25,<3",
+    "google-genai": ">=3.12,<4"
+  },
+  "endpoints": {
+    "openai": {
+      "base_url": "http://127.0.0.1:8091/v1",
+      "paths": ["/models", "/chat/completions", "/responses", "/conversations", "/responses/{id}/cancel"]
+    },
+    "anthropic": {
+      "base_url": "http://127.0.0.1:8092/v1",
+      "paths": ["/messages", "/messages/count_tokens"]
+    },
+    "gemini": {
+      "base_url": "http://127.0.0.1:8093/v1beta",
+      "paths": ["/models/{model}:generateContent", "/models/{model}:streamGenerateContent", "/models/{model}:countTokens", "/cachedContents", "/files", "/interactions"]
+    }
+  },
+  "source": "https://github.com/appergb/MoE-Turbo/tree/main/serving"
+}
